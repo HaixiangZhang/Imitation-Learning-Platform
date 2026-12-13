@@ -120,7 +120,7 @@ def test_validate_api_reports_cross_field_errors(tmp_path):
     from ilbench.server.services.job_service import JobService
 
     service = JobService(store=JobStore(tmp_path / 'jobs'), runner=Runner())
-    client = TestClient(create_app(service))
+    client = TestClient(create_app(service), base_url="http://127.0.0.1")
     response = client.post(
         '/api/validate',
         json={'policy': 'bc', 'overrides': {'record.fps': 24}},

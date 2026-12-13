@@ -45,7 +45,7 @@ def test_invalid_mode_rejected():
 
 
 def test_stream_api_round_trip():
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://127.0.0.1")
     info = client.get('/api/stream')
     assert info.status_code == 200
     assert info.json()['cameras'][0]['name'] == 'USB Camera'

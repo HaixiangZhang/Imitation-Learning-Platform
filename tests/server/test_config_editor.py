@@ -25,7 +25,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(config_editor_service, 'CONFIG_DIR', configs)
     monkeypatch.setattr(config_editor_service, 'BACKUP_DIR', tmp_path / 'backups')
     service = JobService(store=JobStore(tmp_path / 'jobs'), runner=Runner())
-    return TestClient(create_app(service))
+    return TestClient(create_app(service), base_url="http://127.0.0.1")
 
 
 def test_workspace_maps_sources(client):
