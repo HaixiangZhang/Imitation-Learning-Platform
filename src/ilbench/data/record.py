@@ -1,8 +1,10 @@
 import subprocess
 import time
+from pathlib import Path
 
 from ..config import load
 from .. import hub
+from .. import result
 from ..hardware.dm_arm.params import (
     camera_devices,
     cli_value,
@@ -109,20 +111,46 @@ def post_record(c, extra: dict) -> int:
 
     auto = bool(c.record.get('auto_inspect'))
     try:
-        result = inspect_dataset(c, extra=extra, with_split=auto)
+        found = inspect_dataset(c, extra=extra, with_split=auto)
     except Exception as exc:
         print(f'[record] 采集后检查失败：{exc}')
+        result.failed(c, 'record', exc)
         return 1
 
-    quality = result['quality']
+    quality = found['quality']
     print(f"[record] 质量检查：{'通过' if quality['ok'] else '未通过'}")
     for item in quality['errors']:
         print(f'  [error] {item}')
     for item in quality['warnings']:
         print(f'  [warn] {item}')
-    if result.get('split_error'):
-        print(f"  [warn] 数据划分未生成：{result['split_error']}")
-    print(f"[record] 检查产物：{result['output']}")
+    if found.get('split_error'):
+        print(f"  [warn] 数据划分未生成：{found['split_error']}")
+    print(f"[record] 检查产物：{found['output']}")
+
+    output = Path(found['output'])
+    artifacts = [
+        result.artifact('quality', output / 'quality.json'),
+        result.artifact('manifest', output / 'manifest.json'),
+    ]
+    if (output / 'split.json').is_file():
+        artifacts.append(result.artifact('split', output / 'split.json'))
+    result.write(
+        c,
+        result.payload(
+            'record',
+            'success' if quality['ok'] else 'failed',
+            f"采集 {quality['episodes']['count']} 集，"
+            f"{'质量检查通过' if quality['ok'] else '质量检查未通过'}",
+            metrics={
+                'episodes': quality['episodes']['count'],
+                'duration_s': round(float(extra.get('duration_s') or 0), 3),
+            },
+            artifacts=artifacts,
+            quality=result.quality_field(quality),
+            dataset=result.dataset_field(c, found['fingerprint']),
+            split=found['split'],
+        ),
+    )
     if not auto:
         print('[record] auto_inspect=false，仅生成 manifest.json')
         return 0
