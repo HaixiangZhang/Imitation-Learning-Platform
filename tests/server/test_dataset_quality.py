@@ -12,7 +12,7 @@ SPLIT = {'train': [0], 'val': [1], 'test': [1]}
 
 def client_for(tmp_path):
     service = JobService(store=JobStore(tmp_path / 'jobs'), runner=Runner())
-    return TestClient(create_app(service))
+    return TestClient(create_app(service), base_url="http://127.0.0.1")
 
 
 def make_dataset(tmp_path, name='dataset'):

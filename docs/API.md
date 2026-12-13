@@ -61,7 +61,7 @@
 {"type": "resize", "rows": 30, "cols": 120}
 ```
 
-服务端以文本帧返回终端输出。仅接受 `localhost` / `127.0.0.1` 来源的 WebSocket，断开时终止 shell 进程组。快捷命令由前端维护，通过该连接发送，不在服务端执行白名单。
+服务端以文本帧返回终端输出。WebSocket 校验完整 Origin（host + port），只接受本机来源；设置 `STUDIO_TOKEN` 后需在连接 URL 上带 `?token=...`。断开时终止 shell 进程组。快捷命令由前端维护，通过该连接发送，不在服务端执行白名单。
 
 ### GET /api/config/workspace?policy=bc
 
@@ -187,6 +187,21 @@
 
 `data/` 不存在时返回 `exists: false` 和空列表，不报错。
 
+### GET /api/dataset/quality?path=...&policy=bc
+
+读取数据集目录下的 `quality.json`、`manifest.json`、`split.json`，供数据检查页展示质量状态。`path` 缺省时回落到当前策略的 `dataset.root` 或最近一次 inspect 任务输出。缺失或损坏的文件返回 `null` 并写入 `warnings`，不会返回 500。
+
+```json
+{
+  "exists": true,
+  "path": "data/recordings/pick_place",
+  "quality": {"ok": true, "episodes": {"count": 3}, "errors": [], "warnings": []},
+  "manifest": {"fingerprint": "...", "split": {}},
+  "split": {"train": [0, 1], "val": [2]},
+  "warnings": []
+}
+```
+
 ## 产物
 
 ### GET /api/artifacts?policy=bc
@@ -233,7 +248,11 @@
 
 ### GET /api/jobs
 
-返回按创建时间倒序的任务列表。服务重启后，未被追踪的 `running` 任务显示为 `interrupted`。
+返回按创建时间倒序的任务列表。服务重启后，未被追踪的 `running` 任务显示为 `interrupted`。支持 `action`、`status`、`policy`、`limit`、`offset` 查询参数；不带 `limit`/`offset` 时返回数组，带分页参数时返回：
+
+```json
+{"items": [], "total": 0, "limit": 20, "offset": 0}
+```
 
 ### GET /api/jobs/{id}
 
@@ -242,13 +261,18 @@
 ```json
 {
   "job": {"id": "..."},
-  "log": "console.log 内容",
+  "log": "console.log 尾部内容",
+  "log_size": 12345,
   "metrics": [{"step": 100, "val_mse": 0.12}],
   "artifacts": ["var/jobs/.../output/bc.pt"]
 }
 ```
 
-也可使用兼容路径 `GET /api/detail?id=...`。
+也可使用兼容路径 `GET /api/detail?id=...`。`log_size` 是完整日志的字节数，前端用它作为 SSE 的初始 `offset`。
+
+### GET /api/jobs/{id}/result
+
+读取任务输出目录下的 `result.json`。存在时返回 `{"available": true, "result": {...}}`，不存在时返回 `{"available": false}`。结果结构包含 `action`、`status`、`summary`、`metrics`、`artifacts`、`quality`、`dataset`、`config`、`versions`。
 
 ### POST /api/stop
 
@@ -277,7 +301,7 @@ data: {"status": "completed"}
 {"command": "close"}
 ```
 
-`command` 可取 `open`、`close`、`toggle`。仅对 `action=record` 的任务有效，其他任务返回 400；任务不存在返回 404。等价 CLI 命令：
+`command` 可取 `open`、`close`、`toggle`。仅对 `action=record` 且 `status=running` 的任务有效；其他任务返回 400，任务不存在返回 404。等价 CLI 命令：
 
 ```bash
 PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
@@ -301,7 +325,7 @@ MJPEG 流，`multipart/x-mixed-replace`。`{camera}` 是 `camera.devices` 中的
 
 ### POST /api/stream/{camera}/frames
 
-外部推流接口。请求体为 JPEG 原始字节，`Content-Type: image/jpeg`；配置了 `stream.ingest_token` 时需带 `X-Stream-Token`。用于 `mode: push`、跨机器采集，或采集任务占用相机时由采集进程推帧。
+外部推流接口。请求体为 JPEG 原始字节，`Content-Type: image/jpeg`；配置了 `stream.ingest_token` 时需带 `X-Stream-Token`。token 为空时仅接受本机 Origin 或无 Origin 的非浏览器客户端，远程 Origin 返回 400。用于 `mode: push`、跨机器采集，或采集任务占用相机时由采集进程推帧。
 
 ```bash
 curl -X POST -H 'Content-Type: image/jpeg' \
@@ -316,3 +340,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ## 健康检查
 
 `GET /api/health` 返回 `{"ok": true}`。
+
+### GET /api/runtime
+
+返回服务端解释器、Python 版本、项目根、离线状态、关键包、GPU、串口和相机配置。只做只读探测，不打开设备；`torch`/`lerobot` 缺失时对应字段为 `null`。
