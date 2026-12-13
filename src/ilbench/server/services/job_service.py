@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 from ...paths import PROJECT_ROOT, resolve_path
-from ..jobs.logs import artifacts, metrics, tail
+from ..jobs.logs import artifacts, file_size, metrics, read_result, tail
 from ..jobs.runner import Runner
 from ..jobs.store import JobStore
 from .config_service import resolve
@@ -20,6 +20,8 @@ MODULES = {
     'inference': 'ilbench.inference',
     'evaluate': 'ilbench.evaluate',
 }
+
+STATUSES = ('running', 'completed', 'failed', 'stopped', 'interrupted')
 
 TERMINALS = ('x-terminal-emulator', 'gnome-terminal', 'konsole', 'xterm')
 
@@ -70,11 +72,22 @@ class JobService:
         self.store = store or JobStore()
         self.runner = runner or Runner()
 
-    def list(self) -> list[dict]:
+    def list(self, action: str | None = None, status: str | None = None,
+             policy: str | None = None) -> list[dict]:
+        if action and action not in MODULES:
+            raise ValueError(f'未知任务类型：{action}')
+        if status and status not in STATUSES:
+            raise ValueError(f'未知任务状态：{status}')
         result = []
         for job in self.store.all():
             if job['status'] == 'running' and not self.runner.is_active(job['id']):
                 job['status'] = 'interrupted'
+            if action and job['action'] != action:
+                continue
+            if status and job['status'] != status:
+                continue
+            if policy and job.get('policy') != policy:
+                continue
             result.append(job)
         return result
 
@@ -84,12 +97,20 @@ class JobService:
             job['status'] = 'interrupted'
         return job
 
-    def launch(self, action: str, policy: str = 'bc', overrides: dict | None = None,
-               trials: str | None = None, confirm: bool = False) -> dict:
+    def check_launch(self, action: str, policy: str = 'bc', overrides: dict | None = None,
+                     trials: str | None = None, confirm: bool = False) -> None:
+        """启动前的只读校验，用于在停止相机预览等副作用之前先拒绝非法请求。"""
+        if action not in MODULES:
+            raise ValueError(f'未知任务类型：{action}')
         if action == 'record' and not confirm:
             raise ValueError('Confirm real hardware recording first')
         if action == 'evaluate' and not trials:
             raise ValueError('trials path is required')
+        resolve(policy, overrides)
+
+    def launch(self, action: str, policy: str = 'bc', overrides: dict | None = None,
+               trials: str | None = None, confirm: bool = False) -> dict:
+        self.check_launch(action, policy, overrides, trials, confirm)
 
         _, args = resolve(policy, overrides)
         ident = uuid.uuid4().hex[:12]
@@ -109,7 +130,8 @@ class JobService:
             ]
             args.append('record.gripper_command_file=' + gripper)
         if action == 'evaluate':
-            args = [str(Path(trials).expanduser().resolve())]
+            # 保留 trials 位置参数，同时显式指定任务输出目录，避免多次评估互相覆盖 result.json。
+            args = [str(Path(trials).expanduser().resolve()), 'logging.output=' + _relative(output)]
 
         job = {
             'id': ident,
@@ -143,6 +165,10 @@ class JobService:
         if command not in ('open', 'close', 'toggle'):
             raise ValueError('unsupported gripper command: ' + command)
         job = self.get(ident)
+        if job.get('action') != 'record':
+            raise ValueError('只有数据采集任务支持夹爪控制，当前任务类型为 ' + str(job.get('action')))
+        if job.get('status') != 'running':
+            raise ValueError('采集任务已结束（' + str(job.get('status')) + '），无法下发夹爪命令')
         path = job.get('gripper')
         if not path:
             raise ValueError('该任务没有夹爪命令通道，仅数据采集任务支持夹爪控制')
@@ -155,9 +181,18 @@ class JobService:
         job = self.get(ident)
         folder = self.store.folder(ident)
         output = resolve_path(job['output'])
+        log_path = folder / 'console.log'
         return {
             'job': job,
-            'log': tail(folder / 'console.log'),
+            'log': tail(log_path),
+            'log_size': file_size(log_path),
             'metrics': metrics(output),
             'artifacts': artifacts(output),
         }
+
+    def result(self, ident: str) -> dict:
+        job = self.get(ident)
+        payload, error = read_result(resolve_path(job['output']))
+        if payload is None:
+            return {'available': False, 'result': None, 'error': error}
+        return {'available': True, 'result': payload, 'error': None}
