@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 
+import { api } from '../api/client'
+import type { DatasetPreview, DatasetPreviewNode, DatasetScan } from '../api/types'
+import type { DatasetQuality } from '../api/types/quality'
 import ConfigForm from '../components/ConfigForm.vue'
 import PageHeader from '../components/PageHeader.vue'
-import type { DatasetPreview, DatasetPreviewNode, DatasetScan } from '../api/types'
+import QualityPanel from '../components/QualityPanel.vue'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage, formatValue } from '../lib/format'
 import { getByPath, useConfigForm, type FieldSpec } from '../lib/config'
@@ -33,6 +36,9 @@ const { values, collect } = useConfigForm(fields, computed(() => studio.config))
 const preview = ref<DatasetPreview | null>(null)
 const previewBusy = ref(false)
 const previewMessage = ref('')
+const quality = ref<DatasetQuality | null>(null)
+const qualityBusy = ref(false)
+const qualityMessage = ref('')
 const scan = ref<DatasetScan | null>(null)
 const scanBusy = ref(false)
 const scanMessage = ref('')
@@ -58,6 +64,24 @@ function formatSize(size: number | null | undefined) {
   return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
+async function loadQuality() {
+  const path = preview.value?.path || ''
+  if (!path) {
+    quality.value = null
+    return
+  }
+  qualityBusy.value = true
+  qualityMessage.value = ''
+  try {
+    const query = new URLSearchParams({ path, policy: studio.policy })
+    quality.value = await api.get<DatasetQuality>(`/dataset/quality?${query.toString()}`)
+  } catch (cause) {
+    qualityMessage.value = errorMessage(cause)
+  } finally {
+    qualityBusy.value = false
+  }
+}
+
 async function loadPreview() {
   previewBusy.value = true
   previewMessage.value = ''
@@ -68,8 +92,10 @@ async function loadPreview() {
       (getByPath(studio.config, 'dataset.root') as string | undefined) ||
       undefined
     preview.value = await studio.datasetPreview({ policy: studio.policy, root })
+    await loadQuality()
   } catch (cause) {
     previewMessage.value = errorMessage(cause)
+    quality.value = null
   } finally {
     previewBusy.value = false
   }
@@ -252,6 +278,13 @@ async function check() {
           <p v-else class="note">正在读取数据集…</p>
         </div>
       </section>
+
+      <QualityPanel
+        :data="quality"
+        :busy="qualityBusy"
+        :message="qualityMessage"
+        @refresh="loadQuality"
+      />
 
       <section class="panel">
         <header class="panel-head">
