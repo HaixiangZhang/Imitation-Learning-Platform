@@ -1,5 +1,8 @@
+import asyncio
 import logging
 import os
+import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -7,12 +10,22 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ..paths import PROJECT_ROOT
-from .api import routes_config, routes_data, routes_jobs, routes_stream, routes_terminal
+from .api import (
+    routes_config,
+    routes_data,
+    routes_jobs,
+    routes_runtime,
+    routes_stream,
+    routes_terminal,
+)
 from .services.job_service import JobService
 
 logger = logging.getLogger('ilbench.server')
+
+TRUSTED_HOSTS = ['127.0.0.1', 'localhost']
 
 
 def _static_dir() -> Path | None:
@@ -24,8 +37,47 @@ def _static_dir() -> Path | None:
     return None
 
 
+def _trusted_hosts() -> list[str]:
+    extra = [item.strip() for item in os.environ.get('STUDIO_ALLOWED_HOSTS', '').split(',') if item.strip()]
+    return TRUSTED_HOSTS + extra
+
+
+def _field_errors(exc: RequestValidationError) -> list[dict]:
+    return [
+        {
+            'loc': [str(part) for part in error.get('loc', ())],
+            'msg': str(error.get('msg', '')),
+            'type': str(error.get('type', '')),
+        }
+        for error in exc.errors()
+    ]
+
+
+async def _shutdown(app: FastAPI) -> None:
+    jobs = getattr(app.state, 'jobs', None)
+    if jobs is not None:
+        try:
+            await asyncio.to_thread(jobs.runner.shutdown)
+        except Exception:
+            logger.exception('failed to stop job runner')
+    stream = getattr(app.state, 'stream', None)
+    if stream is not None:
+        try:
+            await asyncio.to_thread(stream.close)
+        except Exception:
+            logger.exception('failed to stop stream service')
+        finally:
+            app.state.stream = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    await _shutdown(app)
+
+
 def create_app(job_service: JobService | None = None) -> FastAPI:
-    app = FastAPI(title='Robot Learning Studio', version='1.1.0')
+    app = FastAPI(title='Robot Learning Studio', version='1.2.0', lifespan=lifespan)
     app.state.jobs = job_service or JobService()
 
     origins = [
@@ -41,9 +93,13 @@ def create_app(job_service: JobService | None = None) -> FastAPI:
         allow_methods=['*'],
         allow_headers=['*'],
     )
+    # 只接受本机 Host，挡住 DNS rebinding 和外部页面对本地服务的访问。
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=_trusted_hosts())
+
     app.include_router(routes_config.router, prefix='/api')
     app.include_router(routes_data.router, prefix='/api')
     app.include_router(routes_jobs.router, prefix='/api')
+    app.include_router(routes_runtime.router, prefix='/api')
     app.include_router(routes_stream.router, prefix='/api')
     app.include_router(routes_terminal.router, prefix='/api')
 
@@ -61,12 +117,19 @@ def create_app(job_service: JobService | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
-        return JSONResponse({'error': 'Invalid request'}, status_code=422)
+        return JSONResponse({'error': 'Invalid request', 'errors': _field_errors(exc)}, status_code=422)
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, exc: Exception):
-        logger.exception('unhandled server error')
-        return JSONResponse({'error': str(exc)}, status_code=500)
+        request_id = uuid.uuid4().hex[:12]
+        logger.error(
+            'unhandled server error request_id=%s method=%s path=%s',
+            request_id,
+            request.method,
+            request.url.path,
+            exc_info=exc,
+        )
+        return JSONResponse({'error': 'Internal server error', 'request_id': request_id}, status_code=500)
 
     static = _static_dir()
     if static is not None:

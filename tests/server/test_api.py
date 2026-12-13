@@ -1,4 +1,5 @@
 import json
+import logging
 import time
 
 import pytest
@@ -10,9 +11,16 @@ from ilbench.server.jobs.store import JobStore
 from ilbench.server.services.job_service import JobService
 
 
-def client_for(tmp_path):
+BASE_URL = 'http://127.0.0.1'
+
+
+def client_for(tmp_path, raise_server_exceptions=True):
     service = JobService(store=JobStore(tmp_path / 'jobs'), runner=Runner())
-    return TestClient(create_app(service))
+    return TestClient(
+        create_app(service),
+        base_url=BASE_URL,
+        raise_server_exceptions=raise_server_exceptions,
+    )
 
 
 def test_config_and_validation(tmp_path):
@@ -178,7 +186,7 @@ def test_gripper_command_writes_file(tmp_path):
         'gripper': str(target),
     })
 
-    client = TestClient(create_app(service))
+    client = TestClient(create_app(service), base_url=BASE_URL)
     response = client.post('/api/jobs/abc123/gripper', json={'command': 'close'})
     assert response.status_code == 200
     assert response.json()['ok'] is True
@@ -199,7 +207,58 @@ def test_gripper_requires_record_job(tmp_path):
         'output': str(tmp_path / 'output'),
     })
 
-    client = TestClient(create_app(service))
+    client = TestClient(create_app(service), base_url=BASE_URL)
     response = client.post('/api/jobs/train001/gripper', json={'command': 'open'})
     assert response.status_code == 400
     assert '夹爪' in response.json()['error']
+
+
+def test_validation_error_returns_field_details(tmp_path):
+    client = client_for(tmp_path)
+    response = client.post('/api/launch', json={'action': 'unknown'})
+    assert response.status_code == 422
+    data = response.json()
+    assert data['error'] == 'Invalid request'
+    assert data['errors'][0]['loc'] == ['body', 'action']
+    assert data['errors'][0]['type']
+
+
+def test_unexpected_error_returns_request_id_without_message(tmp_path, monkeypatch, caplog):
+    def boom(*args, **kwargs):
+        raise RuntimeError('secret internal detail')
+
+    monkeypatch.setattr('ilbench.server.api.routes_jobs.build_command', boom)
+    client = client_for(tmp_path, raise_server_exceptions=False)
+
+    with caplog.at_level(logging.ERROR, logger='ilbench.server'):
+        response = client.post('/api/command', json={'action': 'train'})
+
+    assert response.status_code == 500
+    data = response.json()
+    assert data['error'] == 'Internal server error'
+    assert 'secret internal detail' not in response.text
+    assert data['request_id'] in caplog.text
+
+
+def test_non_local_host_is_rejected(tmp_path):
+    client = client_for(tmp_path)
+    assert client.get('/api/health').status_code == 200
+    rejected = client.get('/api/health', headers={'host': 'evil.example'})
+    assert rejected.status_code == 400
+
+
+def test_detail_reports_missing_and_corrupt_records(tmp_path):
+    service = JobService(store=JobStore(tmp_path / 'jobs'), runner=Runner())
+    folder = service.store.folder('broken')
+    folder.mkdir(parents=True)
+    (folder / 'job.json').write_text('{"id": "broken",')
+    client = TestClient(create_app(service), base_url=BASE_URL, raise_server_exceptions=False)
+
+    assert client.get('/api/detail', params={'id': 'missing'}).status_code == 404
+    assert client.get('/api/jobs').json() == []
+
+    broken = client.get('/api/detail', params={'id': 'broken'})
+    assert broken.status_code == 500
+    assert broken.json()['request_id']
+
+
