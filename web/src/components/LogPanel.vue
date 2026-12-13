@@ -31,6 +31,7 @@ watch(
   <div class="log-panel">
     <div class="log-toolbar">
       <span>{{ label || 'console.log' }}</span>
+      <span class="log-count">{{ text.length.toLocaleString() }} 字符</span>
       <span v-if="live" class="live"><i></i>实时输出</span>
       <span v-else>已结束</span>
     </div>

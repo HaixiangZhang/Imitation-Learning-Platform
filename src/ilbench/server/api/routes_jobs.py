@@ -1,23 +1,44 @@
 import asyncio
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..deps import get_jobs, get_stream
+from ..jobs.logs import LogReader
 from ..services.job_service import JobService, build_command, open_terminal
 from ...stream.service import StreamService
 from .schemas import CommandRequest, GripperRequest, LaunchRequest, StopRequest
+from .schemas_jobs import JobDetailResponse, JobPage, JobResultResponse
 
 router = APIRouter(tags=['jobs'])
 
-
-@router.get('/jobs')
-def list_jobs(service: JobService = Depends(get_jobs)):
-    return service.list()
+DEFAULT_PAGE = 50
+MAX_PAGE = 200
 
 
-@router.get('/jobs/{ident}')
+@router.get('/jobs', response_model=None)
+def list_jobs(
+    action: str | None = None,
+    status: str | None = None,
+    policy: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=MAX_PAGE),
+    offset: int = Query(default=0, ge=0),
+    service: JobService = Depends(get_jobs),
+):
+    """任务列表。
+
+    不带 `limit`/`offset` 时返回完整数组（兼容旧前端）；带分页参数时返回
+    `{items, total, limit, offset}`，`action`/`status`/`policy` 始终生效。
+    """
+    jobs = service.list(action=action, status=status, policy=policy)
+    if limit is None and offset == 0:
+        return jobs
+    size = limit or DEFAULT_PAGE
+    return JobPage(items=jobs[offset:offset + size], total=len(jobs), limit=size, offset=offset)
+
+
+@router.get('/jobs/{ident}', response_model=JobDetailResponse)
 def get_job(ident: str, service: JobService = Depends(get_jobs)):
     try:
         return service.detail(ident)
@@ -25,7 +46,7 @@ def get_job(ident: str, service: JobService = Depends(get_jobs)):
         raise HTTPException(404, 'job not found') from exc
 
 
-@router.get('/detail')
+@router.get('/detail', response_model=JobDetailResponse)
 def detail(id: str, service: JobService = Depends(get_jobs)):
     return get_job(id, service)
 
@@ -37,6 +58,8 @@ def launch(
     stream: StreamService = Depends(get_stream),
 ):
     if body.action == 'record':
+        # 先做只读校验：未确认或参数非法的请求不能打断正在观看的相机预览。
+        service.check_launch(body.action, body.policy, body.overrides, body.trials, body.confirm)
         stream.stop()
     return service.launch(body.action, body.policy, body.overrides, body.trials, body.confirm)
 
@@ -75,6 +98,14 @@ def gripper(ident: str, body: GripperRequest, service: JobService = Depends(get_
         raise HTTPException(404, 'job not found') from exc
 
 
+@router.get('/jobs/{ident}/result', response_model=JobResultResponse)
+def job_result(ident: str, service: JobService = Depends(get_jobs)):
+    try:
+        return service.result(ident)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'job not found') from exc
+
+
 @router.get('/jobs/{ident}/logs')
 async def stream_logs(ident: str, offset: int = 0, service: JobService = Depends(get_jobs)):
     try:
@@ -82,21 +113,28 @@ async def stream_logs(ident: str, offset: int = 0, service: JobService = Depends
     except FileNotFoundError as exc:
         raise HTTPException(404, 'job not found') from exc
 
+    log_path = service.store.folder(ident) / 'console.log'
+
     async def events():
-        current = max(0, offset)
-        while True:
-            log = service.store.folder(ident) / 'console.log'
-            if log.exists():
-                data = log.read_bytes()
-                if len(data) > current:
-                    chunk = data[current:].decode(errors='replace')
-                    current = len(data)
+        reader = LogReader(log_path, max(0, offset))
+        try:
+            while True:
+                chunk = reader.read()
+                if chunk:
                     yield 'data: ' + json.dumps({'chunk': chunk}, ensure_ascii=False) + '\n\n'
-            job = service.get(ident)
-            if job['status'] != 'running':
-                yield 'event: end\ndata: ' + json.dumps({'status': job['status']}, ensure_ascii=False) + '\n\n'
-                break
-            await asyncio.sleep(0.8)
+                    continue
+                job = service.get(ident)
+                if job['status'] != 'running':
+                    pending = reader.finish()
+                    if pending:
+                        yield 'data: ' + json.dumps({'chunk': pending}, ensure_ascii=False) + '\n\n'
+                    yield 'event: end\ndata: ' + json.dumps(
+                        {'status': job['status']}, ensure_ascii=False
+                    ) + '\n\n'
+                    break
+                await asyncio.sleep(0.8)
+        finally:
+            reader.close()
 
     return StreamingResponse(
         events(),

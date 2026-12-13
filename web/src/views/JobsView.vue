@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import type { GripperCommand, JobDetail as JobDetailData } from '../api/types'
+import { api } from '../api/client'
+import type { GripperCommand } from '../api/types'
+import type { JobDetailData, JobFilters, JobPage, JobResultEnvelope } from '../api/types/job'
 import { openJobStream } from '../api/stream'
 import AppIcon from '../components/AppIcon.vue'
 import JobDetail from '../components/JobDetail.vue'
@@ -12,6 +14,9 @@ import { useToast } from '../composables/useToast'
 import { errorMessage } from '../lib/format'
 import { useStudio } from '../stores/studio'
 
+const PAGE_SIZE = 20
+const LOG_LIMIT = 200_000
+
 const studio = useStudio()
 const route = useRoute()
 const router = useRouter()
@@ -19,9 +24,17 @@ const toast = useToast()
 
 const selectedId = ref(typeof route.query.id === 'string' ? route.query.id : '')
 const detail = ref<JobDetailData | null>(null)
+const jobResult = ref<JobResultEnvelope | null | undefined>(undefined)
 const streamedLog = ref('')
 const streaming = ref(false)
 const detailLoading = ref(false)
+
+const filters = reactive<JobFilters>({ action: '', status: '', policy: '' })
+const pageIndex = ref(0)
+const page = ref<JobPage>({ items: [], total: 0, limit: PAGE_SIZE, offset: 0 })
+const jobs = computed(() => page.value.items)
+const pageCount = computed(() => Math.max(1, Math.ceil(page.value.total / PAGE_SIZE)))
+const pageNumber = computed(() => pageIndex.value + 1)
 
 let closeStream: (() => void) | null = null
 let detailTimer: number | null = null
@@ -37,19 +50,44 @@ function isRunning() {
   return detail.value?.job.status === 'running'
 }
 
+async function loadJobs() {
+  const params = new URLSearchParams({
+    limit: String(PAGE_SIZE),
+    offset: String(pageIndex.value * PAGE_SIZE),
+  })
+  if (filters.action) params.set('action', filters.action)
+  if (filters.status) params.set('status', filters.status)
+  if (filters.policy) params.set('policy', filters.policy)
+  try {
+    const data = await api.get<JobPage>(`/jobs?${params.toString()}`)
+    if (!data.items.length && data.total > 0 && pageIndex.value > 0) {
+      pageIndex.value = Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1)
+      await loadJobs()
+      return
+    }
+    page.value = data
+  } catch (cause) {
+    toast.push('error', errorMessage(cause))
+  }
+}
+
 async function loadDetail(id = selectedId.value) {
   if (!id) {
     detail.value = null
+    jobResult.value = undefined
     return
   }
   detailLoading.value = true
   try {
-    const data = await studio.detail(id)
-    detail.value = data
+    const data = await api.get<JobDetailData>(`/detail?id=${encodeURIComponent(id)}`)
+    // 直播中保留首次读到的日志尾部，避免与已经推送的增量内容重复渲染。
+    const keepBaseLog = streaming.value && detail.value?.job.id === data.job.id
+    const baseLog = detail.value?.log || ''
     if (data.job.status !== 'running') {
       stopStream()
       streamedLog.value = ''
     }
+    detail.value = keepBaseLog ? { ...data, log: baseLog } : data
   } catch (cause) {
     detail.value = null
     toast.push('error', errorMessage(cause))
@@ -58,21 +96,37 @@ async function loadDetail(id = selectedId.value) {
   }
 }
 
+async function loadResult(id = selectedId.value) {
+  if (!id) {
+    jobResult.value = undefined
+    return
+  }
+  try {
+    jobResult.value = await api.get<JobResultEnvelope>(`/jobs/${encodeURIComponent(id)}/result`)
+  } catch {
+    jobResult.value = null
+  }
+}
+
+function appendStreamed(chunk: string) {
+  const next = streamedLog.value + chunk
+  streamedLog.value = next.length > LOG_LIMIT ? next.slice(next.length - LOG_LIMIT) : next
+}
+
 function startStream() {
   stopStream()
-  const job = detail.value
-  if (!selectedId.value || !job) return
-  const offset = new Blob([job.log || '']).size
+  const current = detail.value
+  if (!selectedId.value || !current) return
+  // 从完整日志文件的字节数续读，避免用 60KB 尾部日志的长度当偏移。
   streaming.value = true
-  closeStream = openJobStream(selectedId.value, offset, {
-    onChunk: (chunk) => {
-      streamedLog.value += chunk
-    },
+  closeStream = openJobStream(selectedId.value, current.log_size ?? 0, {
+    onChunk: appendStreamed,
     onEnd: async () => {
       streaming.value = false
       streamedLog.value = ''
       await loadDetail()
-      await studio.loadJobs()
+      await loadResult()
+      await loadJobs()
     },
     onError: async () => {
       streaming.value = false
@@ -94,15 +148,31 @@ async function stopJob() {
     await studio.stop(selectedId.value)
     toast.push('info', '已发送停止信号')
     await loadDetail()
-    await studio.loadJobs()
+    await loadJobs()
   } catch (cause) {
     toast.push('error', errorMessage(cause))
   }
 }
 
 async function refresh() {
-  await studio.loadJobs()
-  if (selectedId.value) await loadDetail()
+  await loadJobs()
+  if (selectedId.value) {
+    await loadDetail()
+    await loadResult()
+    if (isRunning() && !streaming.value) startStream()
+  }
+}
+
+async function applyFilters(next: JobFilters) {
+  Object.assign(filters, next)
+  pageIndex.value = 0
+  await loadJobs()
+}
+
+async function goPage(next: number) {
+  if (next === pageNumber.value) return
+  pageIndex.value = next - 1
+  await loadJobs()
 }
 
 const gripperLabels: Record<GripperCommand, string> = {
@@ -127,8 +197,10 @@ watch(
     stopStream()
     streamedLog.value = ''
     detail.value = null
+    jobResult.value = undefined
     if (!id) return
     await loadDetail(id)
+    await loadResult(id)
     if (isRunning()) startStream()
   },
   { immediate: true },
@@ -143,17 +215,20 @@ watch(
 )
 
 onMounted(async () => {
-  await studio.loadJobs()
-  listTimer = window.setInterval(() => studio.loadJobs(), 5000)
+  await loadJobs()
+  listTimer = window.setInterval(() => loadJobs(), 5000)
   detailTimer = window.setInterval(async () => {
     if (!selectedId.value || !detail.value) return
     try {
-      const data = await studio.detail(selectedId.value)
+      const data = await api.get<JobDetailData>(
+        `/detail?id=${encodeURIComponent(selectedId.value)}`,
+      )
       if (data.job.status !== 'running') {
         detail.value = data
         streamedLog.value = ''
         stopStream()
-        await studio.loadJobs()
+        await loadResult()
+        await loadJobs()
       } else {
         detail.value = { ...data, log: detail.value.log }
       }
@@ -187,16 +262,28 @@ onUnmounted(() => {
     <section class="panel jobs-side">
       <header class="panel-head">
         <span class="panel-title">任务</span>
-        <span class="mono muted">{{ studio.jobs.length }}</span>
+        <span class="mono muted">{{ page.total }}</span>
       </header>
       <div class="panel-body tight">
-        <JobList :jobs="studio.jobs" :selected-id="selectedId" @select="selectJob" />
+        <JobList
+          :jobs="jobs"
+          :selected-id="selectedId"
+          :total="page.total"
+          :page="pageNumber"
+          :pages="pageCount"
+          :filters="filters"
+          :policies="studio.policies"
+          @select="selectJob"
+          @update:filters="applyFilters"
+          @update:page="goPage"
+        />
       </div>
     </section>
 
     <section v-if="detail" class="jobs-main">
       <JobDetail
         :detail="detail"
+        :result="jobResult"
         :streamed-log="streamedLog"
         :streaming="streaming"
         @stop="stopJob"
