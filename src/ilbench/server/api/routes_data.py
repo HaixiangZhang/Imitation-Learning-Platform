@@ -7,6 +7,7 @@ from fastapi import APIRouter
 from ...paths import CONFIG_DIR, JOBS_DIR, PROJECT_ROOT, resolve_path
 from ..services.config_service import resolve
 from .schemas import DatasetPreviewRequest
+from .schemas_data import DatasetQualityResponse
 
 router = APIRouter(tags=['data'])
 
@@ -15,6 +16,8 @@ MAX_TREE_NODES = 120
 MAX_TREE_DEPTH = 3
 MAX_TASKS = 10
 MAX_SCAN_DEPTH = 3
+QUALITY_FILES = ('quality.json', 'manifest.json', 'split.json')
+MAX_JOB_REPORTS = 20
 
 
 def _read_json(path: Path) -> dict:
@@ -253,6 +256,131 @@ def artifacts(policy: str = 'bc'):
             'path': _display(CONFIG_DIR),
             'files': len(list(CONFIG_DIR.rglob('*.yaml'))) if CONFIG_DIR.is_dir() else 0,
         },
+    }
+
+
+def _read_report(path: Path) -> tuple[dict | None, str | None]:
+    """读取 JSON 对象：缺失返回 (None, None)，内容异常返回 (None, 说明)。"""
+    if not path.is_file():
+        return None, None
+    try:
+        data = json.loads(path.read_text('utf-8'))
+    except (OSError, ValueError) as exc:
+        return None, f'{path.name} 无法解析：{exc}'
+    if not isinstance(data, dict):
+        return None, f'{path.name} 不是 JSON 对象'
+    return data, None
+
+
+def _quality_root(raw: str | None, policy: str) -> Path | None:
+    """与 /dataset/preview 一致：相对路径按项目根解析，缺省回落到 dataset.root。"""
+    if raw is not None:
+        value = raw.strip()
+        if not value:
+            raise ValueError('数据集路径不能为空')
+        if '\x00' in value:
+            raise ValueError('数据集路径包含非法字符')
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            if not (PROJECT_ROOT / path).resolve().is_relative_to(PROJECT_ROOT):
+                raise ValueError(f'数据集路径不能超出项目目录：{value}')
+        return resolve_path(value)
+    root = resolve(policy)[0].get('dataset', {}).get('root')
+    return resolve_path(root) if root else None
+
+
+def _output_dir(policy: str) -> Path | None:
+    output = resolve(policy)[0].get('logging', {}).get('output')
+    return resolve_path(output) if output else None
+
+
+def _job_report(root: Path) -> Path | None:
+    """最近一次 inspect 任务的输出中，质量报告 root 与当前数据集一致的目录。"""
+    if not JOBS_DIR.is_dir():
+        return None
+    folders = sorted(
+        (item for item in JOBS_DIR.glob('*/output') if item.is_dir()),
+        key=_mtime,
+        reverse=True,
+    )[:MAX_JOB_REPORTS]
+    for folder in folders:
+        data, _ = _read_report(folder / 'quality.json')
+        owner = (data or {}).get('root')
+        if owner and Path(str(owner)).resolve() == root.resolve():
+            return folder
+    return None
+
+
+def _report_dir(root: Path, policy: str, warnings: list[str]) -> Path | None:
+    """按 path 本身、logging.output、最近任务输出的顺序定位质量报告。"""
+    if any((root / name).is_file() for name in QUALITY_FILES):
+        return root
+
+    output = _output_dir(policy)
+    if (
+        output is not None
+        and output != root
+        and any((output / name).is_file() for name in QUALITY_FILES)
+    ):
+        data, _ = _read_report(output / 'quality.json')
+        owner = (data or {}).get('root')
+        if data is not None and owner and Path(str(owner)).resolve() != root.resolve():
+            warnings.append(f'{_display(output)} 中的质量报告属于其他数据集：{owner}')
+        else:
+            return output
+
+    return _job_report(root)
+
+
+@router.get('/dataset/quality', response_model=DatasetQualityResponse)
+def dataset_quality(path: str | None = None, policy: str = 'bc'):
+    root = _quality_root(path, policy)
+    if root is None:
+        return {
+            'exists': False,
+            'path': '',
+            'message': '未配置数据集路径',
+            'warnings': ['未配置 dataset.root，也没有传入 path 参数'],
+        }
+    if not root.is_dir():
+        return {'exists': False, 'path': str(root), 'message': '路径不存在或不是目录'}
+
+    warnings: list[str] = []
+    folder = _report_dir(root, policy, warnings)
+    quality = manifest = split = None
+
+    if folder is None:
+        warnings.append(f'缺少 quality.json，请先运行数据集检查（inspect）生成质量报告：{root}')
+    else:
+        quality, error = _read_report(folder / 'quality.json')
+        if error:
+            warnings.append(error)
+        elif quality is None:
+            warnings.append(f'缺少 quality.json，请先运行数据集检查（inspect）：{folder / "quality.json"}')
+
+        manifest, error = _read_report(folder / 'manifest.json')
+        if error:
+            warnings.append(error)
+        elif manifest is None:
+            warnings.append(f'缺少 manifest.json：{folder / "manifest.json"}')
+
+        split, error = _read_report(folder / 'split.json')
+        if split is None and isinstance(manifest, dict) and isinstance(manifest.get('split'), dict):
+            split, error = manifest['split'], None
+        if error:
+            warnings.append(error)
+        elif split is None:
+            warnings.append(f'缺少 split.json：{folder / "split.json"}')
+
+    return {
+        'path': str(root),
+        'exists': True,
+        'source': str(folder) if folder is not None else None,
+        'message': '',
+        'quality': quality,
+        'manifest': manifest,
+        'split': split,
+        'warnings': warnings,
     }
 
 
