@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
+import { computed, reactive, watch } from 'vue'
 
-import type { ConfigParam } from '../api/types'
+import type { ConfigParam } from '../api/types/config'
+import { emptyFilter, filterActive, filterParams, type FieldTag, type ParamFilter } from '../lib/config'
 
 interface TreeRow {
   key: string
@@ -10,12 +11,17 @@ interface TreeRow {
   param?: ConfigParam
   children: TreeRow[]
   leaves: number
+  changed: boolean
 }
 
-const props = defineProps<{
-  params: ConfigParam[]
-  selected: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    params: ConfigParam[]
+    selected: string
+    changed?: Set<string>
+  }>(),
+  { changed: () => new Set<string>() },
+)
 
 const emit = defineEmits<{
   select: [param: ConfigParam]
@@ -23,13 +29,25 @@ const emit = defineEmits<{
 }>()
 
 const collapsed = reactive(new Set<string>())
+const filter = reactive<ParamFilter>(emptyFilter())
 
 const labels: Record<string, string> = { policy: '策略', tune: '调优', shared: '共享' }
+const tags: { value: 'all' | FieldTag; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'policy', label: '策略' },
+  { value: 'tune', label: '调优' },
+  { value: 'shared', label: '共享' },
+]
+
+const fileOptions = computed(() => [...new Set(props.params.map((param) => param.file))].sort())
+const filtering = computed(() => filterActive(filter))
+const visible = computed(() => filterParams(props.params, filter, props.changed))
+const changedCount = computed(() => props.changed.size)
 
 const tree = computed<TreeRow[]>(() => {
   const roots: TreeRow[] = []
   const index = new Map<string, TreeRow>()
-  for (const param of props.params) {
+  for (const param of visible.value) {
     const parts = param.path.split('.')
     let parent: TreeRow | undefined
     let acc = ''
@@ -37,18 +55,22 @@ const tree = computed<TreeRow[]>(() => {
       acc = acc ? `${acc}.${parts[depth]}` : parts[depth]
       let row = index.get(acc)
       if (!row) {
-        row = { key: parts[depth], path: acc, depth, children: [], leaves: 0 }
+        row = { key: parts[depth], path: acc, depth, children: [], leaves: 0, changed: false }
         index.set(acc, row)
         if (parent) parent.children.push(row)
         else roots.push(row)
       }
       if (depth === parts.length - 1) row.param = param
+      if (props.changed.has(param.path)) row.changed = true
       parent = row
     }
   }
   const count = (row: TreeRow): number => {
     row.leaves = row.children.length ? 0 : 1
-    for (const child of row.children) row.leaves += count(child)
+    for (const child of row.children) {
+      row.leaves += count(child)
+      if (child.changed) row.changed = true
+    }
     return row.leaves
   }
   roots.forEach(count)
@@ -67,9 +89,41 @@ const rows = computed(() => {
   return flat
 })
 
+const containerPaths = computed(() => {
+  const paths: string[] = []
+  const walk = (items: TreeRow[]) => {
+    for (const row of items) {
+      if (row.children.length) {
+        paths.push(row.path)
+        walk(row.children)
+      }
+    }
+  }
+  walk(tree.value)
+  return paths
+})
+
+const allCollapsed = computed(
+  () => containerPaths.value.length > 0 && containerPaths.value.every((path) => collapsed.has(path)),
+)
+
+watch(filter, () => collapsed.clear())
+
 function toggle(path: string) {
   if (collapsed.has(path)) collapsed.delete(path)
   else collapsed.add(path)
+}
+
+function collapseAll() {
+  for (const path of containerPaths.value) collapsed.add(path)
+}
+
+function expandAll() {
+  collapsed.clear()
+}
+
+function resetFilter() {
+  Object.assign(filter, emptyFilter())
 }
 
 function choose(row: TreeRow) {
@@ -90,11 +144,62 @@ function textValue(param: ConfigParam): string {
 
 <template>
   <div class="config-tree">
+    <div class="tree-tools">
+      <div class="tree-search">
+        <input
+          v-model="filter.text"
+          class="tree-input search"
+          type="search"
+          placeholder="搜索参数路径、文件名或值"
+          spellcheck="false"
+        />
+        <button
+          v-if="filtering"
+          class="tool-link"
+          type="button"
+          title="清除筛选"
+          @click="resetFilter"
+        >
+          重置
+        </button>
+      </div>
+      <div class="tree-filters">
+        <select v-model="filter.tag" class="tree-input compact" title="按 tag 过滤">
+          <option v-for="tag in tags" :key="tag.value" :value="tag.value">{{ tag.label }}</option>
+        </select>
+        <select v-model="filter.file" class="tree-input compact" title="按文件过滤">
+          <option value="">全部文件</option>
+          <option v-for="file in fileOptions" :key="file" :value="file">{{ file }}</option>
+        </select>
+        <button
+          class="tool-chip"
+          type="button"
+          :class="{ active: filter.onlyChanged }"
+          :disabled="!changedCount"
+          :title="changedCount ? '只看已修改的参数' : '没有已修改的参数'"
+          @click="filter.onlyChanged = !filter.onlyChanged"
+        >
+          已修改 {{ changedCount }}
+        </button>
+        <button
+          class="tool-chip"
+          type="button"
+          :title="allCollapsed ? '展开全部节点' : '折叠全部节点'"
+          @click="allCollapsed ? expandAll() : collapseAll()"
+        >
+          {{ allCollapsed ? '展开' : '折叠' }}
+        </button>
+      </div>
+      <p v-if="filtering" class="tree-summary">
+        匹配 {{ visible.length }} / {{ params.length }} 项
+      </p>
+    </div>
+
     <template v-for="row in rows" :key="row.path">
       <div
         v-if="row.children.length"
         class="tree-row"
-        :class="{ selected: row.param?.path === selected }"
+        :class="{ selected: row.param?.path === selected, changed: row.changed }"
         :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
       >
         <button class="tree-toggle" type="button" @click.stop="toggle(row.path)">
@@ -114,7 +219,10 @@ function textValue(param: ConfigParam): string {
         :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
       >
         <div class="tree-leaf-head">
-          <button class="tree-key" type="button" @click="choose(row)">{{ row.key }}</button>
+          <button class="tree-key" type="button" :title="row.param?.path" @click="choose(row)">
+            {{ row.key }}
+          </button>
+          <span v-if="row.changed" class="tree-changed" title="本次已修改"></span>
           <span
             v-if="row.param?.shared"
             class="tree-shared"
@@ -150,6 +258,10 @@ function textValue(param: ConfigParam): string {
         </template>
       </div>
     </template>
+
+    <div v-if="!rows.length" class="tree-empty">
+      {{ filtering ? '没有匹配的参数，试试放宽筛选条件' : '暂无参数' }}
+    </div>
   </div>
 </template>
 
@@ -158,6 +270,84 @@ function textValue(param: ConfigParam): string {
   display: grid;
   align-content: start;
   gap: 1px;
+}
+
+.tree-tools {
+  display: grid;
+  gap: 6px;
+  padding: 2px 4px 8px;
+  border-bottom: 1px dashed var(--line);
+  margin-bottom: 6px;
+}
+
+.tree-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tree-search .search {
+  flex: 1;
+  min-height: 28px;
+}
+
+.tree-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.tree-input.compact {
+  width: auto;
+  max-width: 118px;
+  min-height: 24px;
+  padding: 2px 5px;
+  font-size: 10.5px;
+}
+
+.tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.tool-chip:hover {
+  border-color: var(--line-strong);
+}
+
+.tool-chip.active {
+  border-color: var(--clay);
+  background: var(--clay-soft);
+  color: var(--clay);
+}
+
+.tool-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.tool-link {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--clay);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.tree-summary {
+  color: var(--muted);
+  font-size: 10px;
 }
 
 .tree-row,
@@ -179,6 +369,10 @@ function textValue(param: ConfigParam): string {
 
 .tree-row.selected {
   background: var(--clay-soft);
+}
+
+.tree-row.changed > .tree-key {
+  color: var(--clay);
 }
 
 .tree-toggle {
@@ -261,6 +455,14 @@ function textValue(param: ConfigParam): string {
   color: var(--muted);
 }
 
+.tree-changed {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--clay);
+}
+
 .tree-shared {
   padding: 0 4px;
   border-radius: 4px;
@@ -300,5 +502,13 @@ function textValue(param: ConfigParam): string {
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tree-empty {
+  padding: 14px 8px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
 }
 </style>

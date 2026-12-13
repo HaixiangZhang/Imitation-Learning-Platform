@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 
-import type { ConfigParam } from '../api/types'
+import type { ConfigImpact, ConfigParam } from '../api/types/config'
 import AppIcon from '../components/AppIcon.vue'
 import ConfigTree from '../components/ConfigTree.vue'
 import FileTabs from '../components/FileTabs.vue'
 import PageHeader from '../components/PageHeader.vue'
 import YamlEditor from '../components/YamlEditor.vue'
 import { useConfigEditor } from '../composables/useConfigEditor'
+import { diffLines } from '../lib/config'
 
 const {
   policy,
@@ -20,7 +22,10 @@ const {
   loading,
   saving,
   previewError,
+  conflict,
+  conflictPaths,
   dirty,
+  modified,
   cursor,
   load,
   select,
@@ -29,12 +34,36 @@ const {
   setContent,
   patchParam,
   save,
+  fetchSharedImpact,
+  resolveConflict,
+  keepMine,
+  dismissConflict,
   setPolicy,
   reload,
 } = useConfigEditor()
 
 const yaml = ref<InstanceType<typeof YamlEditor>>()
 const dirtySet = computed(() => new Set(dirty.value.map((file) => file.path)))
+
+const impacts = ref<ConfigImpact[]>([])
+const impactOpen = ref(false)
+const diffOpen = ref(false)
+const diffIndex = ref(0)
+
+const conflictOpen = computed(() => Boolean(conflict.value))
+const diffFile = computed(() => conflict.value?.files[diffIndex.value])
+const diffRows = computed(() =>
+  diffFile.value ? diffLines(diffFile.value.mine, diffFile.value.theirs) : [],
+)
+const diffStats = computed(() => {
+  let added = 0
+  let removed = 0
+  for (const row of diffRows.value) {
+    if (row.kind === 'add') added += 1
+    else if (row.kind === 'remove') removed += 1
+  }
+  return { added, removed }
+})
 
 async function choose(param: ConfigParam) {
   select(param)
@@ -55,7 +84,86 @@ async function onPolicy(event: Event) {
   await setPolicy((event.target as HTMLSelectElement).value)
 }
 
-onMounted(() => load())
+async function requestSave() {
+  if (saving.value || loading.value || !dirty.value.length) return
+  impacts.value = await fetchSharedImpact()
+  if (impacts.value.length) {
+    impactOpen.value = true
+    return
+  }
+  await save()
+}
+
+async function confirmSave() {
+  impactOpen.value = false
+  await save()
+}
+
+function cancelSave() {
+  impactOpen.value = false
+  impacts.value = []
+}
+
+function openDiff() {
+  diffIndex.value = 0
+  diffOpen.value = true
+}
+
+async function conflictReload() {
+  diffOpen.value = false
+  await resolveConflict()
+}
+
+async function conflictKeepMine() {
+  diffOpen.value = false
+  await keepMine()
+}
+
+function closeConflict() {
+  diffOpen.value = false
+  dismissConflict()
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    if (diffOpen.value) diffOpen.value = false
+    else if (impactOpen.value) cancelSave()
+    return
+  }
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+  if (event.key.toLowerCase() !== 's') return
+  event.preventDefault()
+  void requestSave()
+}
+
+function onBeforeUnload(event: BeforeUnloadEvent) {
+  if (!dirty.value.length) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+watch(conflict, (value) => {
+  if (value) return
+  diffOpen.value = false
+  diffIndex.value = 0
+})
+
+onBeforeRouteLeave(() =>
+  dirty.value.length
+    ? window.confirm('有未保存的配置修改，离开后这些修改会丢失。确定离开？')
+    : true,
+)
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('beforeunload', onBeforeUnload)
+  load()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('beforeunload', onBeforeUnload)
+})
 </script>
 
 <template>
@@ -74,7 +182,13 @@ onMounted(() => load())
         <AppIcon name="refresh" class="icon" />
         重新加载
       </button>
-      <button class="btn primary" type="button" :disabled="!dirty.length || saving" @click="save">
+      <button
+        class="btn primary"
+        type="button"
+        title="保存全部（Ctrl+S）"
+        :disabled="!dirty.length || saving"
+        @click="requestSave"
+      >
         {{ saving ? '保存中…' : dirty.length ? `保存全部 · ${dirty.length}` : '保存全部' }}
       </button>
     </template>
@@ -84,13 +198,16 @@ onMounted(() => load())
     <section class="panel tree-panel">
       <header class="panel-head">
         <span class="panel-title">参数</span>
-        <span class="tree-meta">{{ params.length }} 项</span>
+        <span class="tree-meta">
+          {{ params.length }} 项<template v-if="modified.size"> · 已改 {{ modified.size }}</template>
+        </span>
       </header>
       <div class="tree-body">
         <ConfigTree
           v-if="params.length"
           :params="params"
           :selected="selectedPath"
+          :changed="modified"
           @select="choose"
           @update="update"
         />
@@ -106,6 +223,7 @@ onMounted(() => load())
         :files="tabFiles"
         :active="activePath"
         :dirty="dirtySet"
+        :conflict="conflictPaths"
         @select="openFile"
         @close="closeTab"
       />
@@ -129,8 +247,103 @@ onMounted(() => load())
         <span v-if="dirty.length" class="status-dirty">{{ dirty.length }} 个文件未保存</span>
         <span v-if="previewError" class="status-error" :title="previewError">{{ previewError }}</span>
         <span v-else class="status-ok">{{ dirty.length ? '预览有效' : '已同步' }}</span>
+        <span class="status-hint">Ctrl+S 保存</span>
       </footer>
     </section>
+  </div>
+
+  <div v-if="impactOpen" class="modal" @click.self="cancelSave">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <header class="modal-head">
+        <h2>共享文件影响确认</h2>
+        <button class="modal-x" type="button" title="关闭" @click="cancelSave">×</button>
+      </header>
+      <p class="modal-note">
+        下列文件被多个策略共用，保存后会同时改变这些策略的配置。确认影响范围后再继续。
+      </p>
+      <ul class="impact-list">
+        <li v-for="item in impacts" :key="item.path">
+          <code class="impact-path">{{ item.path }}</code>
+          <span class="impact-meta">{{ item.policies.length }} 个策略引用</span>
+          <div class="chips">
+            <span v-for="name in item.policies" :key="name" class="chip">{{ name }}</span>
+          </div>
+        </li>
+      </ul>
+      <footer class="modal-actions">
+        <button class="btn ghost" type="button" @click="cancelSave">取消</button>
+        <button class="btn primary" type="button" :disabled="saving" @click="confirmSave">
+          {{ saving ? '保存中…' : '确认保存' }}
+        </button>
+      </footer>
+    </div>
+  </div>
+
+  <div v-if="conflictOpen && !diffOpen" class="modal" @click.self="closeConflict">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <header class="modal-head">
+        <h2>保存冲突</h2>
+        <button class="modal-x" type="button" title="关闭" @click="closeConflict">×</button>
+      </header>
+      <p class="modal-note">
+        {{ conflict?.message }}。磁盘上的内容已经变化，请选择处理方式；本地修改仍然保留在编辑器中。
+      </p>
+      <ul class="conflict-list">
+        <li v-for="(file, index) in conflict?.files ?? []" :key="file.path">
+          <code class="impact-path">{{ file.path }}</code>
+          <button class="tool-link" type="button" @click="diffIndex = index; diffOpen = true">
+            查看差异
+          </button>
+        </li>
+      </ul>
+      <footer class="modal-actions">
+        <button class="btn ghost" type="button" @click="openDiff">查看差异</button>
+        <button class="btn" type="button" @click="conflictReload">重新加载</button>
+        <button class="btn danger" type="button" :disabled="saving" @click="conflictKeepMine">
+          保留我的修改
+        </button>
+      </footer>
+    </div>
+  </div>
+
+  <div v-if="diffOpen && diffFile" class="modal" @click.self="diffOpen = false">
+    <div class="modal-card wide" role="dialog" aria-modal="true">
+      <header class="modal-head">
+        <h2>冲突差异 · {{ diffFile.name }}</h2>
+        <button class="modal-x" type="button" title="关闭" @click="diffOpen = false">×</button>
+      </header>
+      <div v-if="(conflict?.files.length ?? 0) > 1" class="diff-tabs">
+        <button
+          v-for="(file, index) in conflict?.files ?? []"
+          :key="file.path"
+          class="tool-chip"
+          type="button"
+          :class="{ active: index === diffIndex }"
+          @click="diffIndex = index"
+        >
+          {{ file.name }}
+        </button>
+      </div>
+      <p class="modal-note">
+        行首 <code>+</code> 为本地修改新增、<code>−</code> 为本地修改相对磁盘删除的行，其余为两侧一致的内容。新增
+        {{ diffStats.added }} 行，删除 {{ diffStats.removed }} 行。
+      </p>
+      <div class="diff-body">
+        <div v-for="(row, index) in diffRows" :key="index" class="diff-row" :data-kind="row.kind">
+          <span class="diff-no">{{ row.mineLine ?? '' }}</span>
+          <span class="diff-no">{{ row.theirsLine ?? '' }}</span>
+          <span class="diff-sign">{{ row.kind === 'add' ? '+' : row.kind === 'remove' ? '−' : ' ' }}</span>
+          <span class="diff-text">{{ row.kind === 'remove' ? row.mine : row.theirs }}</span>
+        </div>
+      </div>
+      <footer class="modal-actions">
+        <button class="btn ghost" type="button" @click="diffOpen = false">返回</button>
+        <button class="btn" type="button" @click="conflictReload">重新加载</button>
+        <button class="btn danger" type="button" :disabled="saving" @click="conflictKeepMine">
+          保留我的修改
+        </button>
+      </footer>
+    </div>
   </div>
 </template>
 
@@ -208,6 +421,13 @@ onMounted(() => load())
   color: var(--sage);
 }
 
+.status-hint {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
 .policy-pick {
   display: flex;
   align-items: center;
@@ -234,6 +454,211 @@ onMounted(() => load())
 
 .policy-pick select:disabled {
   opacity: 0.5;
+}
+
+/* 弹窗 */
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(30, 29, 26, 0.34);
+  backdrop-filter: blur(2px);
+}
+
+.modal-card {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: 82vh;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+
+.modal-card.wide {
+  width: min(920px, 100%);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.modal-head h2 {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.modal-x {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.modal-note {
+  padding: 12px 18px 0;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.impact-list,
+.conflict-list {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 16px;
+  padding: 0 18px;
+  overflow: auto;
+  list-style: none;
+}
+
+.impact-list li,
+.conflict-list li {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bone);
+}
+
+.conflict-list li {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.impact-path {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.impact-meta {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--clay-soft);
+  color: var(--clay);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.tool-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.tool-chip.active {
+  border-color: var(--clay);
+  background: var(--clay-soft);
+  color: var(--clay);
+}
+
+.tool-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--clay);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.diff-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 12px 18px 0;
+}
+
+.diff-body {
+  flex: 1;
+  min-height: 0;
+  margin: 12px 18px 16px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bone);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.diff-row {
+  display: grid;
+  grid-template-columns: 40px 40px 16px minmax(0, 1fr);
+  gap: 6px;
+  padding: 0 8px;
+  white-space: pre;
+}
+
+.diff-row[data-kind='add'] {
+  background: var(--sage-soft);
+}
+
+.diff-row[data-kind='remove'] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.diff-no {
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+
+.diff-sign {
+  color: var(--muted);
+  text-align: center;
+}
+
+.diff-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @media (max-width: 1080px) {

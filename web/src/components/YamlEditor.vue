@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { basicSetup } from 'codemirror'
-import { EditorState } from '@codemirror/state'
+import { EditorState, Transaction } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { yaml } from '@codemirror/lang-yaml'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
@@ -18,6 +18,7 @@ const emit = defineEmits<{
 }>()
 
 const host = ref<HTMLElement>()
+const states = new Map<string, EditorState>()
 let view: EditorView | null = null
 let syncing = false
 
@@ -85,11 +86,28 @@ function build(content: string): EditorState {
   })
 }
 
-function rebuild(content: string) {
+/** 每个文件保留独立的 EditorState，切换标签后 undo/redo 历史仍然可用。 */
+function stateFor(path: string, content: string): EditorState {
+  const stored = states.get(path)
+  if (!stored) {
+    const created = build(content)
+    states.set(path, created)
+    return created
+  }
+  if (stored.doc.toString() === content) return stored
+  const next = stored.update({
+    changes: { from: 0, to: stored.doc.length, insert: content },
+    annotations: Transaction.addToHistory.of(false),
+  }).state
+  states.set(path, next)
+  return next
+}
+
+function reportCursor() {
   if (!view) return
-  view.setState(build(content))
-  const line = view.state.doc.lineAt(0)
-  emit('cursor', line.number, 1)
+  const head = view.state.selection.main.head
+  const line = view.state.doc.lineAt(head)
+  emit('cursor', line.number, head - line.from + 1)
 }
 
 function revealLine(line: number) {
@@ -104,17 +122,27 @@ function revealLine(line: number) {
 }
 
 onMounted(() => {
-  view = new EditorView({ state: build(props.modelValue), parent: host.value! })
+  view = new EditorView({ state: stateFor(props.path, props.modelValue), parent: host.value! })
 })
 
 onBeforeUnmount(() => {
   view?.destroy()
   view = null
+  states.clear()
 })
 
 watch(
   () => props.path,
-  () => rebuild(props.modelValue),
+  (next, previous) => {
+    if (!view) return
+    if (previous) states.set(previous, view.state)
+    view.setState(stateFor(next, props.modelValue))
+    reportCursor()
+    const head = view.state.selection.main.head
+    if (head > 0) {
+      view.dispatch({ effects: EditorView.scrollIntoView(head, { y: 'center' }) })
+    }
+  },
 )
 
 watch(

@@ -1,5 +1,7 @@
 import { reactive, watch, type Ref } from 'vue'
 
+import type { ConfigParam } from '../api/types/config'
+
 export type FieldType = 'text' | 'number' | 'json' | 'select' | 'boolean'
 
 export interface FieldSpec {
@@ -61,4 +63,124 @@ export function useConfigForm(fields: FieldSpec[], config: Ref<Record<string, an
   }
 
   return { values, reset, collect }
+}
+
+/** 参数树过滤条件。`all` 表示不按 tag 过滤。 */
+export interface ParamFilter {
+  text: string
+  tag: 'all' | FieldTag
+  file: string
+  onlyChanged: boolean
+}
+
+export function emptyFilter(): ParamFilter {
+  return { text: '', tag: 'all', file: '', onlyChanged: false }
+}
+
+export function filterActive(filter: ParamFilter): boolean {
+  return Boolean(filter.text.trim()) || filter.tag !== 'all' || Boolean(filter.file) || filter.onlyChanged
+}
+
+export function filterParams(
+  params: ConfigParam[],
+  filter: ParamFilter,
+  changed: Set<string>,
+): ConfigParam[] {
+  const text = filter.text.trim().toLowerCase()
+  return params.filter((param) => {
+    if (filter.tag !== 'all' && param.tag !== filter.tag) return false
+    if (filter.file && param.file !== filter.file) return false
+    if (filter.onlyChanged && !changed.has(param.path)) return false
+    if (!text) return true
+    return (
+      param.path.toLowerCase().includes(text) ||
+      param.file.toLowerCase().includes(text) ||
+      param.local_path.toLowerCase().includes(text) ||
+      String(param.value ?? '').toLowerCase().includes(text)
+    )
+  })
+}
+
+/** 参数值比较用的稳定序列化，用于判断参数是否被修改。 */
+export function valueKey(value: unknown): string {
+  return JSON.stringify(value ?? null)
+}
+
+export type DiffKind = 'same' | 'add' | 'remove'
+
+export interface DiffLine {
+  kind: DiffKind
+  mine: string | null
+  theirs: string | null
+  mineLine: number | null
+  theirsLine: number | null
+}
+
+const DIFF_LIMIT = 4_000_000
+
+/** 行级 LCS diff，`mine` 为本地草稿，`theirs` 为磁盘内容。 */
+export function diffLines(mine: string, theirs: string): DiffLine[] {
+  const left = mine.split('\n')
+  const right = theirs.split('\n')
+  if (left.length * right.length > DIFF_LIMIT) {
+    return [
+      ...left.map<DiffLine>((line, index) => ({
+        kind: 'remove',
+        mine: line,
+        theirs: null,
+        mineLine: index + 1,
+        theirsLine: null,
+      })),
+      ...right.map<DiffLine>((line, index) => ({
+        kind: 'add',
+        mine: null,
+        theirs: line,
+        mineLine: null,
+        theirsLine: index + 1,
+      })),
+    ]
+  }
+
+  const columns = right.length + 1
+  const table = new Uint32Array((left.length + 1) * columns)
+  for (let row = left.length - 1; row >= 0; row -= 1) {
+    for (let column = right.length - 1; column >= 0; column -= 1) {
+      table[row * columns + column] =
+        left[row] === right[column]
+          ? table[(row + 1) * columns + column + 1] + 1
+          : Math.max(table[(row + 1) * columns + column], table[row * columns + column + 1])
+    }
+  }
+
+  const lines: DiffLine[] = []
+  let row = 0
+  let column = 0
+  while (row < left.length && column < right.length) {
+    if (left[row] === right[column]) {
+      lines.push({
+        kind: 'same',
+        mine: left[row],
+        theirs: right[column],
+        mineLine: row + 1,
+        theirsLine: column + 1,
+      })
+      row += 1
+      column += 1
+    } else if (table[(row + 1) * columns + column] >= table[row * columns + column + 1]) {
+      lines.push({ kind: 'remove', mine: left[row], theirs: null, mineLine: row + 1, theirsLine: null })
+      row += 1
+    } else {
+      lines.push({ kind: 'add', mine: null, theirs: right[column], mineLine: null, theirsLine: column + 1 })
+      column += 1
+    }
+  }
+  while (row < left.length) {
+    lines.push({ kind: 'remove', mine: left[row], theirs: null, mineLine: row + 1, theirsLine: null })
+    row += 1
+  }
+  while (column < right.length) {
+    lines.push({ kind: 'add', mine: null, theirs: right[column], mineLine: null, theirsLine: column + 1 })
+    column += 1
+  }
+  return lines
 }
