@@ -49,7 +49,7 @@ def test_info_has_no_warning_with_token():
 
 
 def test_api_ingest_enforces_origin():
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://127.0.0.1")
     rejected = client.post(
         '/api/stream/USB Camera/frames',
         content=JPEG,
