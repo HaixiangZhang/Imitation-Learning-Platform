@@ -45,4 +45,9 @@ async def mjpeg(
 @router.post('/stream/{camera}/frames')
 async def ingest(camera: str, request: Request, service: StreamService = Depends(get_stream)):
     data = await request.body()
-    return service.ingest(camera, data, request.headers.get('x-stream-token'))
+    return service.ingest(
+        camera,
+        data,
+        request.headers.get('x-stream-token'),
+        request.headers.get('origin'),
+    )
