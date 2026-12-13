@@ -4,17 +4,18 @@ import hashlib
 import os
 import shutil
 import tempfile
+import threading
 from datetime import datetime
 from pathlib import Path
 
 from ...config import source
 from ...config.loader import validate
 from ...paths import CONFIG_DIR, VAR_DIR
+from .config_service import PROTECTED, PROTECTED_PREFIXES
 
 BACKUP_DIR = VAR_DIR / 'config-backups'
-PROTECTED_PATHS = {'policy.name', 'policy.plugin', 'backend.train_command', 'inference.execute'}
-PROTECTED_PREFIXES = tuple(path + '.' for path in PROTECTED_PATHS)
 GROUP_CHARS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-')
+SAVE_LOCK = threading.Lock()
 
 
 class ConfigConflict(RuntimeError):
@@ -44,6 +45,8 @@ def _rel(path: str) -> str:
     target = (CONFIG_DIR / candidate).resolve()
     if not target.is_relative_to(root):
         raise ValueError('非法配置路径：' + str(path))
+    if (CONFIG_DIR / candidate).is_symlink():
+        raise ValueError('不允许编辑符号链接：' + str(path))
     if not target.is_file():
         raise ValueError('配置文件不存在：' + str(path))
     return target.relative_to(root).as_posix()
@@ -133,7 +136,7 @@ def _tag(key: str) -> str:
 
 
 def _protected(path: str) -> bool:
-    return path in PROTECTED_PATHS or path.startswith(PROTECTED_PREFIXES)
+    return path in PROTECTED or path.startswith(PROTECTED_PREFIXES)
 
 
 def _param(rel: str, full: tuple[str, ...], local: tuple[str, ...], node: source.Node, usage) -> dict:
@@ -194,22 +197,26 @@ def _file_entry(rel: str, drafts: dict[str, str]) -> dict:
     }
 
 
+def _rels(entries) -> list[str]:
+    rels = []
+    for _, rel, _, _ in entries:
+        if rel not in rels:
+            rels.append(rel)
+    return rels
+
+
 def workspace(policy: str) -> dict:
     names = policies()
     if policy not in names:
         raise ValueError('未知策略：' + policy)
     config, entries = _compose(policy, {})
     usage = _usage()
-    rels = []
-    for _, rel, _, _ in entries:
-        if rel not in rels:
-            rels.append(rel)
     return {
         'policy': policy,
         'policies': names,
         'config': config,
         'params': _collect(entries, usage),
-        'files': [_file_entry(rel, {}) for rel in rels],
+        'files': [_file_entry(rel, {}) for rel in _rels(entries)],
     }
 
 
@@ -267,42 +274,84 @@ def _backup(entries) -> Path:
     return folder
 
 
-def _write(rel: str, content: str) -> None:
+def _stage(rel: str, content: str) -> Path:
+    """把内容写入目标同目录的临时文件，沿用原文件权限，返回临时文件路径。"""
     target = CONFIG_DIR / rel
     handle, temp = tempfile.mkstemp(dir=target.parent, prefix='.config-', suffix='.yaml')
+    path = Path(temp)
     try:
         with os.fdopen(handle, 'w', encoding='utf-8') as stream:
             stream.write(content)
-        os.replace(temp, target)
+        os.chmod(path, target.stat().st_mode & 0o777)
     except BaseException:
-        if os.path.exists(temp):
-            os.unlink(temp)
+        _discard(path)
         raise
+    return path
+
+
+def _discard(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _prepare(policy: str, files) -> tuple[list[tuple[str, str]], dict[str, str], dict]:
+    """保存前统一校验：workspace 允许范围、YAML 结构、hash 冲突和组合后配置。"""
+    allowed = set(_rels(_compose(policy, {})[1]))
+    entries: list[tuple[str, str]] = []
+    originals: dict[str, str] = {}
+    conflicts = []
+    for item in files:
+        rel = _rel(item.path)
+        if rel not in allowed:
+            raise ValueError('配置文件不在当前 workspace：configs/' + rel)
+        if not isinstance(item.content, str):
+            raise ValueError('文件内容必须是文本：configs/' + rel)
+        disk = (CONFIG_DIR / rel).read_text()
+        if _sha(disk) != item.hash:
+            conflicts.append('configs/' + rel)
+        try:
+            data = source.parse(item.content)
+        except Exception as exc:
+            raise ValueError(f'configs/{rel}: YAML 解析失败：{exc}') from exc
+        if not isinstance(data, dict):
+            raise ValueError(f'configs/{rel}: 根节点必须是映射')
+        entries.append((rel, item.content))
+        originals[rel] = disk
+    if conflicts:
+        raise ConfigConflict(conflicts)
+    config, _ = _compose(policy, dict(entries))
+    validate(config)
+    return entries, originals, config
+
+
+def _commit(entries, originals) -> Path:
+    """两阶段写入：全部临时文件就绪并备份后逐个替换；失败时清理临时文件并回滚已替换文件。"""
+    staged: list[tuple[Path, str]] = []
+    replaced: list[str] = []
+    try:
+        for rel, content in entries:
+            staged.append((_stage(rel, content), rel))
+        backup = _backup(entries)
+        for temp, rel in staged:
+            os.replace(temp, CONFIG_DIR / rel)
+            replaced.append(rel)
+    except BaseException:
+        for temp, _ in staged:
+            _discard(temp)
+        for rel in reversed(replaced):
+            os.replace(_stage(rel, originals[rel]), CONFIG_DIR / rel)
+        raise
+    return backup
 
 
 def save(policy: str, files) -> dict:
     if not files:
         raise ValueError('没有需要保存的文件')
-    entries = []
-    conflicts = []
-    for item in files:
-        rel = _rel(item.path)
-        disk = (CONFIG_DIR / rel).read_text()
-        if _sha(disk) != item.hash:
-            conflicts.append('configs/' + rel)
-        data = source.parse(item.content)
-        if not isinstance(data, dict):
-            raise ValueError(f'configs/{rel}: 根节点必须是映射')
-        entries.append((rel, item.content))
-    if conflicts:
-        raise ConfigConflict(conflicts)
-
-    drafts = dict(entries)
-    config, _ = _compose(policy, drafts)
-    validate(config)
-    backup = _backup(entries)
-    for rel, content in entries:
-        _write(rel, content)
+    with SAVE_LOCK:
+        entries, originals, config = _prepare(policy, files)
+        backup = _commit(entries, originals)
     return {
         'policy': policy,
         'config': config,
