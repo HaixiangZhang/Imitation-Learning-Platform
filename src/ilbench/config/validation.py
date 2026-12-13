@@ -1,0 +1,196 @@
+"""纯配置跨字段校验：只读配置结构，不探测串口、相机等设备节点。
+
+``loader.validate``、配置中心 preview/save 和 ``/api/validate`` 共用这里的入口，
+错误的配置在加载阶段就报出，而不是等到采集或推流时才失败。
+"""
+
+from __future__ import annotations
+
+from ..hardware.dm_arm.params import ACTION_DIM, DEFAULT_PLUGIN, DM_ROBOT_TYPES, DM_TELEOP_TYPES
+
+IMAGE_PREFIX = 'observation.images.'
+SAFETY_KEYS = ('lower', 'upper', 'max_delta')
+
+
+class ConfigValidationError(ValueError):
+    """配置跨字段校验失败；``errors`` 为结构化列表，``str()`` 为人类可读摘要。"""
+
+    def __init__(self, errors: list[dict]):
+        self.errors = list(errors)
+        super().__init__('; '.join(error['message'] for error in self.errors))
+
+
+def _issue(path: str, value, expected, message: str) -> dict:
+    return {'path': path, 'value': value, 'expected': expected, 'message': message}
+
+
+def is_dm(config) -> bool:
+    """robot/teleoperator 是否走 DM 驱动，与 ``params.plugin_for`` 的判定保持一致。"""
+    robot = config.get('robot') or {}
+    teleop = config.get('teleoperator') or {}
+    if DEFAULT_PLUGIN in {robot.get('plugin'), teleop.get('plugin')}:
+        return True
+    return robot.get('type') in DM_ROBOT_TYPES or teleop.get('type') in DM_TELEOP_TYPES
+
+
+def collect_errors(config) -> list[dict]:
+    """收集所有跨字段错误，不抛异常；供需要结构化 errors 的接口使用。"""
+    errors: list[dict] = []
+    for check in (_policy, _plugins, _camera, _ports, _safety):
+        errors.extend(check(config))
+    return errors
+
+
+def validate_cross_fields(config) -> None:
+    errors = collect_errors(config)
+    if errors:
+        raise ConfigValidationError(errors)
+
+
+def _policy(config) -> list[dict]:
+    policy = config.get('policy')
+    if isinstance(policy, dict) and policy.get('name'):
+        return []
+    return [
+        _issue(
+            'policy',
+            policy,
+            "configs/policy/<name>.yaml with a non-empty 'name'",
+            f"policy={policy!r}, expected a policy group loaded from configs/policy/<name>.yaml with a non-empty 'name'",
+        )
+    ]
+
+
+def _plugins(config) -> list[dict]:
+    robot = config.get('robot') or {}
+    teleop = config.get('teleoperator') or {}
+    robot_plugin, teleop_plugin = robot.get('plugin'), teleop.get('plugin')
+    if robot_plugin and teleop_plugin and robot_plugin != teleop_plugin:
+        return [
+            _issue(
+                'teleoperator.plugin',
+                teleop_plugin,
+                f"same as robot.plugin={robot_plugin}",
+                f"teleoperator.plugin={teleop_plugin}, expected same as robot.plugin={robot_plugin}",
+            )
+        ]
+    return []
+
+
+def _camera(config) -> list[dict]:
+    camera = config.get('camera')
+    if not isinstance(camera, dict):
+        return []
+    devices = camera.get('devices') or {}
+    if not isinstance(devices, dict):
+        return [
+            _issue(
+                'camera.devices',
+                devices,
+                'mapping of camera name -> device settings',
+                f'camera.devices={devices!r}, expected a mapping of camera name -> device settings',
+            )
+        ]
+
+    errors = []
+    names = {
+        str(key)[len(IMAGE_PREFIX):]
+        for key in camera.get('keys') or []
+        if str(key).startswith(IMAGE_PREFIX)
+    }
+    if devices and set(devices) != names:
+        errors.append(
+            _issue(
+                'camera.devices',
+                sorted(devices),
+                f"names {sorted(names)}",
+                f"camera.devices={sorted(devices)}, expected names matching camera.keys without '{IMAGE_PREFIX}' prefix={sorted(names)}",
+            )
+        )
+
+    fps = (config.get('record') or {}).get('fps')
+    if fps is not None:
+        if camera.get('fps') is not None and float(camera['fps']) != float(fps):
+            errors.append(
+                _issue(
+                    'camera.fps',
+                    camera['fps'],
+                    f'record.fps={fps}',
+                    f"camera.fps={camera['fps']}, expected record.fps={fps}",
+                )
+            )
+        for name, device in devices.items():
+            value = device.get('fps') if isinstance(device, dict) else None
+            if value is not None and float(value) != float(fps):
+                errors.append(
+                    _issue(
+                        f'camera.devices.{name}.fps',
+                        value,
+                        f'record.fps={fps}',
+                        f"camera.devices.{name}.fps={value}, expected record.fps={fps}",
+                    )
+                )
+    return errors
+
+
+def _ports(config) -> list[dict]:
+    ports = {}
+    for label in ('robot', 'teleoperator'):
+        args = (config.get(label) or {}).get('args') or {}
+        port = args.get('port') if isinstance(args, dict) else None
+        if port:
+            ports[label] = str(port)
+    if len(ports) == 2 and ports['robot'] == ports['teleoperator']:
+        return [
+            _issue(
+                'teleoperator.args.port',
+                ports['teleoperator'],
+                f"a serial port different from robot.args.port={ports['robot']}",
+                f"teleoperator.args.port={ports['teleoperator']}, expected a different serial port than robot.args.port={ports['robot']}",
+            )
+        ]
+    return []
+
+
+def _safety(config) -> list[dict]:
+    safety = config.get('safety')
+    if not isinstance(safety, dict):
+        return []
+    limits = {}
+    for key in SAFETY_KEYS:
+        value = safety.get(key)
+        if value is None:
+            value = []
+        if not isinstance(value, list):
+            return [
+                _issue(
+                    f'safety.{key}',
+                    value,
+                    'list of numbers',
+                    f"safety.{key}={value!r}, expected a list of numbers",
+                )
+            ]
+        limits[key] = value
+    if not any(limits.values()):
+        return []
+
+    dm = is_dm(config)
+    expected = ACTION_DIM if dm else max(len(value) for value in limits.values())
+    expected_text = (
+        f'{expected} values (6 joints + gripper)'
+        if dm
+        else f'{expected} values (same as the other safety lists)'
+    )
+    errors = []
+    for key in SAFETY_KEYS:
+        size = len(limits[key])
+        if size != expected:
+            errors.append(
+                _issue(
+                    f'safety.{key}',
+                    limits[key],
+                    expected_text,
+                    f"safety.{key} has {size} values, expected {expected_text}",
+                )
+            )
+    return errors
