@@ -3,6 +3,7 @@ import sys
 import yaml
 
 from ..paths import CONFIG_DIR
+from .validation import validate_cross_fields
 
 
 class Config(dict):
@@ -37,6 +38,7 @@ def validate(config):
         raise ValueError('missing training settings: train.steps/train.batch_size/train.lr') from exc
     if steps < 1 or batch_size < 1 or lr <= 0:
         raise ValueError('invalid training settings')
+    validate_cross_fields(config)
 
 
 def load(args=None, config_dir=None):
