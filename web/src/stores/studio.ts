@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { api } from '../api/client'
+import { ApiError, api } from '../api/client'
 import type {
   Artifacts,
   CommandPayload,
@@ -15,7 +15,16 @@ import type {
   LaunchPayload,
   TerminalResult,
 } from '../api/types'
+import type { RuntimeInfo } from '../api/types/runtime'
+import { useToast } from '../composables/useToast'
 import { errorMessage } from '../lib/format'
+
+const HEALTH_POLL_MS = 10_000
+const HEALTH_TIMEOUT_MS = 8_000
+const RUNTIME_TIMEOUT_MS = 8_000
+
+export type ServiceHealth = 'unknown' | 'online' | 'offline'
+export type RuntimeStatus = 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
 
 export const useStudio = defineStore('studio', () => {
   const policies = ref<string[]>([])
@@ -26,6 +35,78 @@ export const useStudio = defineStore('studio', () => {
   const error = ref('')
 
   const running = computed(() => jobs.value.filter((job) => job.status === 'running'))
+
+  const health = ref<ServiceHealth>('unknown')
+  const healthError = ref('')
+  const healthCheckedAt = ref(0)
+  const runtime = ref<RuntimeInfo | null>(null)
+  const runtimeStatus = ref<RuntimeStatus>('idle')
+  const runtimeError = ref('')
+
+  let healthTimer: number | undefined
+
+  function clearError() {
+    error.value = ''
+  }
+
+  async function checkHealth() {
+    try {
+      await api.get<{ ok: boolean }>('/health', {
+        timeoutMs: HEALTH_TIMEOUT_MS,
+        silent: true,
+      })
+      if (health.value === 'offline') useToast().push('ok', '服务已恢复连接')
+      health.value = 'online'
+      healthError.value = ''
+    } catch (cause) {
+      health.value = 'offline'
+      healthError.value = errorMessage(cause)
+    } finally {
+      healthCheckedAt.value = Date.now()
+    }
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === 'visible') void checkHealth()
+  }
+
+  function startHealthPolling() {
+    if (healthTimer !== undefined) return
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    void checkHealth()
+    healthTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void checkHealth()
+    }, HEALTH_POLL_MS)
+  }
+
+  function stopHealthPolling() {
+    if (healthTimer !== undefined) {
+      window.clearInterval(healthTimer)
+      healthTimer = undefined
+    }
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
+
+  async function loadRuntime() {
+    runtimeStatus.value = 'loading'
+    runtimeError.value = ''
+    try {
+      runtime.value = await api.get<RuntimeInfo>('/runtime', {
+        timeoutMs: RUNTIME_TIMEOUT_MS,
+        silent: true,
+      })
+      runtimeStatus.value = 'ready'
+    } catch (cause) {
+      runtime.value = null
+      if (cause instanceof ApiError && (cause.status === 404 || cause.status === 405)) {
+        runtimeStatus.value = 'unavailable'
+        runtimeError.value = '当前服务端未提供 /api/runtime 接口'
+      } else {
+        runtimeStatus.value = 'error'
+        runtimeError.value = errorMessage(cause)
+      }
+    }
+  }
 
   async function init() {
     loading.value = true
@@ -123,6 +204,12 @@ export const useStudio = defineStore('studio', () => {
     loading,
     error,
     running,
+    health,
+    healthError,
+    healthCheckedAt,
+    runtime,
+    runtimeStatus,
+    runtimeError,
     init,
     loadConfig,
     setPolicy,
@@ -137,5 +224,10 @@ export const useStudio = defineStore('studio', () => {
     scanDatasets,
     artifacts,
     detail,
+    clearError,
+    checkHealth,
+    startHealthPolling,
+    stopHealthPolling,
+    loadRuntime,
   }
 })
