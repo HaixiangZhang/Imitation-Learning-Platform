@@ -2,12 +2,17 @@ import { computed, onScopeDispose, reactive, ref } from 'vue'
 
 import { api } from '../api/client'
 import type {
+  ConfigConflict,
+  ConfigConflictFile,
+  ConfigImpact,
   ConfigKind,
   ConfigParam,
   ConfigPatchResult,
   ConfigPreviewResult,
+  ConfigSaveResult,
   ConfigWorkspace,
-} from '../api/types'
+} from '../api/types/config'
+import { valueKey } from '../lib/config'
 import { errorMessage } from '../lib/format'
 import { useToast } from './useToast'
 
@@ -26,6 +31,10 @@ function kindOf(value: unknown): ConfigKind {
   return 'string'
 }
 
+function workspacePath(target: string): string {
+  return `/config/workspace?policy=${encodeURIComponent(target)}`
+}
+
 export function useConfigEditor() {
   const toast = useToast()
   const policy = ref('bc')
@@ -38,7 +47,9 @@ export function useConfigEditor() {
   const loading = ref(false)
   const saving = ref(false)
   const previewError = ref('')
+  const conflict = ref<ConfigConflict | null>(null)
   const cursor = reactive({ line: 1, column: 1 })
+  const baseline = ref<Record<string, string>>({})
 
   let timer = 0
   let sequence = 0
@@ -52,6 +63,24 @@ export function useConfigEditor() {
       .map((path) => files[path])
       .filter((file): file is EditorFile => Boolean(file)),
   )
+  /** 值与加载（或上次保存）时不同的参数路径，用于“只看已修改”。 */
+  const modified = computed(() => {
+    const changed = new Set<string>()
+    for (const param of params.value) {
+      const base = baseline.value[param.path]
+      if (base === undefined || base !== valueKey(param.value)) changed.add(param.path)
+    }
+    return changed
+  })
+  const conflictPaths = computed(
+    () => new Set((conflict.value?.files ?? []).map((file) => file.path)),
+  )
+
+  function snapshot() {
+    baseline.value = Object.fromEntries(
+      params.value.map((param) => [param.path, valueKey(param.value)]),
+    )
+  }
 
   function openFile(path: string) {
     if (!files[path]) return
@@ -70,10 +99,9 @@ export function useConfigEditor() {
 
   async function load(target = policy.value) {
     loading.value = true
+    conflict.value = null
     try {
-      const workspace = await api.get<ConfigWorkspace>(
-        `/config/workspace?policy=${encodeURIComponent(target)}`,
-      )
+      const workspace = await api.get<ConfigWorkspace>(workspacePath(target))
       policy.value = workspace.policy
       policies.value = workspace.policies
       params.value = workspace.params
@@ -95,6 +123,7 @@ export function useConfigEditor() {
       if (!tabs.value.includes(activePath.value)) activePath.value = tabs.value[0] ?? ''
       selectedPath.value = ''
       previewError.value = ''
+      snapshot()
     } catch (cause) {
       toast.push('error', errorMessage(cause))
     } finally {
@@ -173,27 +202,123 @@ export function useConfigEditor() {
     }
   }
 
+  /** 保存前查询共享文件影响范围；只返回被多个策略引用的文件。 */
+  async function fetchSharedImpact(): Promise<ConfigImpact[]> {
+    let failed = false
+    const results = await Promise.all(
+      dirty.value.map(async (file) => {
+        try {
+          const impact = await api.get<ConfigImpact>(
+            `/config/impact?path=${encodeURIComponent(file.path)}`,
+          )
+          return impact.shared ? impact : null
+        } catch {
+          failed = true
+          return null
+        }
+      }),
+    )
+    if (failed) toast.push('error', '共享文件影响范围读取失败，本次保存未做共享确认')
+    return results.filter((item): item is ConfigImpact => Boolean(item))
+  }
+
+  /** 保存失败时用磁盘 hash 对比本地 hash，判断是否真的发生了并发冲突。 */
+  async function detectConflict(): Promise<ConfigConflict | null> {
+    if (!dirty.value.length) return null
+    let workspace: ConfigWorkspace
+    try {
+      workspace = await api.get<ConfigWorkspace>(workspacePath(policy.value))
+    } catch {
+      return null
+    }
+    const disk = new Map(workspace.files.map((source) => [source.path, source]))
+    const conflicts: ConfigConflictFile[] = []
+    for (const file of dirty.value) {
+      const remote = disk.get(file.path)
+      if (!remote || remote.hash === file.hash) continue
+      conflicts.push({
+        path: file.path,
+        name: file.name,
+        mine: file.content,
+        theirs: remote.content,
+      })
+    }
+    if (!conflicts.length) return null
+    return {
+      message: '配置文件已被其他修改（' + conflicts.map((file) => file.path).join(', ') + '）',
+      files: conflicts,
+    }
+  }
+
+  function applySaved(result: ConfigSaveResult, saved: EditorFile[]) {
+    const hashes = new Map(result.files.map((item) => [item.path, item.hash]))
+    for (const item of saved) {
+      const file = files[item.path]
+      if (!file) continue
+      file.saved = item.content
+      const hash = hashes.get(item.path)
+      if (hash) file.hash = hash
+    }
+    previewError.value = ''
+    snapshot()
+  }
+
   async function save() {
     if (!dirty.value.length || saving.value) return
+    const pending = dirty.value
     saving.value = true
     try {
-      await api.post('/config/save', {
+      const result = await api.post<ConfigSaveResult>('/config/save', {
         policy: policy.value,
-        files: dirty.value.map((file) => ({
+        files: pending.map((file) => ({
           path: file.path,
           content: file.content,
           hash: file.hash,
         })),
       })
-      toast.push('ok', '配置已保存，已备份到 var/config-backups')
-      await load(policy.value)
+      conflict.value = null
+      applySaved(result, pending)
+      toast.push('ok', `配置已保存，备份到 ${result.backup}`)
     } catch (cause) {
+      const pendingConflict = await detectConflict()
+      if (pendingConflict) {
+        conflict.value = pendingConflict
+        return
+      }
       const message = errorMessage(cause)
       previewError.value = message
       toast.push('error', message)
     } finally {
       saving.value = false
     }
+  }
+
+  /** 冲突恢复：放弃本地修改，直接回到磁盘状态。 */
+  async function resolveConflict() {
+    conflict.value = null
+    await load(policy.value)
+    toast.push('info', '已重新加载磁盘内容')
+  }
+
+  /** 冲突恢复：保留本地修改，刷新 hash 后覆盖磁盘。 */
+  async function keepMine() {
+    let workspace: ConfigWorkspace
+    try {
+      workspace = await api.get<ConfigWorkspace>(workspacePath(policy.value))
+    } catch (cause) {
+      toast.push('error', errorMessage(cause))
+      return
+    }
+    for (const source of workspace.files) {
+      const file = files[source.path]
+      if (file) file.hash = source.hash
+    }
+    conflict.value = null
+    await save()
+  }
+
+  function dismissConflict() {
+    conflict.value = null
   }
 
   async function setPolicy(value: string) {
@@ -222,7 +347,10 @@ export function useConfigEditor() {
     loading,
     saving,
     previewError,
+    conflict,
+    conflictPaths,
     dirty,
+    modified,
     cursor,
     load,
     select,
@@ -231,6 +359,10 @@ export function useConfigEditor() {
     setContent,
     patchParam,
     save,
+    fetchSharedImpact,
+    resolveConflict,
+    keepMine,
+    dismissConflict,
     setPolicy,
     reload,
   }
