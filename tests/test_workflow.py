@@ -1,4 +1,11 @@
-import torch,json
+import pytest
+
+pytest.importorskip('torch')
+
+import json
+
+import torch
+
 from ilbench.config import load
 from ilbench.policies import bc
 from ilbench.policies.bc import trainer
