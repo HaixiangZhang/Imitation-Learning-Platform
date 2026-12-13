@@ -1,0 +1,117 @@
+name: CI
+
+# 三档 Python 测试（base / server / robot）+ 前端构建。
+# 依赖分组取自 pyproject.toml 的 optional-dependencies：robot、server、test。
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+      - 'fix/**'
+      - 'chore/**'
+      - 'docs/**'
+      - 'release/**'
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PYTHONUNBUFFERED: '1'
+  # 项目默认离线，CI 不访问 Hugging Face Hub。
+  HF_HUB_OFFLINE: '1'
+
+jobs:
+  base:
+    name: base (config/data)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install base dependencies with test extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[test]'
+
+      # test_studio 通过子进程启动完整服务，缺少 server 依赖时无法运行；
+      # test_stream 缺少 fastapi 时由 importorskip 变为 skip。
+      - name: Run base unit tests
+        run: python -m pytest -q tests --ignore=tests/server --ignore=tests/test_studio.py
+
+  server:
+    name: server (api)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install server dependencies with test extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[server,test]'
+
+      - name: Run server tests
+        run: python -m pytest -q tests/server
+
+      - name: Run stream tests
+        run: python -m pytest -q tests/test_stream.py
+
+  robot:
+    # 可选档：需要 lerobot / pyserial / dynamixel-sdk，安装失败时降级为仅测纯参数逻辑。
+    name: robot (optional)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install robot extras with test extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[test,robot]' || python -m pip install -e '.[test]'
+
+      - name: Run hardware-independent robot tests
+        run: python -m pytest -q tests/test_dm_arm.py
+
+  web:
+    name: web (build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: web
+        run: npm run build
