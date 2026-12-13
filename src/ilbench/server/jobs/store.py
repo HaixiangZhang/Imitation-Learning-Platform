@@ -1,7 +1,12 @@
 import json
+import logging
 from pathlib import Path
 
 from ...paths import JOBS_DIR
+
+logger = logging.getLogger('ilbench.server.store')
+
+REQUIRED_FIELDS = ('id', 'action', 'status', 'created', 'output')
 
 
 class JobStore:
@@ -23,10 +28,31 @@ class JobStore:
         tmp.replace(path)
 
     def read(self, ident: str) -> dict:
-        return json.loads((self.folder(ident) / 'job.json').read_text())
+        path = self.folder(ident) / 'job.json'
+        try:
+            raw = path.read_text()
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f'job {ident} has no job.json') from exc
+        try:
+            job = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f'job {ident} record is not valid JSON: {exc}') from exc
+        if not isinstance(job, dict):
+            raise RuntimeError(f'job {ident} record must be a JSON object')
+        missing = [key for key in REQUIRED_FIELDS if key not in job]
+        if missing:
+            raise RuntimeError(f'job {ident} record is missing fields: {", ".join(missing)}')
+        if not isinstance(job['created'], (int, float)) or isinstance(job['created'], bool):
+            raise RuntimeError(f'job {ident} record has invalid created timestamp')
+        return job
 
     def all(self) -> list[dict]:
         jobs = []
         for path in self.root.glob('*/job.json'):
-            jobs.append(json.loads(path.read_text()))
+            try:
+                job = self.read(path.parent.name)
+            except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
+                logger.warning('skip unreadable job record %s: %s', path, exc)
+                continue
+            jobs.append(job)
         return sorted(jobs, key=lambda job: job['created'], reverse=True)
