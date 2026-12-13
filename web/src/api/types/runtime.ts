@@ -1,48 +1,43 @@
-export interface RuntimePackage {
-  name: string
-  version?: string | null
-  installed?: boolean
-}
-
-export interface RuntimeDevice {
-  name?: string
-  memory?: string | null
+export interface RuntimePython {
+  executable: string
+  version: string
+  implementation?: string
 }
 
 export interface RuntimeGpu {
   available: boolean
-  driver?: string | null
+  devices?: string[]
   cuda?: string | null
-  devices?: RuntimeDevice[]
+  error?: string
 }
 
 export interface RuntimePort {
-  name?: string
   path: string
+  name?: string
   exists: boolean
-  detail?: string | null
+  symlink?: boolean
+  target?: string | null
+  mtime?: number | null
+  configured?: boolean
 }
 
 export interface RuntimeCamera {
-  name?: string
+  name: string
+  type?: string
   device?: string | number | null
-  width?: number | null
-  height?: number | null
-  fps?: number | null
-  exists?: boolean
+  exists?: boolean | null
+  width?: number
+  height?: number
+  fps?: number
 }
 
 export interface RuntimeInfo {
-  ok?: boolean
-  interpreter?: string
-  executable?: string
-  python_version?: string
-  platform?: string
-  project_root?: string
-  offline?: boolean
-  packages?: RuntimePackage[]
-  gpu?: RuntimeGpu | null
-  serial?: RuntimePort[]
-  cameras?: RuntimeCamera[]
-  generated_at?: number
+  python: RuntimePython
+  project_root: string
+  offline: boolean
+  packages: Record<string, string | null>
+  gpu: RuntimeGpu
+  serial_ports: RuntimePort[]
+  cameras: RuntimeCamera[]
+  config_error?: string
 }

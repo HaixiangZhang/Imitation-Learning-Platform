@@ -20,7 +20,7 @@ def build(tmp_path, ident='job001', action='train', status='completed'):
         'command': ['python', '-m', 'ilbench.train'],
         'output': str(output),
     })
-    return TestClient(create_app(JobService(store=store))), output
+    return TestClient(create_app(JobService(store=store)), base_url="http://127.0.0.1"), output
 
 
 def test_result_missing_file_returns_unavailable(tmp_path):

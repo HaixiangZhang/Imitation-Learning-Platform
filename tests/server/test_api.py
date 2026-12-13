@@ -179,12 +179,13 @@ def test_gripper_command_writes_file(tmp_path):
         'id': 'abc123',
         'action': 'record',
         'policy': 'bc',
-        'status': 'completed',
+        'status': 'running',
         'created': 1.0,
         'command': ['python', '-m', 'ilbench.data.record'],
         'output': str(tmp_path / 'output'),
         'gripper': str(target),
     })
+    service.runner._active['abc123'] = object()
 
     client = TestClient(create_app(service), base_url=BASE_URL)
     response = client.post('/api/jobs/abc123/gripper', json={'command': 'close'})

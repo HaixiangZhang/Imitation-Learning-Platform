@@ -11,19 +11,24 @@ const studio = useStudio()
 const terminal = ref<InstanceType<typeof TerminalPanel> | null>(null)
 
 const runtime = computed(() => studio.runtime)
-const interpreter = computed(() => runtime.value?.interpreter || runtime.value?.executable || '—')
-const pythonVersion = computed(() => runtime.value?.python_version || '—')
-const packages = computed(() => runtime.value?.packages ?? [])
-const ports = computed(() => runtime.value?.serial ?? [])
+const interpreter = computed(() => runtime.value?.python?.executable || '—')
+const pythonVersion = computed(() => runtime.value?.python?.version || '—')
+const packages = computed(() =>
+  Object.entries(runtime.value?.packages ?? {}).map(([name, version]) => ({
+    name,
+    version,
+    installed: Boolean(version),
+  })),
+)
+const ports = computed(() => runtime.value?.serial_ports ?? [])
 const cameras = computed(() => runtime.value?.cameras ?? [])
 
 const gpuSummary = computed(() => {
   const gpu = runtime.value?.gpu
   if (!gpu) return '未提供'
-  if (!gpu.available) return '不可用'
-  const names = (gpu.devices ?? []).map((device) => device.name).filter(Boolean)
+  if (!gpu.available) return gpu.error || '不可用'
+  const names = (gpu.devices ?? []).filter(Boolean)
   const parts = [names.length ? names.join(' · ') : '可用']
-  if (gpu.driver) parts.push(`驱动 ${gpu.driver}`)
   if (gpu.cuda) parts.push(`CUDA ${gpu.cuda}`)
   return parts.join(' · ')
 })
@@ -243,7 +248,7 @@ async function copy(command: string) {
               :key="port.path"
               class="chip"
               :data-ok="port.exists"
-              :title="port.detail || port.name || port.path"
+              :title="port.target || port.name || port.path"
             >
               {{ port.name || port.path }}
             </span>

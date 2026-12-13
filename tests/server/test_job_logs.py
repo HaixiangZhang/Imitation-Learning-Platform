@@ -23,7 +23,7 @@ def make_client(tmp_path, status='completed', action='train'):
         'command': ['python', '-m', 'ilbench.train'],
         'output': str(output),
     })
-    return TestClient(create_app(JobService(store=store))), folder
+    return TestClient(create_app(JobService(store=store)), base_url="http://127.0.0.1"), folder
 
 
 def test_log_reader_decodes_split_multibyte(tmp_path):

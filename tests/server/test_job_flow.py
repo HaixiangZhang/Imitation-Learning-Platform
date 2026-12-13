@@ -37,7 +37,7 @@ def build(tmp_path):
     app = create_app(service)
     stream = FakeStream()
     app.state.stream = stream
-    return TestClient(app), service, runner, stream
+    return TestClient(app, base_url="http://127.0.0.1"), service, runner, stream
 
 
 def write_job(service, ident, action='record', status='running', created=1.0, output=None,
