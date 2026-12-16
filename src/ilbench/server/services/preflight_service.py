@@ -27,6 +27,28 @@ def _merge(base: dict, patch: dict) -> dict:
     return result
 
 
+def _expand(patch: dict) -> dict:
+    """把点路径覆盖键展开成嵌套映射。
+
+    `/api/validate` 和 CLI 的覆盖键都是 `camera.devices` 这种点路径，前端表单也是
+    同样格式；这里同时接受已经嵌套好的映射，保证两种调用方式都能生效。
+    """
+    expanded: dict = {}
+    for key, value in patch.items():
+        if '.' not in key:
+            expanded[key] = value
+            continue
+        node = expanded
+        for part in key.lstrip('+').split('.')[:-1]:
+            child = node.get(part)
+            if not isinstance(child, dict):
+                child = {}
+                node[part] = child
+            node = child
+        node[key.lstrip('+').split('.')[-1]] = value
+    return expanded
+
+
 def _check(name: str, ok: bool, message: str, missing: list[str] | None = None) -> dict:
     item = {'name': name, 'ok': ok, 'message': message}
     if missing:
@@ -108,7 +130,7 @@ def _joints(config) -> dict:
 
 
 def preflight(overrides: dict | None = None) -> dict:
-    config = _merge(plain(load([])), plain(overrides or {}))
+    config = _merge(plain(load([])), _expand(overrides or {}))
     validate(config)
     resolved = wrap(config)
     checks = [_serial(resolved), _cameras(resolved), _joints(resolved)]

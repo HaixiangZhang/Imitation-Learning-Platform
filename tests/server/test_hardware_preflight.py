@@ -114,6 +114,33 @@ def test_preflight_ok_with_valid_overrides(client, monkeypatch, tmp_path):
     assert str(video) not in checks_of(payload)['cameras'].get('missing', [])
 
 
+def test_preflight_accepts_dot_path_overrides(client, monkeypatch, tmp_path):
+    """前端表单提交的是 camera.devices 这种点路径覆盖键，必须和嵌套写法等价。"""
+    monkeypatch.setattr(preflight_service, 'check_joint_feedback', lambda config: [])
+    port_a = tmp_path / 'portA'
+    port_a.touch()
+    port_b = tmp_path / 'portB'
+    port_b.touch()
+    video = tmp_path / 'video6'
+    video.touch()
+
+    response = client.post(
+        '/api/hardware/preflight',
+        json={
+            'config': {
+                'robot.args': {'port': str(port_a)},
+                'teleoperator.args': {'port': str(port_b)},
+                'camera.devices': {'USB Camera': {'index_or_path': str(video)}},
+            }
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload['ok'] is True
+    assert 'portA' in checks_of(payload)['serial']['message']
+    assert str(video) not in checks_of(payload)['cameras'].get('missing', [])
+
+
 def test_preflight_reports_missing_joints(client, monkeypatch):
     monkeypatch.setattr(preflight_service, 'check_joint_feedback', lambda config: ['joint_3', 'gripper'])
 

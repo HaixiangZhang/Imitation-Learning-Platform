@@ -417,10 +417,10 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ### POST /api/hardware/preflight
 
-以磁盘配置为基线，把请求体 `config` 深度合并后校验，不写盘、不下发动作：
+以磁盘配置为基线，把请求体 `config` 合并后校验，不写盘、不下发动作。`config` 既可以用点路径覆盖键（与 `/api/validate`、CLI 一致，前端表单用的就是这种），也可以传嵌套映射：
 
 ```json
-{"config": {"robot": {"args": {"port": "/dev/com-7-tty"}}}}
+{"config": {"robot.args": {"port": "/dev/com-7-tty"}, "camera.devices": {"USB Camera": {"index_or_path": "/dev/video6"}}}}
 ```
 
 ```json
