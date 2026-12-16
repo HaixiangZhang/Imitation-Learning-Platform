@@ -337,6 +337,111 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 `stream.remote.enabled=true` 且填写 `push_url` 后，本地帧会以后台队列方式 POST 到该地址，协议与上面的推流接口一致，可直接指向另一台工作台。需要 WebRTC、RTSP 或 WebSocket 时，实现 `src/ilbench/stream/remote.py` 中的 `RemoteLink` 协议即可。
 
+## 相机
+
+`src/ilbench/hardware/cameras.py` 负责只读枚举和一次性抓帧：枚举 `/dev/video*` 和 0..9 索引（已被 `/dev/video<N>` 覆盖的序号跳过），打开后只读宽高和帧率并立即释放，不长期占用设备。
+
+### GET /api/cameras/scan
+
+```json
+{
+  "cameras": [
+    {
+      "id": "video6",
+      "label": "video6 640×480@30",
+      "device": "/dev/video6",
+      "width": 640,
+      "height": 480,
+      "fps": 30.0,
+      "backend": 200,
+      "configured": true
+    }
+  ],
+  "configured": ["USB Camera"],
+  "warning": ""
+}
+```
+
+`configured` 为当前 `configs/camera/<group>.yaml` 中 `devices` 已绑定的相机名；每个相机项的 `configured` 表示该设备是否已绑定。索引设备额外返回 `index`。没有可用相机时 `cameras` 为空数组并给出 `warning`；`cv2` 缺失同样返回空数组和明确 `warning`，不是 500。
+
+### POST /api/cameras/test
+
+```json
+{"device": "/dev/video6", "width": 640, "height": 480, "fps": 30}
+```
+
+打开设备、设置分辨率和帧率、预热读帧，返回 JPEG data URL：
+
+```json
+{
+  "ok": true,
+  "image": "data:image/jpeg;base64,...",
+  "width": 640,
+  "height": 480,
+  "fps": 30.0,
+  "message": ""
+}
+```
+
+设备被占用、节点不存在或驱动不支持分辨率/帧率组合时返回 `ok: false` 和可读 `message`，HTTP 状态码仍为 200。
+
+### POST /api/cameras/bind
+
+```json
+{
+  "name": "UI Camera",
+  "device": "/dev/video2",
+  "width": 640,
+  "height": 480,
+  "fps": 30,
+  "group": "dm_arm",
+  "backend": 200
+}
+```
+
+`group` 缺省取 `configs/config.yaml` 的 `defaults.camera`，显式传入时只允许字母、数字、下划线和短横线。只修改 `configs/camera/<group>.yaml`：在 `devices` 下新增/更新该相机（`type: opencv`、`index_or_path`、`width`、`height`、`fps`、`backend`），并在 `keys` 中补充 `observation.images.<name>`。写入过程用 ruamel 保留注释和缩进，先备份到 `var/config-backups/`，再原子替换，校验失败回滚。
+
+```json
+{
+  "ok": true,
+  "file": "configs/camera/dm_arm.yaml",
+  "name": "UI Camera",
+  "keys": ["observation.images.USB Camera", "observation.images.UI Camera"],
+  "restart_required": true
+}
+```
+
+`fps` 必须等于 `record.fps`；组名/相机名非法、camera 组不存在、目标为符号链接或校验失败返回 400。保存后需要重启采集任务或重新打开预览才能生效。
+
+## 硬件预检
+
+### POST /api/hardware/preflight
+
+以磁盘配置为基线，把请求体 `config` 深度合并后校验，不写盘、不下发动作：
+
+```json
+{"config": {"robot": {"args": {"port": "/dev/com-7-tty"}}}}
+```
+
+```json
+{
+  "ok": false,
+  "checks": [
+    {"name": "serial", "ok": true, "message": "串口可用：robot=/dev/com-7-tty, teleoperator=/dev/com-8-tty"},
+    {"name": "cameras", "ok": false, "message": "以下相机节点不存在：USB Camera=/dev/video6", "missing": ["USB Camera=/dev/video6"]},
+    {"name": "joints", "ok": false, "message": "无反馈关节：joint_3。请检查 24V 电源、CAN 线、串口和电机 ID", "missing": ["joint_3"]}
+  ]
+}
+```
+
+- `serial`：复用 `preflight_ports`，检查 DM 串口节点是否存在、主从串口是否互斥；非 DM 硬件跳过。
+- `cameras`：复用 `camera_devices`，检查 `camera.keys` 与 `devices` 对应关系、fps 是否等于 `record.fps`，以及设备节点是否存在；索引相机无法只读确认。
+- `joints`：`check_joint_feedback` 只连接 CAN、刷新状态并读 `CTRL_MODE`，不使能、不切模式、不下发运动；非 DM 硬件返回通过。
+
+单项检查异常（串口打不开、lerobot 缺失等）只把该项标为 `ok: false`；配置本身非法返回 400。
+
+采集任务同样在启动 `lerobot-record` 前做这套关节反馈检查，缺失时直接报错并提示检查 24V 电源、CAN 线、串口和电机 ID；LeRobot 运行期的 “DM follower motor(s) did not respond” 错误不会被吞掉。
+
 ## 健康检查
 
 `GET /api/health` 返回 `{"ok": true}`。

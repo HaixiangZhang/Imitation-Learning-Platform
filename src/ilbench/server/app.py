@@ -14,8 +14,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ..paths import PROJECT_ROOT
 from .api import (
+    routes_cameras,
     routes_config,
     routes_data,
+    routes_hardware,
     routes_jobs,
     routes_runtime,
     routes_stream,
@@ -102,6 +104,8 @@ def create_app(job_service: JobService | None = None) -> FastAPI:
     app.include_router(routes_runtime.router, prefix='/api')
     app.include_router(routes_stream.router, prefix='/api')
     app.include_router(routes_terminal.router, prefix='/api')
+    app.include_router(routes_cameras.router, prefix='/api')
+    app.include_router(routes_hardware.router, prefix='/api')
 
     @app.get('/api/health')
     def health():

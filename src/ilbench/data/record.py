@@ -5,6 +5,7 @@ from pathlib import Path
 from ..config import load
 from .. import hub
 from .. import result
+from ..hardware.dm_arm.feedback import check_joint_feedback
 from ..hardware.dm_arm.params import (
     camera_devices,
     cli_value,
@@ -83,6 +84,11 @@ def main(argv=None):
     hub.disable(c)
     validate_record(c)
     preflight_ports(c)
+    missing = check_joint_feedback(c)
+    if missing:
+        raise ValueError(
+            '以下关节无反馈：' + ', '.join(missing) + '。请检查 24V 电源、CAN 线、串口和电机 ID'
+        )
 
     root = hub.local_path(c.dataset.root) if c.dataset.root else None
     resume = bool(c.record.get('resume'))
