@@ -173,3 +173,28 @@ python -m ilbench.evaluate trials.json
 ## 10. 当前限制
 
 本文根据源码检查编写，没有重新执行 GPU 或真机实验。当前回归测试通过，但不能替代真实 LeRobot 数据和原生模型验证。已接入 DM 机械臂驱动、标定、遥操作、只读硬件检查、安全限位、文件夹爪控制和采集后自动质量检查；未实现 BC 归一化、原生统一验证/续训、自动实验报告、真机在线执行闭环。本文的建议参数及未来功能不代表已经实现。
+
+## 11. 机械臂手动测试脚本
+
+`tests/hardware/` 下的三个程序是**手动执行**的硬件诊断脚本，不是单元测试：文件名不带 `test_` 前缀，pytest 不会收集，也不要在其他测试文件里 import。环境准备页的「测试主臂 / 测试从臂 / 遥操作」对应这三条命令，建议顺序为先主臂、再从臂、最后遥操作。
+
+```bash
+PYTHONPATH=src python tests/hardware/leader_probe.py --seconds 5
+PYTHONPATH=src python tests/hardware/follower_probe.py --seconds 3
+PYTHONPATH=src python tests/hardware/teleop_probe.py --execute --yes --seconds 10 --scale 0.5
+```
+
+| 脚本 | 作用 | 参数 |
+|---|---|---|
+| `leader_probe.py` | 测试主臂：按 5Hz 只读打印 Dynamixel 关节位置，结束时汇总最小/最大值 | `--port` / `--baudrate`（默认取 `configs/teleoperator/dm_leader.yaml` 的 `args`）、`--seconds`（默认 5） |
+| `follower_probe.py` | 测试从臂：只读检查每个 DM 电机是否在线、`CTRL_MODE` 与位置，打印表格并单独汇总无反馈关节 | `--port` / `--baudrate`（默认取 `configs/robot/dm_follower.yaml` 的 `args`）、`--seconds`（默认 3，位置采样时长） |
+| `teleop_probe.py` | 遥操作：默认 dry-run 只读主臂、打印将要下发的从臂动作；`--execute --yes` 才真实闭环 | `--execute`、`--yes`、`--seconds`（默认 10）、`--scale`（默认 1.0，以起始位姿为基准缩放主臂偏移） |
+
+安全与退出码：
+
+- 主臂、从臂探测只读，不使能电机、不写寄存器、不切控制模式、不下发运动；串口打不开时打印可读错误并返回非零码。
+- 遥操作必须同时给 `--execute` 和 `--yes`；缺 `--yes` 会打印「会驱动真实机械臂，请追加 --yes 确认」并以非零码退出。
+- 真实执行先做串口预检，连接前打印串口与安全提示；速度与限位来自 `configs/safety/*.yaml`、`configs/robot/dm_follower.yaml`，脚本内不硬编码。
+- 异常或 Ctrl-C 时尽力失能从臂电机并 `disconnect()`；运行时保持急停可用、机械臂活动范围内无人。
+- 缺少 `lerobot` / `serial` 等依赖时只打印「缺少依赖：… 请先 pip install -e .[robot]」，不抛 traceback；`--help` 在无硬件环境同样可用。
+- 三个脚本都支持点路径覆盖，例如 `robot.args.port=/dev/ttyACM1`。
