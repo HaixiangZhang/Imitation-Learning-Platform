@@ -1,6 +1,8 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from ..deps import get_stream
 from ..services import camera_service
+from ...stream.service import StreamService
 from .schemas_cameras import CameraBindRequest, CameraTestRequest, CameraUnbindRequest
 
 router = APIRouter(tags=['cameras'])
@@ -17,8 +19,8 @@ def test(body: CameraTestRequest):
 
 
 @router.post('/cameras/bind')
-def bind(body: CameraBindRequest):
-    return camera_service.bind(
+def bind(body: CameraBindRequest, stream: StreamService = Depends(get_stream)):
+    result = camera_service.bind(
         body.name,
         body.device,
         body.width,
@@ -27,8 +29,12 @@ def bind(body: CameraBindRequest):
         group=body.group,
         backend=body.backend,
     )
+    stream.reload_cameras()
+    return result
 
 
 @router.post('/cameras/unbind')
-def unbind(body: CameraUnbindRequest):
-    return camera_service.unbind(body.name, group=body.group)
+def unbind(body: CameraUnbindRequest, stream: StreamService = Depends(get_stream)):
+    result = camera_service.unbind(body.name, group=body.group)
+    stream.reload_cameras()
+    return result

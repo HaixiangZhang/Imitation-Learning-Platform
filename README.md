@@ -11,7 +11,19 @@ pytest -q
 ilbench-studio
 ```
 
-打开 http://127.0.0.1:8765 。API 文档在 http://127.0.0.1:8765/docs 。
+打开 <http://127.0.0.1:8765> 。API 文档在 <http://127.0.0.1:8765/docs> 。
+
+国内网络直连 PyPI 较慢或超时，改用清华源安装（与上面等价）：
+
+```bash
+pip install -e '.[robot,test,server]' -i https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
+需要长期生效可写入 pip 配置，之后直接跑原命令即可：
+
+```bash
+pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
+```
 
 前端开发：
 
@@ -84,6 +96,7 @@ RobotWorkStation/
 
 - [开发约定](AGENTS.md)
 - [设计说明](docs/DESIGN.md)
+- [模型下载与使用教程](docs/MODELS.md)
 - [使用说明](docs/USAGE.md)
 - [服务端说明](docs/STUDIO.md)
 - [API 接口](docs/API.md)

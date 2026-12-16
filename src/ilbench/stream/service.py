@@ -118,6 +118,28 @@ class StreamService:
             'cameras': cameras,
         }
 
+    def reload_cameras(self) -> None:
+        """重新读取 camera.devices，绑定/解绑或保存配置后同步预览列表。
+
+        已从配置移除的相机会停止本地采集源并清空观看计数，避免预览画面残留。
+        配置暂时不可用时保留原列表，不中断已有预览。
+        """
+        from ..config import load
+
+        try:
+            cameras = camera_devices(load([]))
+        except Exception as exc:
+            logger.warning('reload camera.devices failed: %s', exc)
+            return
+        with self._lock:
+            removed = [name for name in self._sources if name not in cameras]
+            sources = [self._sources.pop(name) for name in removed]
+            for name in removed:
+                self._viewers.pop(name, None)
+            self.cameras = cameras
+        for source in sources:
+            source.stop()
+
     def ensure(self, camera: str) -> None:
         self._validate(camera)
         if self.mode != 'local':

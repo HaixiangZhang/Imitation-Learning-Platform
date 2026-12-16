@@ -166,12 +166,7 @@ async function save() {
   saving.value = true
   try {
     const result = await bindCamera({ name, device, width, height, fps })
-    toast.push(
-      'ok',
-      result.restart_required
-        ? '已保存，刷新页面或重启服务后主画面使用新绑定'
-        : `已绑定相机 ${result.name}`,
-    )
+    toast.push('ok', `已绑定相机 ${result.name}`)
     emit('bound', result)
     emit('close')
   } catch (cause) {
@@ -202,9 +197,7 @@ async function confirmUnbind() {
   try {
     const result = await unbindCamera({ name })
     confirmingName.value = ''
-    unbindNotice.value = result.restart_required
-      ? `已解绑相机 ${result.name}，刷新页面或重启服务后生效`
-      : `已解绑相机 ${result.name}`
+    unbindNotice.value = `已解绑相机 ${result.name}`
     toast.push('ok', unbindNotice.value)
     emit('unbound', result)
     await runScan()
@@ -419,6 +412,8 @@ onBeforeUnmount(() => {
 
 .dialog-body {
   display: grid;
+  align-content: start;
+  grid-auto-rows: max-content;
   gap: 12px;
   padding: 14px 18px 18px;
   overflow: auto;
@@ -493,7 +488,7 @@ onBeforeUnmount(() => {
 
 .preview {
   position: relative;
-  aspect-ratio: 16 / 9;
+  height: clamp(150px, 30vh, 300px);
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);

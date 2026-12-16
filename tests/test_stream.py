@@ -47,6 +47,31 @@ def test_invalid_mode_rejected():
         StreamService(load(['stream.mode=webrtc']))
 
 
+def test_reload_cameras_drops_unbound_camera(monkeypatch):
+    from ilbench.stream import service as stream_service
+
+    service = StreamService(load([]))
+    monkeypatch.setattr(stream_service, 'camera_devices', lambda config: {})
+    service.reload_cameras()
+    assert service.info()['cameras'] == []
+    with pytest.raises(ValueError, match='unknown camera'):
+        service.ingest('ghost', JPEG)
+
+
+def test_reload_cameras_keeps_list_when_config_invalid(monkeypatch):
+    from ilbench.stream import service as stream_service
+
+    service = StreamService(load([]))
+    before = [camera['name'] for camera in service.info()['cameras']]
+
+    def broken(config):
+        raise ValueError('camera.devices names must match camera.keys')
+
+    monkeypatch.setattr(stream_service, 'camera_devices', broken)
+    service.reload_cameras()
+    assert [camera['name'] for camera in service.info()['cameras']] == before
+
+
 def test_stream_api_round_trip():
     client = TestClient(create_app(), base_url='http://127.0.0.1')
     info = client.get('/api/stream')

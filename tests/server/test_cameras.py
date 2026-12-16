@@ -214,6 +214,22 @@ def test_bind_writes_camera_group(studio):
     assert config.camera['devices']['UI Camera']['backend'] == 200
 
 
+def test_bind_and_unbind_refresh_stream_cameras(studio, monkeypatch):
+    from ilbench.stream import service as stream_service
+
+    client = studio.client
+    client.get('/api/stream')
+
+    monkeypatch.setattr(stream_service, 'camera_devices', lambda config: {})
+    assert client.post('/api/cameras/bind', json=camera_body()).status_code == 200
+    assert client.get('/api/stream').json()['cameras'] == []
+
+    fake = {'UI Camera': {'index_or_path': '/dev/video2', 'width': 640, 'height': 480, 'fps': 30}}
+    monkeypatch.setattr(stream_service, 'camera_devices', lambda config: fake)
+    assert client.post('/api/cameras/unbind', json={'name': 'UI Camera'}).status_code == 200
+    assert [camera['name'] for camera in client.get('/api/stream').json()['cameras']] == ['UI Camera']
+
+
 def test_bind_keeps_existing_entry_and_keys(studio):
     response = studio.client.post(
         '/api/cameras/bind',

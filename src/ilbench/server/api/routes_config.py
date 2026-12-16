@@ -1,6 +1,8 @@
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...paths import CONFIG_DIR
+from ...stream.service import StreamService
+from ..deps import get_stream
 from ..services import config_editor_service
 from ..services.config_service import resolve
 from .schemas import ConfigPatchRequest, ConfigPreviewRequest, ConfigSaveRequest, ValidateRequest
@@ -37,11 +39,13 @@ def patch(body: ConfigPatchRequest):
 
 
 @router.post('/config/save')
-def save(body: ConfigSaveRequest):
+def save(body: ConfigSaveRequest, stream: StreamService = Depends(get_stream)):
     try:
-        return config_editor_service.save(body.policy, body.files)
+        result = config_editor_service.save(body.policy, body.files)
     except config_editor_service.ConfigConflict as exc:
         raise HTTPException(409, str(exc)) from exc
+    stream.reload_cameras()
+    return result
 
 
 @router.get('/config/impact')
