@@ -128,6 +128,15 @@ async function onCameraBound() {
     message.value = `相机已保存，但刷新配置失败：${errorMessage(cause)}`
   }
 }
+
+async function onCameraUnbound() {
+  try {
+    await stream.value?.refresh()
+    await studio.loadConfig()
+  } catch (cause) {
+    message.value = `相机已解绑，但刷新配置失败：${errorMessage(cause)}`
+  }
+}
 </script>
 
 <template>
@@ -246,6 +255,7 @@ async function onCameraBound() {
     :default-fps="defaultCameraFps"
     @close="cameraTestOpen = false"
     @bound="onCameraBound"
+    @unbound="onCameraUnbound"
   />
 </template>
 

@@ -43,7 +43,7 @@ onMounted(() => {
   if (studio.runtimeStatus === 'idle') void studio.loadRuntime()
 })
 
-const groups = [
+const groups = computed(() => [
   {
     label: 'Python 环境',
     items: [
@@ -135,6 +135,34 @@ const groups = [
     ],
   },
   {
+    label: '模型与底模',
+    items: [
+      {
+        title: '检查模型目录',
+        description: `扫描当前策略 ${studio.policy} 的底模路径和完整性`,
+        command: `python -m ilbench.models policy=${studio.policy}`,
+      },
+      {
+        title: 'Hugging Face 下载 SmolVLA 底模',
+        description: '默认离线，需要联网时手动执行；写入 models/smolvla_base',
+        command:
+          'huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base',
+      },
+      {
+        title: 'ModelScope 下载（国内）',
+        description: '从 ModelScope 拉取同一底模，适合国内网络',
+        command:
+          'modelscope download --model lerobot/smolvla_base --local_dir models/smolvla_base',
+      },
+      {
+        title: '国内镜像下载',
+        description: '通过 hf-mirror.com 镜像下载 Hugging Face 底模',
+        command:
+          'HF_ENDPOINT=https://hf-mirror.com huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base',
+      },
+    ],
+  },
+  {
     label: '项目检查',
     items: [
       {
@@ -149,7 +177,7 @@ const groups = [
       },
     ],
   },
-]
+])
 
 function execute(command: string) {
   terminal.value?.run(command)
