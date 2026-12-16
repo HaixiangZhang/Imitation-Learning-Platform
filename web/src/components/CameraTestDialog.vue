@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
-import { bindCamera, scanCameras, testCamera } from '../api/cameras'
-import type { CameraBindResult, CameraScanEntry } from '../api/types/camera'
+import { bindCamera, scanCameras, testCamera, unbindCamera } from '../api/cameras'
+import type { CameraBindResult, CameraScanEntry, CameraUnbindResult } from '../api/types/camera'
 import { useToast } from '../composables/useToast'
 import { errorMessage } from '../lib/format'
 import AppIcon from './AppIcon.vue'
@@ -11,6 +11,7 @@ const props = defineProps<{ defaultFps?: number }>()
 const emit = defineEmits<{
   (event: 'close'): void
   (event: 'bound', result: CameraBindResult): void
+  (event: 'unbound', result: CameraUnbindResult): void
 }>()
 
 const toast = useToast()
@@ -27,6 +28,13 @@ const preview = ref<{ image: string; width: number; height: number; fps: number 
 const testMessage = ref('')
 const saving = ref(false)
 const saveError = ref('')
+const confirmingName = ref('')
+const unbindingName = ref('')
+const unbindError = ref('')
+const unbindNotice = ref('')
+
+/** `configured` 是 camera.devices 的键，对应列表里 `isConfigured(camera)` 标记的相机。 */
+const boundNames = computed(() => configured.value)
 
 const form = reactive({
   name: '',
@@ -168,8 +176,42 @@ async function save() {
   }
 }
 
+/** 清空其它提示并进入解绑二次确认，避免误删已绑定的相机。 */
+function requestUnbind(name: string) {
+  unbindError.value = ''
+  unbindNotice.value = ''
+  confirmingName.value = name
+}
+
+function cancelUnbind() {
+  if (unbindingName.value) return
+  confirmingName.value = ''
+}
+
+async function confirmUnbind() {
+  const name = confirmingName.value
+  if (!name) return
+  unbindingName.value = name
+  unbindError.value = ''
+  unbindNotice.value = ''
+  try {
+    const result = await unbindCamera({ name })
+    confirmingName.value = ''
+    unbindNotice.value = result.restart_required
+      ? `已解绑相机 ${result.name}，刷新页面或重启服务后生效`
+      : `已解绑相机 ${result.name}`
+    toast.push('ok', unbindNotice.value)
+    emit('unbound', result)
+    await runScan()
+  } catch (cause) {
+    unbindError.value = `解绑失败：${errorMessage(cause)}`
+  } finally {
+    unbindingName.value = ''
+  }
+}
+
 function close() {
-  if (saving.value) return
+  if (saving.value || unbindingName.value) return
   emit('close')
 }
 
@@ -264,6 +306,43 @@ onBeforeUnmount(() => {
             <span class="field-label">设备</span>
             <input v-model="form.device" type="text" :disabled="saving" placeholder="/dev/video0" />
           </label>
+        </div>
+
+        <div v-if="boundNames.length" class="bound-block">
+          <span class="field-label">已绑定相机</span>
+          <div v-for="name in boundNames" :key="name" class="bound-row">
+            <span class="mono bound-name">{{ name }}</span>
+            <template v-if="confirmingName === name">
+              <span class="note bound-hint">解绑后需重新绑定才能采集。</span>
+              <button
+                class="btn danger"
+                type="button"
+                :disabled="Boolean(unbindingName)"
+                @click="confirmUnbind"
+              >
+                {{ unbindingName === name ? '解绑中…' : '确认解绑' }}
+              </button>
+              <button
+                class="btn ghost"
+                type="button"
+                :disabled="Boolean(unbindingName)"
+                @click="cancelUnbind"
+              >
+                取消
+              </button>
+            </template>
+            <button
+              v-else
+              class="btn ghost"
+              type="button"
+              :disabled="saving"
+              @click="requestUnbind(name)"
+            >
+              取消绑定
+            </button>
+          </div>
+          <p v-if="unbindError" class="error-text">{{ unbindError }}</p>
+          <p v-else-if="unbindNotice" class="note">{{ unbindNotice }}</p>
         </div>
 
         <p v-if="saveError" class="error-text">{{ saveError }}</p>
@@ -442,6 +521,44 @@ onBeforeUnmount(() => {
 
 .camera-fields .field.wide {
   grid-column: 1 / -1;
+}
+
+.bound-block {
+  display: grid;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+.bound-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bone);
+}
+
+.bound-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bound-hint {
+  flex: none;
+  font-size: 11px;
+}
+
+.bound-row .btn {
+  flex: none;
+  min-height: 28px;
+  padding: 5px 10px;
+  font-size: 11.5px;
 }
 
 .modal-actions {

@@ -12,6 +12,8 @@ import type {
   CameraScanResult,
   CameraTestRequest,
   CameraTestResult,
+  CameraUnbindRequest,
+  CameraUnbindResult,
   PreflightResult,
 } from './types/camera'
 
@@ -33,6 +35,10 @@ export function testCamera(payload: CameraTestRequest) {
 
 export function bindCamera(payload: CameraBindRequest) {
   return api.post<CameraBindResult>('/cameras/bind', payload, { silent: true })
+}
+
+export function unbindCamera(payload: CameraUnbindRequest) {
+  return api.post<CameraUnbindResult>('/cameras/unbind', payload, { silent: true })
 }
 
 export function preflightHardware(config: Record<string, unknown>) {
