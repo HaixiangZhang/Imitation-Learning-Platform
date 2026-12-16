@@ -16,3 +16,8 @@ class CameraBindRequest(BaseModel):
     fps: float
     group: str | None = None
     backend: int = Field(default=200, ge=0)
+
+
+class CameraUnbindRequest(BaseModel):
+    name: str
+    group: str | None = None

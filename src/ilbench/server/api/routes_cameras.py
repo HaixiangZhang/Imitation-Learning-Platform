@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 
 from ..services import camera_service
-from .schemas_cameras import CameraBindRequest, CameraTestRequest
+from .schemas_cameras import CameraBindRequest, CameraTestRequest, CameraUnbindRequest
 
 router = APIRouter(tags=['cameras'])
 
@@ -27,3 +27,8 @@ def bind(body: CameraBindRequest):
         group=body.group,
         backend=body.backend,
     )
+
+
+@router.post('/cameras/unbind')
+def unbind(body: CameraUnbindRequest):
+    return camera_service.unbind(body.name, group=body.group)

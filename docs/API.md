@@ -413,6 +413,81 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 `fps` 必须等于 `record.fps`；组名/相机名非法、camera 组不存在、目标为符号链接或校验失败返回 400。保存后需要重启采集任务或重新打开预览才能生效。
 
+### POST /api/cameras/unbind
+
+```json
+{"name": "USB Camera", "group": "dm_arm"}
+```
+
+`group` 缺省同 bind，取 `configs/config.yaml` 的 `defaults.camera`。从 `configs/camera/<group>.yaml` 的 `devices` 删除该相机，并从 `keys` 删除 `observation.images.<name>`，写入方式与 bind 一致（保留注释、备份到 `var/config-backups/`、原子替换、整配置校验失败回滚）。
+
+```json
+{
+  "ok": true,
+  "file": "configs/camera/dm_arm.yaml",
+  "name": "USB Camera",
+  "keys": ["observation.images.UI Camera"],
+  "restart_required": true
+}
+```
+
+名称未在该组绑定时返回 400（`camera 配置里没有该相机`），文件保持不变。同样需要重启采集任务或重新打开预览才能生效。
+
+## 模型检测
+
+`src/ilbench/models.py` 的 `inspect()` 给出 `ok` / `incomplete` / `missing` 三态；扫描只读项目根 `models/` 下的本地目录，不联网、不下载。
+
+### GET /api/models/scan?policy=smolvla
+
+```json
+{
+  "policy": "smolvla",
+  "expected": "models/smolvla_base",
+  "suggested": "models/smolvla_base",
+  "configured": {
+    "name": "policy.pretrained",
+    "path": "/abs/path/models/smolvla_base",
+    "status": "ok",
+    "detail": "本地模型目录包含 config.json 与权重"
+  },
+  "candidates": [
+    {"name": "smolvla_base", "path": "models/smolvla_base", "status": "ok", "detail": "本地模型目录包含 config.json 与权重"}
+  ],
+  "needs_pretrained": true
+}
+```
+
+- `candidates`：`models/` 下的一级子目录（跳过 `.` 开头的目录和 `lerobot` 缓存目录），只保留 `ok` / `incomplete`，按名称排序；目录不存在时为空数组。
+- `configured`：当前策略 `policy.pretrained` 的检查结果，未配置（`null`/空串）时为 `null`。
+- `expected`：约定默认目录，`smolvla -> models/smolvla_base`、`pi05 -> models/pi05_base`、`groot_n15 -> models/GR00T-N1.5-3B`，`bc`/`act` 为 `null`。
+- `suggested`：优先当前已配置且 `ok` 的值，其次 `expected` 目录（检查为 `ok`），再次唯一一个名称含策略名且 `ok` 的候选，否则 `null`。
+- `needs_pretrained`：`smolvla` / `pi05` / `groot_n15` 为 `true`（微调需要底模），`bc` / `act` 为 `false`。
+
+未知策略返回 400。
+
+### POST /api/models/apply
+
+```json
+{"policy": "smolvla", "path": "models/smolvla_base", "save": true}
+```
+
+`path` 缺省或空串时用 `/api/models/scan` 的 `suggested`；都没有返回 400 并提示把模型放到 `models/` 下。`save=false` 只检查不写盘；`save=true` 用配置中心的 `patch()` 生成保留注释的新文本，再由 `save()` 落盘（备份到 `var/config-backups/` 并做整体校验）。`path` 可以是相对项目根的路径，也可以是绝对路径。
+
+```json
+{
+  "ok": true,
+  "policy": "smolvla",
+  "path": "models/smolvla_base",
+  "status": "ok",
+  "detail": "本地模型目录包含 config.json 与权重",
+  "saved": true,
+  "file": "configs/policy/smolvla.yaml",
+  "backup": "/abs/path/var/config-backups/20261216-101500"
+}
+```
+
+检查结果为 `missing` / `incomplete` 时仍返回 200，`ok` 为 `false`，不改判为异常；只有参数非法或写盘失败才返回 400。`save=false` 时 `saved` 为 `false`，`file` 与 `backup` 为 `null`。
+
 ## 硬件预检
 
 ### POST /api/hardware/preflight

@@ -20,6 +20,7 @@ from .api import (
     routes_data,
     routes_hardware,
     routes_jobs,
+    routes_models,
     routes_runtime,
     routes_stream,
     routes_terminal,
@@ -107,6 +108,7 @@ def create_app(job_service: JobService | None = None) -> FastAPI:
     app.include_router(routes_terminal.router, prefix='/api')
     app.include_router(routes_cameras.router, prefix='/api')
     app.include_router(routes_hardware.router, prefix='/api')
+    app.include_router(routes_models.router, prefix='/api')
 
     @app.get('/api/health')
     def health():
