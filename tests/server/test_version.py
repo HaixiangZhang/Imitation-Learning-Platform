@@ -7,21 +7,23 @@
 
 import json
 import re
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 import ilbench
-from ilbench.paths import PROJECT_ROOT
 from ilbench.server.app import create_app
 from ilbench.server.jobs.runner import Runner
 from ilbench.server.jobs.store import JobStore
 from ilbench.server.services.job_service import JobService
 
 BASE_URL = 'http://127.0.0.1'
+# 源码根目录：src/ilbench/__init__.py 的上两级，不受 ILBENCH_HOME 影响。
+SOURCE_ROOT = Path(ilbench.__file__).resolve().parents[2]
 
 
 def _pyproject_version() -> str:
-    text = (PROJECT_ROOT / 'pyproject.toml').read_text(encoding='utf-8')
+    text = (SOURCE_ROOT / 'pyproject.toml').read_text(encoding='utf-8')
     match = re.search(r'^version = "([^"]+)"', text, re.MULTILINE)
     assert match, 'pyproject.toml 缺少 version'
     return match.group(1)
@@ -29,7 +31,7 @@ def _pyproject_version() -> str:
 
 def test_versions_stay_in_sync():
     pyproject = _pyproject_version()
-    frontend = json.loads((PROJECT_ROOT / 'web' / 'package.json').read_text(encoding='utf-8'))
+    frontend = json.loads((SOURCE_ROOT / 'web' / 'package.json').read_text(encoding='utf-8'))
     assert ilbench.__version__ == pyproject
     assert frontend['version'] == pyproject
 

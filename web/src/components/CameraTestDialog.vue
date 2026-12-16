@@ -50,14 +50,19 @@ function isConfigured(camera: CameraScanEntry) {
 }
 
 /** 用相机标签生成合法名称：去掉括号内的设备描述和路径字符。 */
-function nameFromLabel(camera: CameraScanEntry) {
-  const base = camera.label
-    .replace(/\([^)]*\)/g, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/[^\p{L}\p{N} ._-]+/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (base) return base
+/**
+ * 用设备节点生成相机名：`/dev/video8` → `video8`。
+ * 相机标签带分辨率和中文，用作 `observation.images.<name>` 会带空格和中文，
+ * 容易让数据集 feature 名不可用，所以只取设备节点最后一段。
+ */
+function nameFromDevice(camera: CameraScanEntry) {
+  const device = String(camera.device ?? '').trim()
+  const base = device.split('/').filter(Boolean).pop() ?? ''
+  const cleaned = base
+    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+  if (cleaned && /^\d+$/.test(cleaned)) return `camera${cleaned}`
+  if (cleaned) return cleaned
   return camera.index == null ? 'camera' : `camera${camera.index}`
 }
 
@@ -83,7 +88,7 @@ async function runScan() {
 
 function selectCamera(camera: CameraScanEntry) {
   selectedId.value = camera.id
-  form.name = nameFromLabel(camera)
+  form.name = nameFromDevice(camera)
   form.device = camera.device
   form.width = camera.width || 640
   form.height = camera.height || 480
