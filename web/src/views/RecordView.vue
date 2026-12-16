@@ -59,7 +59,9 @@ const checks = ref<HardwareCheck[]>([])
 
 const cameraDevices = computed(() => {
   const devices = getByPath(studio.config, 'camera.devices')
-  return Array.isArray(devices) ? devices : []
+  if (Array.isArray(devices)) return devices
+  if (devices && typeof devices === 'object') return Object.keys(devices)
+  return []
 })
 
 const defaultCameraFps = computed(() => {
