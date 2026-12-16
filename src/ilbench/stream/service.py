@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from collections import Counter
+from urllib.parse import urlparse
 
 from ..hardware.dm_arm.params import camera_devices
 from .frames import FrameBus
@@ -15,6 +16,19 @@ from .source import LocalCameraSource
 logger = logging.getLogger(__name__)
 
 MODES = ('local', 'push')
+
+LOOPBACK_HOSTS = {'127.0.0.1', 'localhost', '::1'}
+
+
+def _local_origin(origin: str | None) -> bool:
+    """无 Origin 视为非浏览器客户端（远程相机/脚本）；有 Origin 时只接受本机页面。"""
+    if not origin:
+        return True
+    try:
+        parsed = urlparse(origin)
+    except ValueError:
+        return False
+    return parsed.scheme in {'http', 'https'} and parsed.hostname in LOOPBACK_HOSTS
 
 
 class StreamService:
@@ -94,7 +108,13 @@ class StreamService:
                 'push_url': getattr(self.link, 'url', ''),
                 'error': self.remote_error,
             },
-            'ingest': {'enabled': True, 'token_required': bool(self.ingest_token)},
+            'ingest': {
+                'enabled': True,
+                'token_required': bool(self.ingest_token),
+                'warning': ''
+                if self.ingest_token
+                else 'stream.ingest_token 为空：仅接受本机 Origin 或非浏览器客户端（无 Origin）推流；远程推送请设置 token',
+            },
             'cameras': cameras,
         }
 
@@ -136,10 +156,16 @@ class StreamService:
         frame = self.bus.latest(camera)
         return frame.data if frame else None
 
-    def ingest(self, camera: str, data: bytes, token: str | None = None) -> dict:
+    def ingest(self, camera: str, data: bytes, token: str | None = None, origin: str | None = None) -> dict:
         self._validate(camera)
-        if self.ingest_token and not hmac.compare_digest(token or '', self.ingest_token):
-            raise ValueError('invalid stream token')
+        if self.ingest_token:
+            if not hmac.compare_digest(token or '', self.ingest_token):
+                raise ValueError('invalid stream token')
+        elif not _local_origin(origin):
+            raise ValueError(
+                f'stream.ingest_token is empty; non-local origin {origin!r} cannot push frames. '
+                'Set stream.ingest_token to allow remote push.'
+            )
         if not data:
             raise ValueError('empty frame')
         if len(data) > self.max_frame_bytes:

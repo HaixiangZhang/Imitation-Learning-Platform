@@ -1,12 +1,47 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import PageHeader from '../components/PageHeader.vue'
 import TerminalPanel from '../components/TerminalPanel.vue'
 import { useToast } from '../composables/useToast'
+import { useStudio } from '../stores/studio'
 
 const toast = useToast()
+const studio = useStudio()
 const terminal = ref<InstanceType<typeof TerminalPanel> | null>(null)
+
+const runtime = computed(() => studio.runtime)
+const interpreter = computed(() => runtime.value?.python?.executable || '—')
+const pythonVersion = computed(() => runtime.value?.python?.version || '—')
+const packages = computed(() =>
+  Object.entries(runtime.value?.packages ?? {}).map(([name, version]) => ({
+    name,
+    version,
+    installed: Boolean(version),
+  })),
+)
+const ports = computed(() => runtime.value?.serial_ports ?? [])
+const cameras = computed(() => runtime.value?.cameras ?? [])
+
+const gpuSummary = computed(() => {
+  const gpu = runtime.value?.gpu
+  if (!gpu) return '未提供'
+  if (!gpu.available) return gpu.error || '不可用'
+  const names = (gpu.devices ?? []).filter(Boolean)
+  const parts = [names.length ? names.join(' · ') : '可用']
+  if (gpu.cuda) parts.push(`CUDA ${gpu.cuda}`)
+  return parts.join(' · ')
+})
+
+const offlineLabel = computed(() => {
+  const offline = runtime.value?.offline
+  if (offline === undefined || offline === null) return '—'
+  return offline ? '已启用' : '未启用'
+})
+
+onMounted(() => {
+  if (studio.runtimeStatus === 'idle') void studio.loadRuntime()
+})
 
 const groups = [
   {
@@ -141,6 +176,107 @@ async function copy(command: string) {
     </template>
   </PageHeader>
 
+  <section class="panel runtime-panel">
+    <header class="panel-head">
+      <span class="panel-title">运行时诊断</span>
+      <div class="runtime-head-actions">
+        <span class="mono muted">GET /api/runtime</span>
+        <button
+          class="btn ghost"
+          type="button"
+          :disabled="studio.runtimeStatus === 'loading'"
+          @click="studio.loadRuntime()"
+        >
+          {{ studio.runtimeStatus === 'loading' ? '读取中…' : '刷新' }}
+        </button>
+      </div>
+    </header>
+    <div class="panel-body">
+      <p v-if="studio.runtimeStatus === 'unavailable'" class="note">
+        {{ studio.runtimeError }}，运行时信息暂不可用。下方快捷命令仍可通过终端执行。
+      </p>
+      <p v-else-if="studio.runtimeStatus === 'error'" class="note error-text">
+        读取运行时信息失败：{{ studio.runtimeError }}
+      </p>
+      <p v-else-if="!runtime" class="note">正在读取服务端运行时信息…</p>
+      <div v-else class="runtime-body">
+        <div class="runtime-facts">
+          <div class="fact">
+            <span class="fact-label">解释器</span>
+            <b class="fact-value mono">{{ interpreter }}</b>
+          </div>
+          <div class="fact">
+            <span class="fact-label">Python 版本</span>
+            <b class="fact-value mono">{{ pythonVersion }}</b>
+          </div>
+          <div class="fact">
+            <span class="fact-label">项目根</span>
+            <b class="fact-value mono">{{ runtime.project_root || '—' }}</b>
+          </div>
+          <div class="fact">
+            <span class="fact-label">离线模式</span>
+            <b class="fact-value">{{ offlineLabel }}</b>
+          </div>
+          <div class="fact wide">
+            <span class="fact-label">GPU</span>
+            <b class="fact-value">{{ gpuSummary }}</b>
+          </div>
+        </div>
+
+        <div class="runtime-group">
+          <span class="group-label">关键包</span>
+          <div v-if="packages.length" class="chips">
+            <span
+              v-for="item in packages"
+              :key="item.name"
+              class="chip"
+              :data-ok="item.installed !== false"
+            >
+              {{ item.name }}
+              <template v-if="item.version">{{ item.version }}</template>
+              <template v-else>未安装</template>
+            </span>
+          </div>
+          <span v-else class="note">服务端未返回包信息</span>
+        </div>
+
+        <div class="runtime-group">
+          <span class="group-label">串口</span>
+          <div v-if="ports.length" class="chips">
+            <span
+              v-for="port in ports"
+              :key="port.path"
+              class="chip"
+              :data-ok="port.exists"
+              :title="port.target || port.name || port.path"
+            >
+              {{ port.name || port.path }}
+            </span>
+          </div>
+          <span v-else class="note">未发现串口设备</span>
+        </div>
+
+        <div class="runtime-group">
+          <span class="group-label">相机</span>
+          <div v-if="cameras.length" class="chips">
+            <span
+              v-for="camera in cameras"
+              :key="camera.name || String(camera.device)"
+              class="chip"
+              :data-ok="camera.exists !== false"
+            >
+              {{ camera.name || camera.device }}
+              <template v-if="camera.width && camera.height">
+                {{ camera.width }}×{{ camera.height }}
+              </template>
+            </span>
+          </div>
+          <span v-else class="note">未发现相机设备</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <div class="setup-layout">
     <section class="panel">
       <header class="panel-head">
@@ -180,6 +316,98 @@ async function copy(command: string) {
 </template>
 
 <style scoped>
+.runtime-panel {
+  margin-bottom: 20px;
+}
+
+.runtime-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.runtime-head-actions .btn {
+  min-height: 28px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+.runtime-body {
+  display: grid;
+  gap: 16px;
+}
+
+.runtime-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 20px;
+}
+
+.fact {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fact.wide {
+  grid-column: 1 / -1;
+}
+
+.fact-label {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.fact-value {
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  font-weight: 540;
+}
+
+.runtime-group {
+  display: grid;
+  gap: 6px;
+}
+
+.group-label {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bone);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.chip[data-ok='true'] {
+  border-color: color-mix(in srgb, var(--sage) 34%, var(--line));
+  background: var(--sage-soft);
+  color: var(--sage);
+}
+
+.chip[data-ok='false'] {
+  border-color: #d9b9b0;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .setup-layout {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.9fr);

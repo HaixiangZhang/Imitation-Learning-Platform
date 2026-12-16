@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import type { GripperCommand, JobDetail } from '../api/types'
-import { actionLabels, formatTime } from '../lib/format'
+import type { GripperCommand } from '../api/types'
+import type { JobDetailData, JobResultEnvelope } from '../api/types/job'
+import { actionLabels, formatTime, formatValue } from '../lib/format'
 import { useToast } from '../composables/useToast'
 import AppIcon from './AppIcon.vue'
 import LogPanel from './LogPanel.vue'
@@ -10,7 +11,8 @@ import MetricChart from './MetricChart.vue'
 import StatusPill from './StatusPill.vue'
 
 const props = defineProps<{
-  detail: JobDetail
+  detail: JobDetailData
+  result?: JobResultEnvelope | null
   streamedLog?: string
   streaming?: boolean
 }>()
@@ -21,6 +23,59 @@ const fullLog = computed(() => (props.detail.log || '') + (props.streamedLog || 
 const running = computed(() => props.detail.job.status === 'running')
 const recentMetrics = computed(() => props.detail.metrics.slice(-8))
 const metricKeys = computed(() => (recentMetrics.value[0] ? Object.keys(recentMetrics.value[0]) : []))
+
+const payload = computed(() => props.result?.result ?? null)
+const resultError = computed(() => props.result?.error ?? '')
+const summaryRows = computed(() => toRows(payload.value?.summary))
+const summaryText = computed(() => {
+  const value = payload.value?.summary
+  return value && typeof value !== 'object' ? toText(value) : ''
+})
+const metricRows = computed(() => toRows(payload.value?.metrics))
+const qualityRows = computed(() => toRows(payload.value?.quality))
+const artifactItems = computed(() => toArtifacts(payload.value?.artifacts))
+
+function toText(value: unknown): string {
+  if (Array.isArray(value)) return value.map((item) => toText(item)).join('；')
+  if (value && typeof value === 'object') return JSON.stringify(value)
+  return formatValue(value)
+}
+
+function toRows(value: unknown): { key: string; text: string }[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return []
+  return Object.entries(value as Record<string, unknown>).map(([key, item]) => ({
+    key,
+    text: toText(item),
+  }))
+}
+
+interface ArtifactItem {
+  label: string
+  path: string
+}
+
+function toArtifact(value: unknown): ArtifactItem {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const item = value as Record<string, unknown>
+    return {
+      label: typeof item.name === 'string' ? item.name : '',
+      path: typeof item.path === 'string' ? item.path : toText(value),
+    }
+  }
+  return { label: '', path: toText(value) }
+}
+
+function toArtifacts(value: unknown): ArtifactItem[] {
+  if (!value) return []
+  if (Array.isArray(value)) return value.map(toArtifact)
+  if (typeof value === 'object') {
+    return Object.entries(value as Record<string, unknown>).map(([key, item]) => ({
+      label: key,
+      path: toText(item),
+    }))
+  }
+  return [{ label: '', path: toText(value) }]
+}
 
 async function copy(text: string) {
   try {
@@ -68,6 +123,73 @@ async function copy(text: string) {
           <button class="btn ghost" type="button" @click="$emit('gripper', 'toggle')">切换</button>
         </div>
       </div>
+
+      <section class="result-card">
+        <header class="result-head">
+          <h3 class="detail-section-title">任务结果</h3>
+          <span v-if="payload" class="mono muted">
+            {{ payload.action || detail.job.action }} · {{ payload.status || detail.job.status }}
+            <template v-if="payload.schema_version"> · schema {{ payload.schema_version }}</template>
+          </span>
+        </header>
+
+        <p v-if="result === undefined" class="note">正在读取 output/result.json…</p>
+        <p v-else-if="resultError" class="note result-error">{{ resultError }}</p>
+        <p v-else-if="!payload" class="note">
+          该任务还没有 output/result.json；日志、指标和输出文件仍可在下方查看。
+        </p>
+        <template v-else>
+          <div v-if="!summaryRows.length && !summaryText && !metricRows.length && !qualityRows.length && !artifactItems.length" class="note">
+            result.json 已生成，但暂时没有 summary、metrics、quality 或 artifacts 内容。
+          </div>
+
+          <p v-if="summaryText" class="note">{{ summaryText }}</p>
+
+          <div v-if="summaryRows.length" class="result-block">
+            <span class="result-label">summary</span>
+            <dl class="result-rows">
+              <div v-for="row in summaryRows" :key="row.key">
+                <dt>{{ row.key }}</dt>
+                <dd>{{ row.text }}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div v-if="metricRows.length" class="result-block">
+            <span class="result-label">metrics</span>
+            <dl class="result-rows">
+              <div v-for="row in metricRows" :key="row.key">
+                <dt>{{ row.key }}</dt>
+                <dd>{{ row.text }}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div v-if="qualityRows.length" class="result-block">
+            <span class="result-label">quality</span>
+            <dl class="result-rows">
+              <div v-for="row in qualityRows" :key="row.key">
+                <dt>{{ row.key }}</dt>
+                <dd>{{ row.text }}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div v-if="artifactItems.length" class="result-block">
+            <span class="result-label">artifacts</span>
+            <div class="artifact-list">
+              <div v-for="item in artifactItems" :key="item.label + item.path" class="artifact-row">
+                <span class="artifact-path" :title="item.path">
+                  <template v-if="item.label">{{ item.label }} · </template>{{ item.path }}
+                </span>
+                <button class="icon-btn" type="button" title="复制路径" @click="copy(item.path)">
+                  <AppIcon name="copy" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </template>
+      </section>
 
       <LogPanel
         :text="fullLog"
@@ -147,6 +269,67 @@ async function copy(text: string) {
   color: var(--ink-soft);
   font-size: 12px;
   font-weight: 600;
+}
+
+.result-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bone);
+}
+
+.result-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.result-head .detail-section-title {
+  margin-bottom: 0;
+}
+
+.result-error {
+  color: var(--danger);
+}
+
+.result-block {
+  display: grid;
+  gap: 4px;
+}
+
+.result-label {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.result-rows {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+}
+
+.result-rows > div {
+  display: grid;
+  grid-template-columns: minmax(96px, 0.4fr) minmax(0, 1fr);
+  gap: 10px;
+  font-size: 11.5px;
+}
+
+.result-rows dt {
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+
+.result-rows dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .artifact-list {

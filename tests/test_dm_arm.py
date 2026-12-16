@@ -108,21 +108,18 @@ def test_leader_file_gripper_command(tmp_path):
 
 
 def test_camera_names_must_match_keys():
-    config = load(['camera.keys=["observation.images.other"]'])
-    with pytest.raises(ValueError, match="camera.devices names must match"):
-        camera_devices(config)
+    with pytest.raises(ValueError, match="camera.devices"):
+        load(['camera.keys=["observation.images.other"]'])
 
 
 def test_camera_fps_must_match_record_fps():
-    config = load(["camera.devices.USB Camera.fps=15"])
-    with pytest.raises(ValueError, match="must equal record.fps"):
-        camera_devices(config)
+    with pytest.raises(ValueError, match="record.fps"):
+        load(["camera.devices.USB Camera.fps=15"])
 
 
 def test_ports_must_be_distinct():
-    config = load(["robot.args.port=ttyA", "teleoperator.args.port=ttyA"])
-    with pytest.raises(ValueError, match="different serial ports"):
-        preflight_ports(config)
+    with pytest.raises(ValueError, match="different serial port"):
+        load(["robot.args.port=ttyA", "teleoperator.args.port=ttyA"])
 
 
 def test_gripper_unit_conversion_round_trip():

@@ -4,10 +4,10 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
-var/
-data/
-models/
-outputs/
+/var/
+/data/
+/models/
+/outputs/
 web/node_modules/
 web/dist/
 .env

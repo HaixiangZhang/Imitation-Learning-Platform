@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import type { EditorFile } from '../composables/useConfigEditor'
 
-defineProps<{
-  files: EditorFile[]
-  active: string
-  dirty: Set<string>
-}>()
+withDefaults(
+  defineProps<{
+    files: EditorFile[]
+    active: string
+    dirty: Set<string>
+    conflict?: Set<string>
+  }>(),
+  { conflict: () => new Set<string>() },
+)
 
 const emit = defineEmits<{
   select: [path: string]
@@ -23,6 +27,7 @@ const emit = defineEmits<{
       @click="emit('select', file.path)"
     >
       <span class="file-name">{{ file.name }}</span>
+      <span v-if="conflict.has(file.path)" class="file-conflict" title="磁盘内容已被修改"></span>
       <span v-if="dirty.has(file.path)" class="file-dirty" title="未保存"></span>
       <button
         class="file-close"
@@ -80,6 +85,13 @@ const emit = defineEmits<{
   height: 5px;
   border-radius: 999px;
   background: var(--clay);
+}
+
+.file-conflict {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--danger);
 }
 
 .file-close {

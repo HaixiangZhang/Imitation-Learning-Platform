@@ -1,8 +1,10 @@
 # RobotWorkStation 待办清单
 
-> 基线版本：**v1.1.0**（2026-12-11）
-> 本轮验证：`PYTHONPATH=src pytest -q` → **56 passed**；`cd web && npm run build` → **构建通过**。
+> 基线版本：**v1.1.0**（2026-12-11）；集成版本：**v1.2.0**（2026-12-13）
+> 本轮验证：`PYTHONPATH=src pytest -q` → **163 passed**；`cd web && npm run build` → **构建通过**。
 > 发布规则：见 [AGENTS.md](../AGENTS.md) 第 6 节。日常改动推送到 `feat/`、`fix/`、`docs/` 等分支，不直接推送 `main`；每次推送注明版本号和改动内容。
+>
+> v1.2.0 进展：P0 2.1–2.8 已完成；3.1、3.2、3.4、3.5、3.6 已完成；4.1–4.3、5.1、5.4 已完成。剩余项继续按里程碑推进。
 
 状态图例：`[x]` 已完成，`[ ]` 待办。
 
@@ -182,10 +184,17 @@
 - 现有 `quality.json` 已包含 episodes、bad、errors、warnings、fingerprint，但前端没有展示。建议在数据集检查页或运行结果页增加质量面板和 episode 表。
 - 位置：[quality.py](../src/ilbench/data/quality.py#L154-L175)、[InspectView.vue](../web/src/views/InspectView.vue#L209-L254)。
 
-### [ ] 5.5 采集前预检接口
+### [x] 5.5 采集前预检接口
 
-- 新增只读 `/api/hardware/preflight`：检查串口存在性、主从串口互斥、相机节点，不下发动作；RecordView 在确认框前展示结果。
-- 位置：[params.py](../src/ilbench/hardware/dm_arm/params.py#L64-L81)。
+- 新增只读 `/api/hardware/preflight`：检查串口存在性、主从串口互斥、相机节点、关节反馈，不下发动作；RecordView 在 `/api/jobs` 启动前调用，失败时阻止采集并展示每条 `checks`。
+- 采集任务 `record.main` 也在启动 `lerobot-record` 前做同样的关节反馈检查，缺失电机直接报错并提示检查 24V 电源、CAN 线、串口和电机 ID；LeRobot 运行期报错不吞掉。
+- 位置：[preflight_service.py](../src/ilbench/server/services/preflight_service.py)、[feedback.py](../src/ilbench/hardware/dm_arm/feedback.py)、[record.py](../src/ilbench/data/record.py)。
+
+### [x] 5.7 相机扫描、测试与绑定
+
+- 新增 `GET /api/cameras/scan`、`POST /api/cameras/test`、`POST /api/cameras/bind`；绑定写入 `configs/camera/<group>.yaml`，保留注释、备份后原子替换，fps 必须与 `record.fps` 一致。
+- RecordView 实时画面常显，新增「测试相机」按钮打开 `CameraTestDialog`：自动扫描、单帧预览、填写名称/分辨率/fps/设备后绑定保存。
+- 位置：[cameras.py](../src/ilbench/hardware/cameras.py)、[camera_binding.py](../src/ilbench/config/camera_binding.py)、[CameraTestDialog.vue](../web/src/components/CameraTestDialog.vue)。
 
 ### [ ] 5.6 运行对比与多 seed 实验
 

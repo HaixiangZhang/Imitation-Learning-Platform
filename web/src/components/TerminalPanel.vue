@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { FitAddon } from '@xterm/addon-fit'
+import { Terminal } from '@xterm/xterm'
+import '@xterm/xterm/css/xterm.css'
 
 const stateLabels = {
   connecting: '连接中',
@@ -7,44 +10,26 @@ const stateLabels = {
   closed: '已断开',
 } as const
 
-const output = ref('')
-const input = ref('')
 const state = ref<keyof typeof stateLabels>('connecting')
-const outputEl = ref<HTMLElement | null>(null)
-const inputEl = ref<HTMLInputElement | null>(null)
+const hostEl = ref<HTMLElement | null>(null)
 
-const MAX_OUTPUT = 200_000
+let term: Terminal | null = null
+let fit: FitAddon | null = null
 let socket: WebSocket | null = null
+let observer: ResizeObserver | null = null
+let inputSub: { dispose: () => void } | null = null
 let pending: string[] = []
-let frame = 0
+let sizeFrame = 0
 
-function clean(text: string) {
-  return text
-    .replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, '')
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
-    .replace(/\x1b[()][A-Za-z0-9]/g, '')
-    .replace(/\r/g, '')
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+function token() {
+  return new URLSearchParams(location.search).get('token') ?? ''
 }
 
-function scrollToEnd() {
-  if (frame) return
-  frame = requestAnimationFrame(() => {
-    frame = 0
-    const element = outputEl.value
-    if (element) element.scrollTop = element.scrollHeight
-  })
+function send(message: unknown) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
 }
 
-function append(text: string) {
-  output.value += clean(text)
-  if (output.value.length > MAX_OUTPUT) {
-    output.value = output.value.slice(-MAX_OUTPUT)
-  }
-  scrollToEnd()
-}
-
-function send(data: string) {
+function sendInput(data: string) {
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ type: 'input', data }))
   } else {
@@ -52,25 +37,44 @@ function send(data: string) {
   }
 }
 
+function syncSize() {
+  const element = hostEl.value
+  if (!term || !fit || !element || element.clientWidth < 10 || element.clientHeight < 10) return
+  fit.fit()
+  send({ type: 'resize', cols: term.cols, rows: term.rows })
+}
+
+function scheduleSize() {
+  if (sizeFrame) return
+  sizeFrame = requestAnimationFrame(() => {
+    sizeFrame = 0
+    syncSize()
+  })
+}
+
 function connect() {
   disconnect()
   state.value = 'connecting'
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-  const next = new WebSocket(`${protocol}://${location.host}/api/terminal/ws`)
+  const value = token()
+  const query = value ? `?token=${encodeURIComponent(value)}` : ''
+  const next = new WebSocket(`${protocol}://${location.host}/api/terminal/ws${query}`)
   socket = next
   next.onopen = () => {
     state.value = 'open'
-    append('\n[环境终端已连接]\n')
+    term?.writeln('\x1b[38;5;245m[环境终端已连接]\x1b[0m')
+    syncSize()
     const queued = pending
     pending = []
-    for (const item of queued) send(item)
+    for (const item of queued) sendInput(item)
+    term?.focus()
   }
   next.onmessage = (event) => {
-    if (typeof event.data === 'string') append(event.data)
+    if (typeof event.data === 'string') term?.write(event.data)
   }
   next.onclose = () => {
     state.value = 'closed'
-    append('\n[环境终端已断开]\n')
+    term?.writeln('\x1b[38;5;245m[环境终端已断开]\x1b[0m')
   }
   next.onerror = () => {
     state.value = 'closed'
@@ -79,7 +83,10 @@ function connect() {
 
 function disconnect() {
   if (!socket) return
+  socket.onopen = null
+  socket.onmessage = null
   socket.onclose = null
+  socket.onerror = null
   socket.close()
   socket = null
 }
@@ -88,34 +95,78 @@ function ensureConnected() {
   if (!socket || socket.readyState > WebSocket.OPEN) connect()
 }
 
-function submit() {
-  const value = input.value
-  input.value = ''
-  ensureConnected()
-  send(value + '\n')
-  inputEl.value?.focus()
-}
-
 function run(command: string) {
   ensureConnected()
-  send(command + '\n')
-  inputEl.value?.focus()
+  sendInput(command + '\r')
+  term?.focus()
 }
 
 function interrupt() {
-  send('\u0003')
+  ensureConnected()
+  sendInput('\u0003')
+  term?.focus()
 }
 
 function clear() {
-  output.value = ''
+  term?.clear()
+}
+
+function focus() {
+  term?.focus()
+}
+
+function onPaste(event: ClipboardEvent) {
+  const text = event.clipboardData?.getData('text/plain')
+  if (!text) return
+  event.preventDefault()
+  event.stopPropagation()
+  sendInput(text)
 }
 
 defineExpose({ run })
 
-onMounted(connect)
+onMounted(() => {
+  const element = hostEl.value
+  if (!element) return
+  term = new Terminal({
+    cursorBlink: true,
+    fontFamily: "'SFMono-Regular', ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace",
+    fontSize: 11.5,
+    lineHeight: 1.45,
+    scrollback: 5000,
+    theme: {
+      background: '#1e1d1a',
+      foreground: '#e8e4da',
+      cursor: '#c9c3b7',
+      selectionBackground: 'rgba(201, 195, 183, 0.25)',
+    },
+  })
+  fit = new FitAddon()
+  term.loadAddon(fit)
+  term.open(element)
+  inputSub = term.onData(sendInput)
+  element.addEventListener('paste', onPaste, true)
+  observer = new ResizeObserver(scheduleSize)
+  observer.observe(element)
+  requestAnimationFrame(() => {
+    syncSize()
+    connect()
+  })
+})
+
 onBeforeUnmount(() => {
-  if (frame) cancelAnimationFrame(frame)
+  if (sizeFrame) cancelAnimationFrame(sizeFrame)
+  sizeFrame = 0
+  observer?.disconnect()
+  observer = null
+  hostEl.value?.removeEventListener('paste', onPaste, true)
   disconnect()
+  pending = []
+  inputSub?.dispose()
+  inputSub = null
+  term?.dispose()
+  term = null
+  fit = null
 })
 </script>
 
@@ -133,22 +184,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <pre ref="outputEl" class="terminal-output">{{ output }}<span class="terminal-caret">_</span></pre>
-
-    <form class="terminal-input-row" @submit.prevent="submit">
-      <span class="terminal-prompt mono">$</span>
-      <input
-        ref="inputEl"
-        v-model="input"
-        class="terminal-input mono"
-        type="text"
-        spellcheck="false"
-        autocomplete="off"
-        autocapitalize="off"
-        placeholder="输入命令后回车"
-      />
-      <button class="terminal-btn solid" type="submit">发送</button>
-    </form>
+    <div ref="hostEl" class="terminal-host" @click="focus"></div>
   </div>
 </template>
 
@@ -222,73 +258,21 @@ onBeforeUnmount(() => {
   color: #f5f3ee;
 }
 
-.terminal-btn.solid {
-  border-color: var(--clay);
-  background: var(--clay);
-  color: #1e1d1a;
-}
-
-.terminal-output {
+.terminal-host {
   height: 450px;
-  margin: 0;
-  padding: 14px;
-  overflow: auto;
-  color: #e8e4da;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.62;
-  white-space: pre-wrap;
-  word-break: break-word;
+  padding: 10px 12px;
 }
 
-.terminal-caret {
-  display: inline-block;
-  width: 0.55em;
-  color: #c9c3b7;
-  animation: terminal-blink 1.1s steps(1) infinite;
+.terminal-host :deep(.xterm) {
+  height: 100%;
 }
 
-.terminal-input-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.09);
-  background: #14130f;
-}
-
-.terminal-prompt {
-  color: var(--clay);
-  font-size: 12px;
-}
-
-.terminal-input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: #e8e4da;
-  font-size: 12px;
-  outline: none;
-}
-
-.terminal-input::placeholder {
-  color: rgba(245, 243, 238, 0.32);
-}
-
-@keyframes terminal-blink {
-  0%,
-  55% {
-    opacity: 1;
-  }
-  56%,
-  100% {
-    opacity: 0;
-  }
+.terminal-host :deep(.xterm-viewport) {
+  background: transparent !important;
 }
 
 @media (max-width: 900px) {
-  .terminal-output {
+  .terminal-host {
     height: 340px;
   }
 }

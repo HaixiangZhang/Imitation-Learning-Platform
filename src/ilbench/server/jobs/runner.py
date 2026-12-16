@@ -1,10 +1,18 @@
+import logging
 import os
 import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from ...paths import PROJECT_ROOT
+
+logger = logging.getLogger('ilbench.server.runner')
+
+# 子进程收到 SIGTERM 后的等待上限；超时升级为 SIGKILL。
+TERMINATE_TIMEOUT = 5.0
+POLL_INTERVAL = 0.05
 
 
 class Runner:
@@ -37,13 +45,52 @@ class Runner:
             self._active.pop(job['id'], None)
         on_exit(job, code)
 
-    def stop(self, ident: str) -> None:
+    def stop(self, ident: str, timeout: float = TERMINATE_TIMEOUT) -> None:
         with self._lock:
             process = self._active.get(ident)
-            if process is None:
-                raise KeyError(ident)
-            os.killpg(process.pid, signal.SIGTERM)
+        if process is None:
+            raise KeyError(ident)
+        self._terminate(ident, process, timeout)
+
+    def shutdown(self, timeout: float = TERMINATE_TIMEOUT) -> None:
+        """服务退出时收尾所有子进程：先 SIGTERM，超时后 SIGKILL，并记录 exit code。"""
+        with self._lock:
+            active = list(self._active.items())
+        if active:
+            logger.info('stopping %d running job(s) on shutdown', len(active))
+        for ident, process in active:
+            self._terminate(ident, process, timeout)
 
     def is_active(self, ident: str) -> bool:
         with self._lock:
             return ident in self._active
+
+    def _terminate(self, ident: str, process: subprocess.Popen, timeout: float) -> None:
+        if process.poll() is not None:
+            logger.info('job %s already exited with code %s', ident, process.returncode)
+            return
+        self._signal(process, signal.SIGTERM)
+        if not self._wait_exit(process, timeout):
+            logger.warning('job %s ignored SIGTERM for %.1fs; sending SIGKILL', ident, timeout)
+            self._signal(process, signal.SIGKILL)
+            self._wait_exit(process, timeout)
+        logger.info('job %s stopped with exit code %s', ident, process.returncode)
+
+    @staticmethod
+    def _signal(process: subprocess.Popen, sig: int) -> None:
+        try:
+            os.killpg(process.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            try:
+                process.send_signal(sig)
+            except ProcessLookupError:
+                pass
+
+    @staticmethod
+    def _wait_exit(process: subprocess.Popen, timeout: float) -> bool:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                return True
+            time.sleep(POLL_INTERVAL)
+        return process.poll() is not None

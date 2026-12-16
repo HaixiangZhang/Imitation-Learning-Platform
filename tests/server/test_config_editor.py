@@ -1,13 +1,19 @@
+import hashlib
+import os
 import shutil
+import threading
+import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from ilbench.paths import CONFIG_DIR
+from ilbench.server.api.schemas import ConfigSaveFile
 from ilbench.server.app import create_app
 from ilbench.server.jobs.runner import Runner
 from ilbench.server.jobs.store import JobStore
-from ilbench.server.services import config_editor_service
+from ilbench.server.services import config_editor_service, config_service
 from ilbench.server.services.config_service import resolve
 from ilbench.server.services.job_service import JobService
 
@@ -19,7 +25,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(config_editor_service, 'CONFIG_DIR', configs)
     monkeypatch.setattr(config_editor_service, 'BACKUP_DIR', tmp_path / 'backups')
     service = JobService(store=JobStore(tmp_path / 'jobs'), runner=Runner())
-    return TestClient(create_app(service))
+    return TestClient(create_app(service), base_url="http://127.0.0.1")
 
 
 def test_workspace_maps_sources(client):
@@ -105,6 +111,201 @@ def test_save_writes_backup_and_detects_conflict(client, tmp_path):
     )
     assert conflict.status_code == 409
     assert 'configs/train/bc.yaml' in conflict.json()['error']
+
+
+def test_protected_fields_match_config_service(client):
+    data = client.get('/api/config/workspace', params={'policy': 'bc'}).json()
+    params = {item['path']: item for item in data['params']}
+
+    assert config_editor_service.PROTECTED == config_service.PROTECTED
+    assert config_editor_service.PROTECTED_PREFIXES == config_service.PROTECTED_PREFIXES
+    assert params['inference.execute']['protected'] is True
+    assert params['backend.train_command']['protected'] is True
+    assert params['policy.plugin']['protected'] is True
+    assert params['policy.name']['protected'] is False
+
+
+def test_save_multiple_files(client, tmp_path):
+    workspace = client.get('/api/config/workspace', params={'policy': 'bc'}).json()
+    files = {item['path']: item for item in workspace['files']}
+    root = config_editor_service.CONFIG_DIR
+    config_file = files['configs/config.yaml']
+    train_file = files['configs/train/bc.yaml']
+
+    response = client.post(
+        '/api/config/save',
+        json={
+            'policy': 'bc',
+            'files': [
+                {
+                    'path': config_file['path'],
+                    'content': config_file['content'].replace('seed: 42', 'seed: 7'),
+                    'hash': config_file['hash'],
+                },
+                {
+                    'path': train_file['path'],
+                    'content': train_file['content'].replace('steps: 50000', 'steps: 2048'),
+                    'hash': train_file['hash'],
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()['config']['seed'] == 7
+    assert response.json()['config']['train']['steps'] == 2048
+    assert 'seed: 7' in (root / 'config.yaml').read_text()
+    assert 'steps: 2048' in (root / 'train' / 'bc.yaml').read_text()
+
+    backup = Path(response.json()['backup'])
+    assert backup.parent == tmp_path / 'backups'
+    assert (backup / 'config.yaml').read_text() == config_file['content']
+    assert (backup / 'train' / 'bc.yaml').read_text() == train_file['content']
+    assert not list(root.rglob('.config-*.yaml'))
+
+
+def test_save_rejects_file_outside_workspace(client):
+    workspace = client.get('/api/config/workspace', params={'policy': 'bc'}).json()
+    assert 'configs/train/act.yaml' not in {item['path'] for item in workspace['files']}
+    content = (config_editor_service.CONFIG_DIR / 'train' / 'act.yaml').read_text()
+
+    response = client.post(
+        '/api/config/save',
+        json={
+            'policy': 'bc',
+            'files': [
+                {
+                    'path': 'configs/train/act.yaml',
+                    'content': content,
+                    'hash': hashlib.sha256(content.encode('utf-8')).hexdigest(),
+                }
+            ],
+        },
+    )
+    assert response.status_code == 400
+    assert 'workspace' in response.json()['error']
+
+
+def test_save_rejects_symlink(client):
+    root = config_editor_service.CONFIG_DIR
+    link = root / 'train' / 'bc-link.yaml'
+    link.symlink_to(root / 'train' / 'bc.yaml')
+    content = link.read_text()
+
+    response = client.post(
+        '/api/config/save',
+        json={
+            'policy': 'bc',
+            'files': [
+                {
+                    'path': 'configs/train/bc-link.yaml',
+                    'content': content,
+                    'hash': hashlib.sha256(content.encode('utf-8')).hexdigest(),
+                }
+            ],
+        },
+    )
+    assert response.status_code == 400
+    assert '符号链接' in response.json()['error']
+
+
+def test_save_validates_every_dirty_file_before_writing(client):
+    workspace = client.get('/api/config/workspace', params={'policy': 'bc'}).json()
+    files = {item['path']: item for item in workspace['files']}
+    root = config_editor_service.CONFIG_DIR
+    config_file = files['configs/config.yaml']
+    train_file = files['configs/train/bc.yaml']
+    before = {rel: (root / rel).read_text() for rel in ('config.yaml', 'train/bc.yaml')}
+
+    response = client.post(
+        '/api/config/save',
+        json={
+            'policy': 'bc',
+            'files': [
+                {
+                    'path': config_file['path'],
+                    'content': config_file['content'].replace('seed: 42', 'seed: 7'),
+                    'hash': config_file['hash'],
+                },
+                {'path': train_file['path'], 'content': 'steps: [oops', 'hash': train_file['hash']},
+            ],
+        },
+    )
+    assert response.status_code == 400
+    assert {rel: (root / rel).read_text() for rel in before} == before
+
+
+def test_save_rolls_back_when_replace_fails(client, monkeypatch):
+    workspace = client.get('/api/config/workspace', params={'policy': 'bc'}).json()
+    files = {item['path']: item for item in workspace['files']}
+    root = config_editor_service.CONFIG_DIR
+    config_file = files['configs/config.yaml']
+    train_file = files['configs/train/bc.yaml']
+    before = {rel: (root / rel).read_text() for rel in ('config.yaml', 'train/bc.yaml')}
+
+    replace = os.replace
+    failed = []
+
+    def flaky(source, destination):
+        if not failed and Path(destination).name == 'bc.yaml':
+            failed.append(destination)
+            raise OSError('disk full')
+        return replace(source, destination)
+
+    monkeypatch.setattr(config_editor_service.os, 'replace', flaky)
+    with pytest.raises(OSError):
+        config_editor_service.save(
+            'bc',
+            [
+                ConfigSaveFile(
+                    path=config_file['path'],
+                    content=config_file['content'].replace('seed: 42', 'seed: 7'),
+                    hash=config_file['hash'],
+                ),
+                ConfigSaveFile(
+                    path=train_file['path'],
+                    content=train_file['content'].replace('steps: 50000', 'steps: 2048'),
+                    hash=train_file['hash'],
+                ),
+            ],
+        )
+
+    assert {rel: (root / rel).read_text() for rel in before} == before
+    assert not list(root.rglob('.config-*.yaml'))
+
+
+def test_concurrent_save_only_one_wins(client, monkeypatch):
+    workspace = client.get('/api/config/workspace', params={'policy': 'bc'}).json()
+    files = {item['path']: item for item in workspace['files']}
+    target = files['configs/train/bc.yaml']
+    updated = target['content'].replace('steps: 50000', 'steps: 1234')
+
+    backup = config_editor_service._backup
+
+    def slow(entries):
+        time.sleep(0.1)
+        return backup(entries)
+
+    monkeypatch.setattr(config_editor_service, '_backup', slow)
+    results = []
+
+    def worker():
+        try:
+            config_editor_service.save(
+                'bc',
+                [ConfigSaveFile(path=target['path'], content=updated, hash=target['hash'])],
+            )
+            results.append('saved')
+        except config_editor_service.ConfigConflict:
+            results.append('conflict')
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(results) == ['conflict', 'saved']
+    assert (config_editor_service.CONFIG_DIR / 'train' / 'bc.yaml').read_text() == updated
 
 
 def test_rejects_path_escape(client):
