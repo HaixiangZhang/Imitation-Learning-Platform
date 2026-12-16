@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import ConfigForm from '../components/ConfigForm.vue'
+import { preflightHardware } from '../api/cameras'
+import type { HardwareCheck } from '../api/types/camera'
 import CameraStream from '../components/CameraStream.vue'
+import CameraTestDialog from '../components/CameraTestDialog.vue'
+import ConfigForm from '../components/ConfigForm.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage, formatValue } from '../lib/format'
@@ -49,7 +52,20 @@ const fields: FieldSpec[] = [
 const { studio, busy, message, validate, launch } = useExperiment('record')
 const { values, collect } = useConfigForm(fields, computed(() => studio.config))
 const confirmed = ref(false)
-const streamCount = ref(-1)
+const stream = ref<InstanceType<typeof CameraStream> | null>(null)
+const cameraTestOpen = ref(false)
+const checking = ref(false)
+const checks = ref<HardwareCheck[]>([])
+
+const cameraDevices = computed(() => {
+  const devices = getByPath(studio.config, 'camera.devices')
+  return Array.isArray(devices) ? devices : []
+})
+
+const defaultCameraFps = computed(() => {
+  const fps = Number(getByPath(studio.config, 'record.fps'))
+  return Number.isFinite(fps) && fps > 0 ? fps : 30
+})
 
 async function check() {
   try {
@@ -64,10 +80,50 @@ async function start() {
     message.value = '请先确认现场安全。'
     return
   }
+
+  let overrides: Record<string, unknown>
   try {
-    await launch(collect(), { confirm: true })
+    overrides = collect()
   } catch (cause) {
     message.value = errorMessage(cause)
+    return
+  }
+
+  checking.value = true
+  message.value = ''
+  checks.value = []
+  try {
+    const result = await preflightHardware(overrides)
+    checks.value = result.checks ?? []
+    if (!result.ok) {
+      const failed = checks.value.filter((item) => !item.ok)
+      message.value = failed.length
+        ? `硬件预检未通过：${failed.map((item) => item.message || item.name).join('；')}`
+        : '硬件预检未通过，请检查串口和相机配置。'
+      return
+    }
+  } catch (cause) {
+    message.value = `硬件预检请求失败：${errorMessage(cause)}`
+    return
+  } finally {
+    checking.value = false
+  }
+
+  await launch(overrides, { confirm: true })
+}
+
+/** 测试前先停止所有 MJPEG 预览，避免测试相机被占用。 */
+function openCameraTest() {
+  stream.value?.stopAll()
+  cameraTestOpen.value = true
+}
+
+async function onCameraBound() {
+  try {
+    await stream.value?.refresh()
+    await studio.loadConfig()
+  } catch (cause) {
+    message.value = `相机已保存，但刷新配置失败：${errorMessage(cause)}`
   }
 }
 </script>
@@ -102,24 +158,45 @@ async function start() {
           </label>
         </div>
 
+        <ul v-if="checks.length" class="preflight-list">
+          <li v-for="item in checks" :key="item.name" :data-ok="item.ok">
+            <b>{{ item.name }}</b>
+            <span>{{ item.message }}</span>
+          </li>
+        </ul>
+
         <div class="form-actions">
           <span class="form-message">{{ message }}</span>
-          <button class="btn" type="button" :disabled="busy" @click="check">校验配置</button>
-          <button class="btn primary" type="button" :disabled="busy || !confirmed" @click="start">
-            {{ busy ? '正在提交…' : '开始采集' }}
+          <button class="btn" type="button" :disabled="busy || checking" @click="check">校验配置</button>
+          <button
+            class="btn primary"
+            type="button"
+            :disabled="busy || checking || !confirmed"
+            @click="start"
+          >
+            {{ checking ? '正在预检…' : busy ? '正在提交…' : '开始采集' }}
           </button>
         </div>
       </div>
     </section>
 
     <div class="wide-aside">
-      <section v-if="streamCount !== 0" class="panel">
+      <section class="panel">
         <header class="panel-head">
           <span class="panel-title">实时画面</span>
-          <span class="tag" data-kind="shared">MJPEG</span>
+          <div class="panel-tools">
+            <span class="tag" data-kind="shared">MJPEG</span>
+            <button class="btn ghost camera-test" type="button" @click="openCameraTest">
+              测试相机
+            </button>
+          </div>
         </header>
         <div class="panel-body">
-          <CameraStream @availability="streamCount = $event" />
+          <CameraStream ref="stream" />
+          <p v-if="!cameraDevices.length" class="note stream-note">
+            尚未配置相机。点击「测试相机」扫描设备并在弹窗中绑定，绑定结果会写入
+            configs/camera 组。
+          </p>
           <p class="note stream-note">采集运行时会自动释放相机，请先停止预览再开始采集。</p>
         </div>
       </section>
@@ -161,6 +238,13 @@ async function start() {
       </div>
     </div>
   </div>
+
+  <CameraTestDialog
+    v-if="cameraTestOpen"
+    :default-fps="defaultCameraFps"
+    @close="cameraTestOpen = false"
+    @bound="onCameraBound"
+  />
 </template>
 
 <style scoped>
@@ -174,5 +258,50 @@ async function start() {
 
 .stream-note {
   margin-top: 10px;
+}
+
+.panel-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-test {
+  min-height: 28px;
+  padding: 5px 9px;
+  border-color: var(--line);
+  font-size: 11.5px;
+}
+
+.preflight-list {
+  display: grid;
+  gap: 6px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.preflight-list li {
+  display: grid;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--bone);
+  color: var(--ink-soft);
+}
+
+.preflight-list li[data-ok='true'] {
+  border-left-color: var(--sage);
+}
+
+.preflight-list b {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 540;
 }
 </style>

@@ -68,6 +68,11 @@ function onLoad() {
   message.value = ''
 }
 
+/** 停止所有预览：相机测试或开始采集前需要释放设备。 */
+function stopAll() {
+  for (const name of Object.keys(live)) live[name] = false
+}
+
 watch(
   () => info.value,
   (value) => {
@@ -83,13 +88,15 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
-  for (const name of Object.keys(live)) live[name] = false
+  stopAll()
 })
+
+defineExpose({ stopAll, refresh })
 </script>
 
 <template>
-  <div v-if="views.length" class="stream">
-    <div class="stream-grid">
+  <div class="stream">
+    <div v-if="views.length" class="stream-grid">
       <div v-for="item in views" :key="item.name" class="stream-tile">
         <div class="stream-head">
           <span class="stream-name mono">{{ item.name }}</span>
