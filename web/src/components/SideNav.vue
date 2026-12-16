@@ -5,6 +5,9 @@ import AppIcon from './AppIcon.vue'
 
 const route = useRoute()
 
+/** 前端构建版本，来自 web/package.json，构建期注入。 */
+const version = `v${__APP_VERSION__}`
+
 const groups = [
   {
     label: '实验',
@@ -57,7 +60,7 @@ function active(to: string) {
     <div class="sidebar-footer">
       <span class="connection"><i class="dot"></i>仅本机访问</span>
       <span class="mono">var/jobs</span>
-      <span>LeRobot · ilbench 1.1</span>
+      <span>LeRobot · ilbench {{ version }}</span>
     </div>
   </aside>
 </template>

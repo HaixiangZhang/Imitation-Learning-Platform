@@ -23,6 +23,8 @@ npm run dev
 
 生产构建后 `ilbench-studio` 会托管 `web/dist`。
 
+`web/dist` 是静态产物，服务启动时不会自动重新构建。拉取新代码后必须先 `cd web && npm ci && npm run build`，否则界面仍是上一次构建的版本。界面右上角的版本号来自 `web/package.json`，后端 `GET /api/version` 返回 `src/ilbench/__init__.py` 的版本；两者不一致时版本号会标红提示。
+
 服务默认只监听本机。运行记录、训练输出和模型缓存分别写入 `var/jobs`、`var/outputs`、`models`，均不进入版本库。
 
 ## DM 机械臂

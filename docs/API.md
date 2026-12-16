@@ -446,6 +446,10 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 `GET /api/health` 返回 `{"ok": true}`。
 
+### GET /api/version
+
+返回后端版本 `{"version": "1.2.1"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。
+
 ### GET /api/runtime
 
 返回服务端解释器、Python 版本、项目根、离线状态、关键包、GPU、串口和相机配置。只做只读探测，不打开设备；`torch`/`lerobot` 缺失时对应字段为 `null`。

@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .. import __version__
 from ..paths import PROJECT_ROOT
 from .api import (
     routes_cameras,
@@ -79,7 +80,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app(job_service: JobService | None = None) -> FastAPI:
-    app = FastAPI(title='Robot Learning Studio', version='1.2.0', lifespan=lifespan)
+    app = FastAPI(title='Robot Learning Studio', version=__version__, lifespan=lifespan)
     app.state.jobs = job_service or JobService()
 
     origins = [
@@ -110,6 +111,11 @@ def create_app(job_service: JobService | None = None) -> FastAPI:
     @app.get('/api/health')
     def health():
         return {'ok': True}
+
+    @app.get('/api/version')
+    def version():
+        """后端版本，前端据此判断静态资源是否落后于服务端。"""
+        return {'version': __version__}
 
     @app.exception_handler(ValueError)
     async def invalid_request(request: Request, exc: ValueError):
