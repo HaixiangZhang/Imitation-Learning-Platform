@@ -70,3 +70,19 @@ def bind(
         'keys': result['keys'],
         'restart_required': True,
     }
+
+
+def unbind(name: str, group: str | None = None) -> dict:
+    result = camera_binding.unbind(
+        CONFIG_DIR,
+        group or camera_binding.default_group(CONFIG_DIR),
+        name,
+        backup_dir=BACKUP_DIR,
+    )
+    return {
+        'ok': True,
+        'file': result['file'],
+        'name': result['name'],
+        'keys': result['keys'],
+        'restart_required': True,
+    }

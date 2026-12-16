@@ -279,3 +279,65 @@ def test_bind_rolls_back_when_validation_fails(studio, monkeypatch):
     assert response.status_code == 400
     assert '配置校验失败' in response.json()['error']
     assert studio.camera_file.read_text() == before
+
+
+def test_unbind_removes_camera_and_key(studio):
+    response = studio.client.post('/api/cameras/unbind', json={'name': 'USB Camera'})
+    assert response.status_code == 200
+    assert response.json() == {
+        'ok': True,
+        'file': 'configs/camera/dm_arm.yaml',
+        'name': 'USB Camera',
+        'keys': [],
+        'restart_required': True,
+    }
+
+    text = studio.camera_file.read_text()
+    assert 'USB Camera' not in text
+    assert list(studio.backups.rglob('dm_arm.yaml'))
+    config = load([], config_dir=studio.configs)
+    assert config.camera['devices'] == {}
+    assert config.camera['keys'] == []
+
+
+def test_unbind_keeps_other_cameras_and_keys(studio):
+    studio.client.post('/api/cameras/bind', json=camera_body())
+
+    response = studio.client.post('/api/cameras/unbind', json={'name': 'UI Camera', 'group': 'dm_arm'})
+    assert response.status_code == 200
+    assert response.json()['keys'] == ['observation.images.USB Camera']
+
+    config = load([], config_dir=studio.configs)
+    assert sorted(config.camera['devices']) == ['USB Camera']
+    assert config.camera['keys'] == ['observation.images.USB Camera']
+
+
+def test_unbind_rejects_unknown_name(studio):
+    before = studio.camera_file.read_text()
+
+    response = studio.client.post('/api/cameras/unbind', json={'name': 'Ghost Camera'})
+    assert response.status_code == 400
+    assert '没有该相机' in response.json()['error']
+    assert studio.camera_file.read_text() == before
+
+
+def test_unbind_rejects_invalid_group(studio):
+    before = studio.camera_file.read_text()
+
+    response = studio.client.post('/api/cameras/unbind', json={'name': 'USB Camera', 'group': '../camera'})
+    assert response.status_code == 400
+    assert 'camera 组名' in response.json()['error']
+    assert studio.camera_file.read_text() == before
+
+
+def test_unbind_rolls_back_when_validation_fails(studio, monkeypatch):
+    before = studio.camera_file.read_text()
+
+    def boom(*args, **kwargs):
+        raise ValueError('配置校验失败')
+
+    monkeypatch.setattr(camera_binding, '_validate', boom)
+    response = studio.client.post('/api/cameras/unbind', json={'name': 'USB Camera'})
+    assert response.status_code == 400
+    assert '配置校验失败' in response.json()['error']
+    assert studio.camera_file.read_text() == before
