@@ -144,6 +144,10 @@ class DMFollower(Robot):
             self.bus.change_motor_param(motor, MotorParam.KI_APR, 10)
         self.bus.change_motor_param(self.motors["gripper"], MotorParam.KP_APR, 100)
         self._home_gripper()
+        self.bus.refresh_positions(self.motors)
+        inactive = [f"{name}={m.status_code}" for name, m in self.motors.items() if not m.enabled]
+        if inactive:
+            raise RuntimeError("从臂初始化后未保持使能，请检查电机状态码：" + ", ".join(inactive))
 
     def _home_gripper(self) -> None:
         gripper = self.motors["gripper"]

@@ -299,3 +299,35 @@ def test_leader_validates_positions_before_any_register_write(monkeypatch, failu
         leader.disconnect()
         assert calls == [*expected, "disable", "configure", ("close", True)]
     assert not leader.is_connected
+
+
+@pytest.mark.parametrize('code', [0, 1, 8])
+def test_enable_requires_fresh_motor_status(monkeypatch, code):
+    from ilbench.hardware.dm_arm.can import Motor, MotorBus, MotorType
+    bus = MotorBus('fake', timeout=0)
+    motor = Motor(MotorType.DM4340, 1, 0x11)
+    bus.add_motor(motor)
+    monkeypatch.setattr('ilbench.hardware.dm_arm.can.time.sleep', lambda _: None)
+    monkeypatch.setattr(bus, '_control_cmd', lambda m, cmd: None)
+    monkeypatch.setattr(bus, 'refresh_motor_status', lambda m: bus._process_packet(
+        bytes([(code << 4) | 1]) + bytes(7), 0, 0x11))
+    if code == 1:
+        bus.enable(motor)
+    else:
+        with pytest.raises(RuntimeError, match='未确认使能'):
+            bus.enable(motor)
+    assert motor.enabled == (code == 1)
+
+
+@pytest.mark.parametrize('values, expected', [([2], True), ([1, 2], True), ([1, 1], False)])
+def test_mode_switch_uses_readback_without_ack(monkeypatch, values, expected):
+    from ilbench.hardware.dm_arm.can import ControlMode, Motor, MotorBus, MotorType
+    bus = MotorBus('fake')
+    motor = Motor(MotorType.DM4340, 1, 0x11)
+    replies = iter(values)
+    writes = []
+    monkeypatch.setattr('ilbench.hardware.dm_arm.can.time.sleep', lambda _: None)
+    monkeypatch.setattr(bus, 'read_motor_param', lambda *args: next(replies))
+    monkeypatch.setattr(bus, '_write_param', lambda *args: writes.append(args))
+    assert bus.switch_control_mode(motor, ControlMode.POS_VEL) is expected
+    assert len(writes) == len(values) - 1

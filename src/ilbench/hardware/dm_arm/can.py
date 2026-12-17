@@ -94,9 +94,14 @@ class Motor:
         self.position = 0.0
         self.velocity = 0.0
         self.torque = 0.0
-        self.enabled = False
+        self.status_code: int | None = None
         self.mode = ControlMode.MIT
         self.params: dict[int, float] = {}
+
+    @property
+    def enabled(self) -> bool:
+        # DM4310/4340 反馈 D[0] 高四位：0 失能，1 使能，其余按异常处理。
+        return self.status_code == 1
 
     def update_state(self, position: float, velocity: float, torque: float) -> None:
         self.feedback_count += 1
@@ -183,13 +188,17 @@ class MotorBus:
         self._control_cmd(motor, 0xFC)
         time.sleep(0.1)
         self.receive()
-        motor.enabled = True
+        self.refresh_positions({f"ID {motor.slave_id}": motor})
+        if not motor.enabled:
+            raise RuntimeError(
+                f"从臂 ID {motor.slave_id} 未确认使能，状态码 {motor.status_code!r}，请检查电机故障与供电"
+            )
 
     def disable(self, motor: Motor) -> None:
         self._control_cmd(motor, 0xFD)
         time.sleep(0.1)
         self.receive()
-        motor.enabled = False
+        motor.status_code = None
 
     def set_zero_position(self, motor: Motor) -> None:
         self._control_cmd(motor, 0xFE)
@@ -197,6 +206,9 @@ class MotorBus:
         self.receive()
 
     def switch_control_mode(self, motor: Motor, mode: ControlMode) -> bool:
+        # 已处于目标模式时不重复写。部分固件不回送同值写入的确认。
+        if self.read_motor_param(motor, MotorParam.CTRL_MODE) == int(mode):
+            return True
         motor.params.pop(int(MotorParam.CTRL_MODE), None)
         self._write_param(motor, MotorParam.CTRL_MODE, np.uint8(mode))
         for _ in range(20):
@@ -204,8 +216,11 @@ class MotorBus:
             self.receive_param()
             value = motor.params.get(int(MotorParam.CTRL_MODE))
             if value is not None:
-                return abs(value - mode) < 0.1
-        return False
+                if value == int(mode):
+                    return True
+                break
+        # 不能仅凭写应答缺失判定失败，也不能未经核对就继续使能。
+        return self.read_motor_param(motor, MotorParam.CTRL_MODE) == int(mode)
 
     def change_motor_param(self, motor: Motor, param: MotorParam, value: float) -> bool:
         motor.params.pop(int(param), None)
@@ -299,6 +314,7 @@ class MotorBus:
             motor = self.motors.get(payload[0] & 0x0F)
         if motor is None:
             return
+        motor.status_code = payload[0] >> 4
         q_raw = (payload[1] << 8) | payload[2]
         dq_raw = (payload[3] << 4) | (payload[4] >> 4)
         tau_raw = ((payload[4] & 0x0F) << 8) | payload[5]

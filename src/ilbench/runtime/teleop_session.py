@@ -121,7 +121,6 @@ class TeleopSession:
             self._limits = safety_limits(self._config)
             if not self._limits:
                 raise ValueError('遥操作需要完整的 DM safety 限位')
-            self.active = True
             self.mode = mode
             self._gripper_target = 0.0
             self.execute = bool(execute)
@@ -131,10 +130,12 @@ class TeleopSession:
             self._current = [0.0] * ACTION_DIM
             self._stop_event = threading.Event()
             if not self.execute:
+                self.active = True
                 logger.info('teleop session started in dry-run: mode=%s', mode)
                 return self.status()
             try:
                 self._open_hardware(group)
+                self.active = True
             except Exception as exc:
                 self.last_error = str(exc)
                 self.stop()
