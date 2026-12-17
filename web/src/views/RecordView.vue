@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import { preflightHardware } from '../api/cameras'
 import type { HardwareCheck } from '../api/types/camera'
@@ -9,9 +9,28 @@ import ConfigForm from '../components/ConfigForm.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage, formatValue } from '../lib/format'
-import { getByPath, useConfigForm, type FieldSpec } from '../lib/config'
+import { fieldTag, getByPath, tagText, useConfigForm, type FieldSpec } from '../lib/config'
 
-const fields: FieldSpec[] = [
+/** 常用参数：渲染在顶部操作区之后，顺序固定。 */
+const primaryFields: FieldSpec[] = [
+  { key: 'task.instruction', label: '任务指令', wide: true, placeholder: '例如：把方块放进盒子' },
+  {
+    key: 'record.dataset_name',
+    label: '数据集文件名',
+    placeholder: 'pick_place_v2',
+    help: '填写后采集写入 data/recordings/<名称>；只允许字母、数字、点、下划线、短横线。',
+  },
+  { key: 'record.resume', label: '续录已有数据集', type: 'boolean', help: 'dataset.root 已存在时必须开启，否则拒绝覆盖。' },
+  {
+    key: 'dataset.root',
+    label: '本地路径',
+    wide: true,
+    placeholder: 'data/recordings/pick_place_v1',
+    help: '与数据集文件名互斥，填写后按该路径写入；留空则由数据集文件名推导。',
+  },
+]
+
+const restFields: FieldSpec[] = [
   { key: 'robot.type', label: '机器人类型', placeholder: 'LeRobot 已注册类型' },
   { key: 'robot.plugin', label: '驱动包', placeholder: 'ilbench.hardware.dm_arm', help: '第三方设备通过 LeRobot 插件路径加载。' },
   { key: 'teleoperator.type', label: '遥操作类型', placeholder: 'LeRobot 已注册类型' },
@@ -19,12 +38,10 @@ const fields: FieldSpec[] = [
   { key: 'record.episodes', label: '轨迹数量', type: 'number' },
   { key: 'record.episode_time_s', label: '单条时长（秒）', type: 'number', help: '每条 episode 自动录制的时长。' },
   { key: 'record.reset_time_s', label: '复位时长（秒）', type: 'number', help: '换场景或复位阶段的时长。' },
-  { key: 'record.resume', label: '续录已有数据集', type: 'boolean', help: 'dataset.root 已存在时必须开启，否则拒绝覆盖。' },
   { key: 'record.auto_inspect', label: '采集后自动检查', type: 'boolean', help: '生成 quality.json、split.json 和 manifest.json。' },
   { key: 'record.operator', label: '操作者', placeholder: '例如：张三' },
   { key: 'record.scene', label: '场景', placeholder: '例如：桌面左侧光照' },
   { key: 'record.notes', label: '备注', wide: true, placeholder: '异常情况、物体位置等' },
-  { key: 'task.instruction', label: '任务指令', wide: true, placeholder: '例如：把方块放进盒子' },
   {
     key: 'robot.args',
     label: '机器人参数',
@@ -49,6 +66,8 @@ const fields: FieldSpec[] = [
   },
 ]
 
+const fields = [...primaryFields, ...restFields]
+
 const { studio, busy, message, validate, launch } = useExperiment('record')
 const { values, collect } = useConfigForm(fields, computed(() => studio.config))
 const confirmed = ref(false)
@@ -56,6 +75,16 @@ const stream = ref<InstanceType<typeof CameraStream> | null>(null)
 const cameraTestOpen = ref(false)
 const checking = ref(false)
 const checks = ref<HardwareCheck[]>([])
+
+const datasetName = computed(() => String(values['record.dataset_name'] ?? '').trim())
+
+// 数据集文件名与 dataset.root 互斥：填了名称就清空路径，避免后端校验直接失败。
+watch(
+  () => values['record.dataset_name'],
+  (value) => {
+    if (String(value ?? '').trim()) values['dataset.root'] = ''
+  },
+)
 
 const cameraDevices = computed(() => {
   const devices = getByPath(studio.config, 'camera.devices')
@@ -69,9 +98,16 @@ const defaultCameraFps = computed(() => {
   return Number.isFinite(fps) && fps > 0 ? fps : 30
 })
 
+/** 空的数据集文件名不下发覆盖，只在真正填写时传给后端。 */
+function collectOverrides(): Record<string, unknown> {
+  const overrides = collect()
+  if (overrides['record.dataset_name'] === null) delete overrides['record.dataset_name']
+  return overrides
+}
+
 async function check() {
   try {
-    await validate(collect())
+    await validate(collectOverrides())
   } catch (cause) {
     message.value = errorMessage(cause)
   }
@@ -85,7 +121,7 @@ async function start() {
 
   let overrides: Record<string, unknown>
   try {
-    overrides = collect()
+    overrides = collectOverrides()
   } catch (cause) {
     message.value = errorMessage(cause)
     return
@@ -128,6 +164,15 @@ async function onCameraBound() {
     message.value = `相机已保存，但刷新配置失败：${errorMessage(cause)}`
   }
 }
+
+async function onCameraUnbound() {
+  try {
+    await stream.value?.refresh()
+    await studio.loadConfig()
+  } catch (cause) {
+    message.value = `相机已解绑，但刷新配置失败：${errorMessage(cause)}`
+  }
+}
 </script>
 
 <template>
@@ -147,38 +192,71 @@ async function onCameraBound() {
         <span class="tag" data-kind="shared">共用配置</span>
       </header>
       <div class="panel-body">
+        <div class="top-actions">
+          <div class="safety-line">
+            <label class="check-row">
+              <input v-model="confirmed" type="checkbox" />
+              <span>我已确认急停可用、工作区无人，并准备好随时停止采集。</span>
+            </label>
+          </div>
+
+          <ul v-if="checks.length" class="preflight-list">
+            <li v-for="item in checks" :key="item.name" :data-ok="item.ok">
+              <b>{{ item.name }}</b>
+              <span>{{ item.message }}</span>
+            </li>
+          </ul>
+
+          <div class="form-actions">
+            <span class="form-message">{{ message }}</span>
+            <button class="btn" type="button" :disabled="busy || checking" @click="check">校验配置</button>
+            <button
+              class="btn primary"
+              type="button"
+              :disabled="busy || checking || !confirmed"
+              @click="start"
+            >
+              {{ checking ? '正在预检…' : busy ? '正在提交…' : '开始采集' }}
+            </button>
+          </div>
+        </div>
+
         <p v-if="!getByPath(studio.config, 'robot.type')" class="error-text robot-warning">
           robot.type 尚未配置。请先填写已注册的 LeRobot 机器人类型。
         </p>
 
-        <ConfigForm :fields="fields" :values="values" :disabled="busy" />
+        <div class="form-grid primary-grid">
+          <label
+            v-for="field in primaryFields"
+            :key="field.key"
+            class="field"
+            :class="{ wide: field.wide }"
+          >
+            <span class="field-label">
+              {{ field.label }}
+              <span class="tag" :data-kind="fieldTag(field.key)">{{ tagText(field.key) }}</span>
+            </span>
 
-        <div class="safety-line">
-          <label class="check-row">
-            <input v-model="confirmed" type="checkbox" />
-            <span>我已确认急停可用、工作区无人，并准备好随时停止采集。</span>
+            <span v-if="field.type === 'boolean'" class="check-row">
+              <input v-model="values[field.key]" type="checkbox" :disabled="busy" />
+              <span>{{ values[field.key] ? '已开启' : '已关闭' }}</span>
+            </span>
+            <input
+              v-else
+              v-model="values[field.key]"
+              type="text"
+              :placeholder="field.placeholder"
+              :disabled="busy"
+            />
+
+            <span v-if="field.help" class="field-hint">{{ field.help }}</span>
+            <span v-if="field.key === 'record.dataset_name' && datasetName" class="field-hint derived-path">
+              将写入 <code>data/recordings/{{ datasetName }}</code>
+            </span>
           </label>
         </div>
 
-        <ul v-if="checks.length" class="preflight-list">
-          <li v-for="item in checks" :key="item.name" :data-ok="item.ok">
-            <b>{{ item.name }}</b>
-            <span>{{ item.message }}</span>
-          </li>
-        </ul>
-
-        <div class="form-actions">
-          <span class="form-message">{{ message }}</span>
-          <button class="btn" type="button" :disabled="busy || checking" @click="check">校验配置</button>
-          <button
-            class="btn primary"
-            type="button"
-            :disabled="busy || checking || !confirmed"
-            @click="start"
-          >
-            {{ checking ? '正在预检…' : busy ? '正在提交…' : '开始采集' }}
-          </button>
-        </div>
+        <ConfigForm :fields="restFields" :values="values" :disabled="busy" />
       </div>
     </section>
 
@@ -246,10 +324,40 @@ async function onCameraBound() {
     :default-fps="defaultCameraFps"
     @close="cameraTestOpen = false"
     @bound="onCameraBound"
+    @unbound="onCameraUnbound"
   />
 </template>
 
 <style scoped>
+.top-actions {
+  margin-bottom: 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.top-actions .safety-line {
+  margin-top: 0;
+}
+
+.top-actions .form-actions {
+  margin-top: 14px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.primary-grid {
+  margin-bottom: 22px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.derived-path code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bone);
+  font-family: var(--font-mono);
+}
+
 .robot-warning {
   margin-bottom: 16px;
   padding: 9px 11px;

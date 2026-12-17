@@ -2,9 +2,12 @@ import json
 
 import numpy as np
 
+from conftest import camera_key
 from ilbench.config import load
 from ilbench.data import quality
 from ilbench.data.inspect import inspect_dataset
+
+CAMERA_KEY = camera_key()
 
 
 class FakeMeta:
@@ -22,7 +25,7 @@ class FakeDataset:
     features = {
         "observation.state": {"dtype": "float32", "shape": [7]},
         "action": {"dtype": "float32", "shape": [7]},
-        "observation.images.USB Camera": {"dtype": "video", "shape": [480, 640, 3]},
+        CAMERA_KEY: {"dtype": "video", "shape": [480, 640, 3]},
     }
 
     def __init__(self, root, action=None):

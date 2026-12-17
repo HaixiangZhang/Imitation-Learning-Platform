@@ -1,8 +1,9 @@
+import re
 import subprocess
 import time
 from pathlib import Path
 
-from ..config import load
+from ..config import load, plain, wrap
 from .. import hub
 from .. import result
 from ..hardware.dm_arm.feedback import check_joint_feedback
@@ -14,6 +15,50 @@ from ..hardware.dm_arm.params import (
     preflight_ports,
     safety_limits,
 )
+
+RECORDINGS_DIR = 'data/recordings'
+MAX_DATASET_NAME = 64
+DATASET_NAME_CHARS = re.compile(r'[A-Za-z0-9._-]+')
+
+
+def validate_dataset_name(name) -> str:
+    """校验 record.dataset_name：它只是 data/recordings 下的目录名，不是路径。"""
+    text = str(name)
+    problems = []
+    if not 1 <= len(text) <= MAX_DATASET_NAME:
+        problems.append(f'长度必须在 1-{MAX_DATASET_NAME} 之间，当前 {len(text)}')
+    if '..' in text:
+        problems.append("不能包含 '..'")
+    if not DATASET_NAME_CHARS.fullmatch(text):
+        problems.append('含非法字符')
+    if problems:
+        raise ValueError(
+            f'record.dataset_name={text!r} 不合法：' + '；'.join(problems)
+            + '。它只是 data/recordings 下的目录名，'
+            f'只允许 1-{MAX_DATASET_NAME} 个字符且仅含 [A-Za-z0-9._-]'
+            '（字母、数字、点、下划线、短横线），不能含 / \\ 空格或中文；'
+            '需要完整路径请改用 dataset.root'
+        )
+    return text
+
+
+def record_root(c) -> str | None:
+    """采集写入的数据集根目录：填了 record.dataset_name 就是 data/recordings/<名称>，否则沿用 dataset.root。
+
+    纯推导，不碰文件系统；两个参数互斥，保证只有一套根目录来源。
+    """
+    name = (c.get('record') or {}).get('dataset_name')
+    declared = (c.get('dataset') or {}).get('root')
+    if name in (None, ''):
+        return str(declared) if declared else None
+    name = validate_dataset_name(name)
+    if declared:
+        raise ValueError(
+            f'record.dataset_name={name} 与 dataset.root={declared} 二选一：'
+            '要么填 dataset_name（采集写入 data/recordings/<名称>），'
+            '要么填 dataset.root（完整路径）。'
+        )
+    return f'{RECORDINGS_DIR}/{name}'
 
 
 def dataset_ready(root) -> bool:
@@ -38,6 +83,8 @@ def validate_record(c) -> None:
     for key in ('fps', 'episodes', 'episode_time_s', 'reset_time_s'):
         if float(c.record[key]) <= 0:
             raise ValueError(f'record.{key} must be positive')
+    # record_root 顺带校验 dataset_name 合法性以及它与 dataset.root 的互斥关系。
+    record_root(c)
 
 
 def build_record_args(c) -> list[str]:
@@ -74,8 +121,9 @@ def build_record_args(c) -> list[str]:
         args.append(f'--robot.discover_packages_path={plugin}')
     for prefix, values in (('robot', robot_args), ('teleop', teleop_args)):
         args.extend(f'--{prefix}.{key}={cli_value(value)}' for key, value in values.items())
-    if c.dataset.root:
-        args.append(f'--dataset.root={hub.local_path(c.dataset.root)}')
+    root = record_root(c)
+    if root is not None:
+        args.append(f'--dataset.root={hub.local_path(root)}')
     return args
 
 
@@ -90,11 +138,12 @@ def main(argv=None):
             '以下关节无反馈：' + ', '.join(missing) + '。请检查 24V 电源、CAN 线、串口和电机 ID'
         )
 
-    root = hub.local_path(c.dataset.root) if c.dataset.root else None
+    root = record_root(c)
+    dataset_dir = hub.local_path(root) if root is not None else None
     resume = bool(c.record.get('resume'))
-    if root is not None:
-        check_dataset_root(root, resume)
-        root.parent.mkdir(parents=True, exist_ok=True)
+    if dataset_dir is not None:
+        check_dataset_root(dataset_dir, resume)
+        dataset_dir.parent.mkdir(parents=True, exist_ok=True)
 
     path = gripper_command_path(c)
     if path is not None:
@@ -103,13 +152,27 @@ def main(argv=None):
 
     started = time.time()
     subprocess.run(build_record_args(c), check=True, env=hub.env(c))
-    if root is None:
-        print('[record] dataset.root 未配置，跳过本地数据检查')
+    if dataset_dir is None:
+        print('[record] record.dataset_name 与 dataset.root 都未配置，跳过本地数据检查')
         return 0
 
     extra = {'started_at': started, 'finished_at': time.time()}
     extra['duration_s'] = extra['finished_at'] - extra['started_at']
-    return post_record(c, extra)
+    return post_record(_effective_config(c), extra)
+
+
+def _effective_config(c):
+    """采集检查阶段用的配置视图：dataset_name 生效时把 dataset.root 对齐到实际写入目录。
+
+    只构造副本，不改写加载出来的配置，也不写回 YAML；这样 quality/manifest/result
+    记录的 dataset.root 就是本次真实落盘位置，不会出现两套根目录。
+    """
+    root = record_root(c)
+    if root is None or (c.get('dataset') or {}).get('root'):
+        return c
+    shadow = wrap(plain(c))
+    shadow['dataset']['root'] = root
+    return shadow
 
 
 def post_record(c, extra: dict) -> int:

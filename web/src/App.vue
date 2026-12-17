@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
+import { api } from './api/client'
 import SideNav from './components/SideNav.vue'
 import ToastStack from './components/ToastStack.vue'
 import { useStudio } from './stores/studio'
@@ -9,6 +10,36 @@ import { useStudio } from './stores/studio'
 const studio = useStudio()
 const route = useRoute()
 const pageTitle = computed(() => (route.meta.title as string) || '工作台')
+
+/** 前端构建版本，来自 web/package.json，构建期注入。 */
+const appVersion = __APP_VERSION__
+const buildTime = __BUILD_TIME__
+const backendVersion = ref('')
+
+const buildLabel = computed(() => {
+  const date = new Date(buildTime)
+  return Number.isNaN(date.getTime()) ? '未知' : date.toLocaleString('zh-CN', { hour12: false })
+})
+
+const versionMismatch = computed(
+  () => Boolean(backendVersion.value) && backendVersion.value !== appVersion,
+)
+
+const versionTitle = computed(() => {
+  if (versionMismatch.value) {
+    return `前端构建 v${appVersion} 与后端 v${backendVersion.value} 不一致：后端提供的 static 目录可能是旧的 web/dist，请重新构建前端或重启服务`
+  }
+  return `前端构建 v${appVersion} · ${buildLabel.value}`
+})
+
+async function probeVersion() {
+  try {
+    const result = await api.get<{ version: string }>('/version', { silent: true })
+    backendVersion.value = result.version
+  } catch {
+    backendVersion.value = ''
+  }
+}
 
 const healthLabel = computed(() => {
   if (studio.health === 'online') return '服务正常'
@@ -44,6 +75,7 @@ async function retry() {
 onMounted(() => {
   studio.init()
   studio.startHealthPolling()
+  void probeVersion()
 })
 
 onUnmounted(() => studio.stopHealthPolling())
@@ -58,6 +90,9 @@ onUnmounted(() => studio.stopHealthPolling())
           <span class="topbar-title">{{ pageTitle }}</span>
         </div>
         <div class="topbar-status">
+          <span class="version" :data-mismatch="versionMismatch" :title="versionTitle">
+            v{{ appVersion }}
+          </span>
           <span class="connection" :data-state="studio.health" :title="healthTitle">
             <i class="dot" :data-ok="studio.health !== 'offline'"></i>
             {{ healthLabel }}
@@ -90,6 +125,23 @@ onUnmounted(() => studio.stopHealthPolling())
   align-items: center;
   gap: 10px;
   flex: none;
+}
+
+.version {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  cursor: default;
+}
+
+.version[data-mismatch='true'] {
+  border-color: #d9b9b0;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .connection[data-state='offline'] {

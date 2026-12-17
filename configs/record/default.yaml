@@ -5,6 +5,8 @@ episode_time_s: 60
 reset_time_s: 10
 # 续录：dataset.root 已存在时必须显式打开，避免误覆盖已有数据。
 resume: false
+# 采集输出目录名：填写后写到 data/recordings/<名称>；与 dataset.root 互斥。
+dataset_name: null
 # 采集结束后自动做质量检查和数据划分。
 auto_inspect: true
 # 夹爪命令文件：lerobot-record 占用 stdin，Web/第二个终端通过该文件控制夹爪。

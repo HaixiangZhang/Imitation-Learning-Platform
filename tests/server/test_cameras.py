@@ -5,6 +5,7 @@ import types
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import camera_key, camera_name
 from ilbench.config import camera_binding, load
 from ilbench.hardware import cameras as camera_hardware
 from ilbench.paths import CONFIG_DIR
@@ -16,6 +17,7 @@ from ilbench.server.services.job_service import JobService
 
 BASE_URL = 'http://127.0.0.1'
 JPEG = b'\xff\xd8fake-jpeg\xff\xd9'
+CAMERA = camera_name()
 
 
 class FakeImage:
@@ -103,11 +105,11 @@ def test_scan_lists_devices_and_skips_covered_index(studio, monkeypatch):
     response = studio.client.get('/api/cameras/scan')
     assert response.status_code == 200
     data = response.json()
-    assert data['configured'] == ['USB Camera']
+    assert data['configured'] == [CAMERA]
     assert data['warning'] == ''
 
     found = {item['device']: item for item in data['cameras']}
-    # 索引 6、8 已由 /dev/video6、/dev/video8 覆盖，不再按索引重复探测
+    # 索引 6、8 已由 video6、video8 节点覆盖，不再按索引重复探测
     assert set(found) == {str(node), str(other), '1'}
     assert found[str(node)]['width'] == 640
     assert found[str(node)]['height'] == 480
@@ -123,7 +125,7 @@ def test_scan_marks_configured_device(monkeypatch, tmp_path):
     monkeypatch.setattr(camera_hardware, 'VIDEO_DIR', tmp_path)
     install_fake_cv2(monkeypatch, {str(node)})
 
-    found = camera_hardware.scan_cameras({'USB Camera': {'index_or_path': str(node)}})
+    found = camera_hardware.scan_cameras({CAMERA: {'index_or_path': str(node)}})
     assert [item['configured'] for item in found] == [True]
 
 
@@ -199,34 +201,50 @@ def test_bind_writes_camera_group(studio):
         'ok': True,
         'file': 'configs/camera/dm_arm.yaml',
         'name': 'UI Camera',
-        'keys': ['observation.images.USB Camera', 'observation.images.UI Camera'],
+        'keys': [camera_key(), 'observation.images.UI Camera'],
         'restart_required': True,
     }
 
     text = studio.camera_file.read_text()
-    assert 'USB Camera' in text
+    assert CAMERA in text
     assert 'index_or_path: /dev/video2' in text
     assert 'observation.images.UI Camera' in text
     assert list(studio.backups.rglob('dm_arm.yaml'))
 
     config = load([], config_dir=studio.configs)
-    assert sorted(config.camera['devices']) == ['UI Camera', 'USB Camera']
+    assert sorted(config.camera['devices']) == sorted(['UI Camera', CAMERA])
     assert config.camera['devices']['UI Camera']['backend'] == 200
+
+
+def test_bind_and_unbind_refresh_stream_cameras(studio, monkeypatch):
+    from ilbench.stream import service as stream_service
+
+    client = studio.client
+    client.get('/api/stream')
+
+    monkeypatch.setattr(stream_service, 'camera_devices', lambda config: {})
+    assert client.post('/api/cameras/bind', json=camera_body()).status_code == 200
+    assert client.get('/api/stream').json()['cameras'] == []
+
+    fake = {'UI Camera': {'index_or_path': '/dev/video2', 'width': 640, 'height': 480, 'fps': 30}}
+    monkeypatch.setattr(stream_service, 'camera_devices', lambda config: fake)
+    assert client.post('/api/cameras/unbind', json={'name': 'UI Camera'}).status_code == 200
+    assert [camera['name'] for camera in client.get('/api/stream').json()['cameras']] == ['UI Camera']
 
 
 def test_bind_keeps_existing_entry_and_keys(studio):
     response = studio.client.post(
         '/api/cameras/bind',
-        json=camera_body(name='USB Camera', device='/dev/video9', width=1280, height=720),
+        json=camera_body(name=CAMERA, device='/dev/video9', width=1280, height=720),
     )
     assert response.status_code == 200
-    assert response.json()['keys'] == ['observation.images.USB Camera']
+    assert response.json()['keys'] == [camera_key()]
 
     text = studio.camera_file.read_text()
     assert 'index_or_path: /dev/video9' in text
-    assert text.count('observation.images.USB Camera') == 1
+    assert text.count(camera_key()) == 1
     config = load([], config_dir=studio.configs)
-    assert config.camera['devices']['USB Camera']['width'] == 1280
+    assert config.camera['devices'][CAMERA]['width'] == 1280
 
 
 def test_bind_preserves_yaml_comments(studio):
@@ -276,6 +294,68 @@ def test_bind_rolls_back_when_validation_fails(studio, monkeypatch):
 
     monkeypatch.setattr(camera_binding, '_validate', boom)
     response = studio.client.post('/api/cameras/bind', json=camera_body())
+    assert response.status_code == 400
+    assert '配置校验失败' in response.json()['error']
+    assert studio.camera_file.read_text() == before
+
+
+def test_unbind_removes_camera_and_key(studio):
+    response = studio.client.post('/api/cameras/unbind', json={'name': CAMERA})
+    assert response.status_code == 200
+    assert response.json() == {
+        'ok': True,
+        'file': 'configs/camera/dm_arm.yaml',
+        'name': CAMERA,
+        'keys': [],
+        'restart_required': True,
+    }
+
+    text = studio.camera_file.read_text()
+    assert CAMERA not in text
+    assert list(studio.backups.rglob('dm_arm.yaml'))
+    config = load([], config_dir=studio.configs)
+    assert config.camera['devices'] == {}
+    assert config.camera['keys'] == []
+
+
+def test_unbind_keeps_other_cameras_and_keys(studio):
+    studio.client.post('/api/cameras/bind', json=camera_body())
+
+    response = studio.client.post('/api/cameras/unbind', json={'name': 'UI Camera', 'group': 'dm_arm'})
+    assert response.status_code == 200
+    assert response.json()['keys'] == [camera_key()]
+
+    config = load([], config_dir=studio.configs)
+    assert sorted(config.camera['devices']) == [CAMERA]
+    assert config.camera['keys'] == [camera_key()]
+
+
+def test_unbind_rejects_unknown_name(studio):
+    before = studio.camera_file.read_text()
+
+    response = studio.client.post('/api/cameras/unbind', json={'name': 'Ghost Camera'})
+    assert response.status_code == 400
+    assert '没有该相机' in response.json()['error']
+    assert studio.camera_file.read_text() == before
+
+
+def test_unbind_rejects_invalid_group(studio):
+    before = studio.camera_file.read_text()
+
+    response = studio.client.post('/api/cameras/unbind', json={'name': CAMERA, 'group': '../camera'})
+    assert response.status_code == 400
+    assert 'camera 组名' in response.json()['error']
+    assert studio.camera_file.read_text() == before
+
+
+def test_unbind_rolls_back_when_validation_fails(studio, monkeypatch):
+    before = studio.camera_file.read_text()
+
+    def boom(*args, **kwargs):
+        raise ValueError('配置校验失败')
+
+    monkeypatch.setattr(camera_binding, '_validate', boom)
+    response = studio.client.post('/api/cameras/unbind', json={'name': CAMERA})
     assert response.status_code == 400
     assert '配置校验失败' in response.json()['error']
     assert studio.camera_file.read_text() == before

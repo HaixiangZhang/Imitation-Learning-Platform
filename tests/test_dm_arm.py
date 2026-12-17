@@ -1,5 +1,6 @@
 import pytest
 
+from conftest import camera_device, camera_key, camera_name
 from ilbench.config import load
 from ilbench.data.record import build_record_args, check_dataset_root
 from ilbench.hardware.dm_arm.params import (
@@ -16,7 +17,7 @@ def test_dm_defaults_are_wired():
     assert config.robot.type == "ilbench_dm_follower"
     assert config.teleoperator.type == "ilbench_dm_leader"
     assert config.robot.plugin == "ilbench.hardware.dm_arm"
-    assert config.camera["keys"] == ["observation.images.USB Camera"]
+    assert config.camera["keys"] == [camera_key()]
 
 
 def test_record_args_use_camera_group_and_plugin():
@@ -24,8 +25,8 @@ def test_record_args_use_camera_group_and_plugin():
     assert "--robot.discover_packages_path=ilbench.hardware.dm_arm" in args
     assert "--dataset.push_to_hub=false" in args
     camera_arg = next(arg for arg in args if arg.startswith("--robot.cameras="))
-    assert '"USB Camera"' in camera_arg
-    assert '"index_or_path": "/dev/video6"' in camera_arg
+    assert f'"{camera_name()}"' in camera_arg
+    assert f'"index_or_path": "{camera_device()}"' in camera_arg
     teleop_arg = next(arg for arg in args if arg.startswith("--teleop.direction="))
     assert teleop_arg == "--teleop.direction=[1, 1, 1, 1, 1, 1]"
 
@@ -114,7 +115,7 @@ def test_camera_names_must_match_keys():
 
 def test_camera_fps_must_match_record_fps():
     with pytest.raises(ValueError, match="record.fps"):
-        load(["camera.devices.USB Camera.fps=15"])
+        load([f"camera.devices.{camera_name()}.fps=15"])
 
 
 def test_ports_must_be_distinct():

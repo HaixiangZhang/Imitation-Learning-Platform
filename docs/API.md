@@ -2,6 +2,8 @@
 
 服务默认监听 `http://127.0.0.1:8765`，所有业务接口位于 `/api`。OpenAPI 文档在 `/docs`，原始 schema 在 `/openapi.json`。
 
+当前共 **47 个 HTTP 接口 + 1 个 WebSocket**，按分组：配置、数据集、产物、任务、视频流、相机、模型检测、硬件预检、文档、遥操作、运行时与健康检查。
+
 错误统一返回：
 
 ```json
@@ -307,6 +309,38 @@ data: {"status": "completed"}
 PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 ```
 
+### POST /api/jobs/delete
+
+批量删除运行记录，删除的是整个 `var/jobs/<id>` 目录，不可恢复。
+
+```json
+{"ids": ["20261217-101500-record", "20261217-110000-train"]}
+```
+
+返回 `{"ok": true, "deleted": ["..."], "skipped": [{"id": "...", "reason": "running"}]}`。运行中的任务会被跳过（`reason=running`），不存在的 id 记为 `reason=missing`；空列表返回 400，id 只允许 `[A-Za-z0-9._-]` 且解析后必须位于 `var/jobs` 内。
+
+### POST /api/inference/remote/ping
+
+探测远端策略服务，请求体字段都可省略，缺省回落到 `configs/remote/default.yaml`。
+
+```json
+{"url": "http://192.168.1.20:9000/predict", "token": "", "timeout_s": 10}
+```
+
+服务端对 `<url>/health` 发 GET（url 以 `/predict` 结尾时替换末段），返回 `{"ok": true, "status": 200, "latency_ms": 12, "message": "..."}`。
+
+### POST /api/inference/remote/predict
+
+把一次观测转发给远端服务，用于页面上的单帧连通性测试。
+
+```json
+{"url": "http://192.168.1.20:9000/predict", "observations": {"state": [], "images": {}}}
+```
+
+远端协议：`POST <url>` 收到 `{"observations": {...}}`，需返回 `{"action": [...]}`。响应为 `{"ok": true, "action": [0.1, ...], "latency_ms": 42, "message": "...", "raw": {...}}`；超时、连接失败、非 2xx、JSON 非法都返回 `ok: false` 加可读 `message`。
+
+远程推理任务通过 `POST /api/launch` 的 `action: "remote"` 启动，实际执行 `python -m ilbench.remote_inference`。dry-run 只记录动作；真机下发需要 overrides 同时带 `inference.execute=true` 与 `inference.confirm_execute=true`，否则启动前报错。
+
 ## 视频流
 
 配置在 `configs/stream/default.yaml`。默认 `mode: local` 时由工作台直接打开 `camera.devices` 中的相机，输出 MJPEG，不依赖 rerun。
@@ -413,6 +447,81 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 `fps` 必须等于 `record.fps`；组名/相机名非法、camera 组不存在、目标为符号链接或校验失败返回 400。保存后需要重启采集任务或重新打开预览才能生效。
 
+### POST /api/cameras/unbind
+
+```json
+{"name": "USB Camera", "group": "dm_arm"}
+```
+
+`group` 缺省同 bind，取 `configs/config.yaml` 的 `defaults.camera`。从 `configs/camera/<group>.yaml` 的 `devices` 删除该相机，并从 `keys` 删除 `observation.images.<name>`，写入方式与 bind 一致（保留注释、备份到 `var/config-backups/`、原子替换、整配置校验失败回滚）。
+
+```json
+{
+  "ok": true,
+  "file": "configs/camera/dm_arm.yaml",
+  "name": "USB Camera",
+  "keys": ["observation.images.UI Camera"],
+  "restart_required": true
+}
+```
+
+名称未在该组绑定时返回 400（`camera 配置里没有该相机`），文件保持不变。同样需要重启采集任务或重新打开预览才能生效。
+
+## 模型检测
+
+`src/ilbench/models.py` 的 `inspect()` 给出 `ok` / `incomplete` / `missing` 三态；扫描只读项目根 `models/` 下的本地目录，不联网、不下载。
+
+### GET /api/models/scan?policy=smolvla
+
+```json
+{
+  "policy": "smolvla",
+  "expected": "models/smolvla_base",
+  "suggested": "models/smolvla_base",
+  "configured": {
+    "name": "policy.pretrained",
+    "path": "/abs/path/models/smolvla_base",
+    "status": "ok",
+    "detail": "本地模型目录包含 config.json 与权重"
+  },
+  "candidates": [
+    {"name": "smolvla_base", "path": "models/smolvla_base", "status": "ok", "detail": "本地模型目录包含 config.json 与权重"}
+  ],
+  "needs_pretrained": true
+}
+```
+
+- `candidates`：`models/` 下的一级子目录（跳过 `.` 开头的目录和 `lerobot` 缓存目录），只保留 `ok` / `incomplete`，按名称排序；目录不存在时为空数组。
+- `configured`：当前策略 `policy.pretrained` 的检查结果，未配置（`null`/空串）时为 `null`。
+- `expected`：约定默认目录，`smolvla -> models/smolvla_base`、`pi05 -> models/pi05_base`、`groot_n15 -> models/GR00T-N1.5-3B`，`bc`/`act` 为 `null`。
+- `suggested`：优先当前已配置且 `ok` 的值，其次 `expected` 目录（检查为 `ok`），再次唯一一个名称含策略名且 `ok` 的候选，否则 `null`。
+- `needs_pretrained`：`smolvla` / `pi05` / `groot_n15` 为 `true`（微调需要底模），`bc` / `act` 为 `false`。
+
+未知策略返回 400。
+
+### POST /api/models/apply
+
+```json
+{"policy": "smolvla", "path": "models/smolvla_base", "save": true}
+```
+
+`path` 缺省或空串时用 `/api/models/scan` 的 `suggested`；都没有返回 400 并提示把模型放到 `models/` 下。`save=false` 只检查不写盘；`save=true` 用配置中心的 `patch()` 生成保留注释的新文本，再由 `save()` 落盘（备份到 `var/config-backups/` 并做整体校验）。`path` 可以是相对项目根的路径，也可以是绝对路径。
+
+```json
+{
+  "ok": true,
+  "policy": "smolvla",
+  "path": "models/smolvla_base",
+  "status": "ok",
+  "detail": "本地模型目录包含 config.json 与权重",
+  "saved": true,
+  "file": "configs/policy/smolvla.yaml",
+  "backup": "/abs/path/var/config-backups/20261216-101500"
+}
+```
+
+检查结果为 `missing` / `incomplete` 时仍返回 200，`ok` 为 `false`，不改判为异常；只有参数非法或写盘失败才返回 400。`save=false` 时 `saved` 为 `false`，`file` 与 `backup` 为 `null`。
+
 ## 硬件预检
 
 ### POST /api/hardware/preflight
@@ -442,9 +551,115 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 采集任务同样在启动 `lerobot-record` 前做这套关节反馈检查，缺失时直接报错并提示检查 24V 电源、CAN 线、串口和电机 ID；LeRobot 运行期的 “DM follower motor(s) did not respond” 错误不会被吞掉。
 
+## 文档
+
+环境准备页内嵌的文档阅读/编辑器只操作项目根 `docs/` 下一层的 Markdown 文件，不递归子目录，也不写其他路径。`name` 只允许 `[A-Za-z0-9._-]+\.md`，且解析后的绝对路径必须直接位于 `docs/` 内（`../`、绝对路径、指向 `docs/` 外的符号链接都返回 400）。
+
+### GET /api/docs
+
+按文件名排序列出 `docs/*.md`；`size` 为字节数，`modified` 为 epoch 秒。`docs/` 不存在时返回空列表。
+
+```json
+{"files": [{"name": "API.md", "size": 1234, "modified": 1797425000}]}
+```
+
+### GET /api/docs/{name}
+
+```json
+{"name": "API.md", "content": "# Studio API\n", "modified": 1797425000}
+```
+
+文档名非法返回 400，文件不存在返回 404。
+
+### POST /api/docs/{name}
+
+```json
+{"content": "# Studio API\n"}
+```
+
+保存前把原文件备份到 `var/docs-backups/<文件名>.<时间戳>`（目录不存在则创建），再用临时文件 + `os.replace` 原子替换，返回新的 `modified`：
+```json
+{
+  "ok": true,
+  "name": "API.md",
+  "modified": 1797425000,
+  "backup": "var/docs-backups/API.md.20261217-101500"
+}
+```
+
+`content` 不是字符串返回 422，超过 512KB 返回 400，目标文档不存在返回 404（不新建文件）。写入失败时保留原文件不动。
+
+
+## 遥操作
+
+环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）和 `keyboard`（键盘步进）两种模式，配置在 `configs/teleop/default.yaml`（`mode`、`rate_hz`、`max_delta`）。
+
+> `mode`、`execute` 都可省略：`mode` 取 `teleop.mode`，`execute` 取 `teleop.execute`（默认 `false`，即演练）。键盘单步增量由 `teleop.step` 决定，通过 `start` 与 `status` 返回的 `step` 字段下发给前端，前端不再硬编码。
+
+整个服务进程共用一个会话（`server/services/teleop_service.py`），同一时间只能有一个。
+
+任何 `start` 都必须带 `confirm: true`；`execute` 只是决定是否真的打开串口驱动电机。`execute: false` 是默认的演练模式，只维护会话状态并记录动作，不打开串口、不下发电机指令。
+
+### POST /api/teleop/start
+
+```json
+{"mode": "keyboard", "execute": false, "confirm": true}
+```
+
+`mode` 省略时取配置里的 `teleop.mode`；只接受 `leader` / `keyboard`，其他值返回 422。
+```json
+{
+  "ok": true,
+  "active": true,
+  "mode": "keyboard",
+  "started_at": 1797498116.3550465,
+  "execute": false,
+  "step": 0.02,
+  "message": "keyboard 遥操作演练中，未打开串口、未驱动电机"
+}
+```
+
+`started_at` 是 Unix 时间戳（秒）。`confirm` 不是 `true` 时返回 400，错误信息会说明该操作会驱动真实机械臂。`execute: true` 时先做 `preflight_ports` 串口预检，再按模式打开设备：始终打开从臂，`leader` 模式额外打开主臂并启动 `rate_hz` 频率的后台跟随线程，把主臂动作按 `safety` 限位和 `teleop.max_delta` 裁剪后下发从臂。串口预检或设备连接失败返回 400/500，会话会先 `stop` 再抛错，不会留下使能的电机。
+
+### POST /api/teleop/stop
+
+停止跟随线程、尽力失能电机并断开主从臂串口，幂等。
+
+```json
+{"ok": true, "active": false}
+```
+
+### GET /api/teleop/status
+
+```json
+{"active": false, "mode": null, "started_at": null, "execute": false, "step": 0.02, "last_action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "last_error": null}
+```
+
+`step` 是键盘单步增量（来自 `teleop.step`），`last_action` 是最近一次成功下发的 7 维动作（`joint_1..6` + `gripper`），`last_error` 是最近一次跟随或断开的错误。服务进程退出时会自动 `stop` 当前会话。
+
+### POST /api/teleop/step
+
+只在 `keyboard` 模式且会话 `active` 时可用，其他情况返回 400。
+
+```json
+{"joints": {"0": 0.02, "6": -0.1}}
+```
+
+键是 `0..6` 的关节下标（字符串数字），值是该关节的增量。服务端以从臂当前位置（dry-run 用初始零位）为基准，按 `teleop.max_delta`、`safety.max_delta` 和 `safety.lower/upper` 裁剪后下发，返回裁剪后的动作：
+
+```json
+{"ok": true, "action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "message": "已下发 7 维动作"}
+```
+
+非法关节下标（如 `"7"`、`"joint_1"`）返回 400。
+
 ## 健康检查
 
 `GET /api/health` 返回 `{"ok": true}`。
+
+### GET /api/version
+
+返回后端版本 `{"version": "1.5.0"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。`pyproject.toml`、`__init__.py`、`web/package.json` 三处必须一致（`tests/server/test_version.py` 校验）。
 
 ### GET /api/runtime
 

@@ -1,6 +1,7 @@
 checkpoint: null # [POLICY]
 max_steps: 300 # [TUNE]
 execute: false # [SHARED] explicit opt-in
+confirm_execute: false # [SHARED] 真机下发二次确认
 
 device: cpu # [TUNE]
 split: test # [SHARED]

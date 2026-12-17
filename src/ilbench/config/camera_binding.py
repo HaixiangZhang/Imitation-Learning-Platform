@@ -172,6 +172,60 @@ def _apply(data, name: str, device: str, width, height, fps, backend: int) -> li
     return [str(item) for item in images]
 
 
+def _remove(data, name: str) -> list[str]:
+    devices = data.get('devices')
+    if not isinstance(devices, dict) or name not in devices:
+        raise ValueError(f'camera 配置里没有该相机：{name}；请先在相机测试弹窗里绑定，或检查相机名是否一致')
+    del devices[name]
+
+    keys = data.get('keys')
+    if keys is None:
+        return []
+    if not isinstance(keys, list):
+        raise ValueError('camera.keys 必须是列表')
+    key = IMAGE_PREFIX + name
+    if key in keys:
+        keys.remove(key)
+    return [str(item) for item in keys]
+
+
+def unbind(config_dir, group, name, backup_dir=None) -> dict:
+    """把相机从 camera 组删除，返回 ``{file, name, keys, backup}``。"""
+    group = _check_group(group)
+    name = _check_name(name)
+
+    target = _target(config_dir, group)
+    text = target.read_text('utf-8')
+    try:
+        data = source.parse(text)
+    except Exception as exc:
+        raise ValueError(f'{_display(config_dir, group)}: YAML 解析失败：{exc}') from exc
+    if not isinstance(data, dict):
+        raise ValueError(f'{_display(config_dir, group)}: 根节点必须是映射')
+
+    keys = _remove(data, name)
+    updated = source.dump(data)
+    try:
+        source.parse(updated)
+    except Exception as exc:
+        raise ValueError(f'{_display(config_dir, group)}: 生成内容无法解析：{exc}') from exc
+
+    backup = _backup(target, backup_dir or BACKUP_DIR)
+    original = text
+    _write(target, updated)
+    try:
+        _validate(config_dir, group, target)
+    except Exception:
+        _write(target, original)
+        raise
+    return {
+        'file': _display(config_dir, group),
+        'name': name,
+        'keys': keys,
+        'backup': str(backup),
+    }
+
+
 def bind(
     config_dir,
     group,

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .config import load
 from .hub import local_path
+from .paths import PROJECT_ROOT
 
 WEIGHT_FILES = (
     'model.safetensors',
@@ -13,6 +14,17 @@ WEIGHT_FILES = (
     'pytorch_model.bin.index.json',
 )
 HUB_ID = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
+MODELS_DIR = 'models'
+# 微调需要本地底模的策略 -> 约定的默认目录；不需要底模的策略映射为 None。
+EXPECTED_PRETRAINED = {
+    'act': None,
+    'bc': None,
+    'groot_n15': 'models/GR00T-N1.5-3B',
+    'pi05': 'models/pi05_base',
+    'smolvla': 'models/smolvla_base',
+}
+# lerobot 会把缓存写在 models/lerobot，不是可用的模型目录。
+SKIP_DIRS = frozenset({'lerobot'})
 
 
 def inspect(name, value, local_roots=()):
@@ -49,6 +61,69 @@ FIELDS = {
         'inference.checkpoint': lambda c: c.inference.checkpoint,
     },
 }
+
+
+def _resolve(value, root) -> Path:
+    path = Path(str(value)).expanduser()
+    return path if path.is_absolute() else Path(root) / path
+
+
+def _skip(name: str) -> bool:
+    return name.startswith('.') or name in SKIP_DIRS
+
+
+def _relative(path: Path, root) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _candidates(root) -> list[dict]:
+    """列出 models/ 下可用的模型目录；目录不存在时返回空列表。"""
+    folder = Path(root) / MODELS_DIR
+    if not folder.is_dir():
+        return []
+    found = []
+    for path in sorted(folder.iterdir(), key=lambda item: item.name):
+        if not path.is_dir() or _skip(path.name):
+            continue
+        item = inspect(path.name, path)
+        if item['status'] not in {'ok', 'incomplete'}:
+            continue
+        found.append({**item, 'path': _relative(path, root)})
+    return found
+
+
+def _suggested(policy: str, pretrained: str, configured, expected, candidates, root) -> str | None:
+    if configured is not None and configured['status'] == 'ok':
+        return pretrained
+    if expected and inspect(expected, _resolve(expected, root))['status'] == 'ok':
+        return expected
+    matches = [item for item in candidates if item['status'] == 'ok' and policy.lower() in item['name'].lower()]
+    if len(matches) == 1:
+        return matches[0]['path']
+    return None
+
+
+def scan(policy_name, pretrained=None, root=None) -> dict:
+    """扫描 models/ 下已安装的模型，给出该策略 pretrained 的建议；只读本地目录，不联网。"""
+    name = str(policy_name or '').strip()
+    if name not in EXPECTED_PRETRAINED:
+        raise ValueError(f'未知策略：{policy_name!r}；可用策略：{", ".join(sorted(EXPECTED_PRETRAINED))}')
+    base = Path(root) if root is not None else PROJECT_ROOT
+    expected = EXPECTED_PRETRAINED[name]
+    value = '' if pretrained is None else str(pretrained).strip()
+    configured = inspect('policy.pretrained', _resolve(value, base), (MODELS_DIR,)) if value else None
+    candidates = _candidates(base)
+    return {
+        'policy': name,
+        'expected': expected,
+        'suggested': _suggested(name, value, configured, expected, candidates, base),
+        'configured': configured,
+        'candidates': candidates,
+        'needs_pretrained': expected is not None,
+    }
 
 
 def check(c, mode=None):

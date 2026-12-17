@@ -61,6 +61,20 @@ export interface CameraBindResult {
   restart_required: boolean
 }
 
+/** `POST /api/cameras/unbind`：从 configs/camera 组移除已绑定相机。 */
+export interface CameraUnbindRequest {
+  group?: string
+  name: string
+}
+
+export interface CameraUnbindResult {
+  ok: boolean
+  file: string
+  name: string
+  keys: string[]
+  restart_required: boolean
+}
+
 /** `POST /api/hardware/preflight` 的单条检查项。 */
 export interface HardwareCheck {
   name: string

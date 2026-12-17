@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+
 import type { JobSummary } from '../api/types'
 import type { JobFilters } from '../api/types/job'
 import { actionLabels, formatTime, statusLabels } from '../lib/format'
@@ -12,16 +14,25 @@ const props = defineProps<{
   pages?: number
   filters?: JobFilters
   policies?: string[]
+  checked?: string[]
 }>()
 
 const emit = defineEmits<{
   select: [id: string]
   'update:filters': [filters: JobFilters]
   'update:page': [page: number]
+  toggle: [id: string]
+  'toggle-all': [checked: boolean]
 }>()
 
 const actions = Object.keys(actionLabels)
 const statuses = Object.keys(statusLabels).filter((key) => key !== 'unknown')
+
+const checkedIds = computed(() => props.checked ?? [])
+const removable = computed(() => props.jobs.filter((job) => job.status !== 'running'))
+const allChecked = computed(
+  () => removable.value.length > 0 && removable.value.every((job) => checkedIds.value.includes(job.id)),
+)
 
 function changeFilter(key: keyof JobFilters, event: Event) {
   const value = (event.target as HTMLSelectElement).value
@@ -37,6 +48,15 @@ function goPage(next: number) {
 
 <template>
   <div v-if="filters" class="job-toolbar">
+    <label class="check-all" title="全选当前页可删除的任务">
+      <input
+        type="checkbox"
+        :checked="allChecked"
+        :disabled="!removable.length"
+        @change="emit('toggle-all', !allChecked)"
+      />
+      <span>全选</span>
+    </label>
     <select :value="filters.action" aria-label="按任务类型筛选" @change="changeFilter('action', $event)">
       <option value="">全部类型</option>
       <option v-for="item in actions" :key="item" :value="item">{{ actionLabels[item] }}</option>
@@ -54,27 +74,36 @@ function goPage(next: number) {
       <option value="">全部策略</option>
       <option v-for="item in policies" :key="item" :value="item">{{ item }}</option>
     </select>
+    <slot name="toolbar" />
     <span v-if="total !== undefined" class="mono muted job-total">共 {{ total }} 条</span>
   </div>
 
   <div v-if="jobs.length" class="job-list">
-    <button
-      v-for="job in jobs"
-      :key="job.id"
-      class="job-row"
-      :class="{ active: job.id === selectedId }"
-      type="button"
-      @click="$emit('select', job.id)"
-    >
-      <span class="job-main">
-        <span class="job-title">
-          {{ actionLabels[job.action] || job.action }}
-          <span class="mono muted">{{ job.policy }}</span>
+    <div v-for="job in jobs" :key="job.id" class="job-item">
+      <input
+        class="job-check"
+        type="checkbox"
+        :checked="checkedIds.includes(job.id)"
+        :disabled="job.status === 'running'"
+        :title="job.status === 'running' ? '运行中的任务不能删除' : `选择 ${job.id}`"
+        @change="emit('toggle', job.id)"
+      />
+      <button
+        class="job-row"
+        :class="{ active: job.id === selectedId }"
+        type="button"
+        @click="$emit('select', job.id)"
+      >
+        <span class="job-main">
+          <span class="job-title">
+            {{ actionLabels[job.action] || job.action }}
+            <span class="mono muted">{{ job.policy }}</span>
+          </span>
+          <span class="job-meta">{{ job.id }} · {{ formatTime(job.created) }}</span>
         </span>
-        <span class="job-meta">{{ job.id }} · {{ formatTime(job.created) }}</span>
-      </span>
-      <StatusPill :status="job.status" />
-    </button>
+        <StatusPill :status="job.status" />
+      </button>
+    </div>
   </div>
   <div v-else class="empty">
     <strong>{{ filters ? '没有匹配的运行记录' : '还没有运行记录' }}</strong>
@@ -100,6 +129,44 @@ function goPage(next: number) {
   gap: 6px;
   align-items: center;
   margin-bottom: 10px;
+}
+
+.check-all {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.check-all input,
+.job-check {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--clay);
+}
+
+.job-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding-left: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.job-item:last-child {
+  border-bottom: 0;
+}
+
+.job-item .job-row {
+  padding-left: 0;
+  border-bottom: 0;
 }
 
 .job-toolbar select {

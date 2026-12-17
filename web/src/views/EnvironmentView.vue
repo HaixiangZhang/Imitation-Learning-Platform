@@ -1,14 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import PageHeader from '../components/PageHeader.vue'
-import TerminalPanel from '../components/TerminalPanel.vue'
+import { listDocs, readDoc, saveDoc } from '../api/docs'
+import { fetchTeleopStatus, startTeleop, stepTeleop, stopTeleop } from '../api/teleop'
+import type { DocFile } from '../api/types/docs'
+import type { TeleopMode, TeleopStatus } from '../api/types/teleop'
 import { useToast } from '../composables/useToast'
+import { errorMessage } from '../lib/format'
 import { useStudio } from '../stores/studio'
 
 const toast = useToast()
 const studio = useStudio()
-const terminal = ref<InstanceType<typeof TerminalPanel> | null>(null)
+
+/* ---------- 运行时 / 硬件信息 ---------- */
+
+const runtimeOpen = ref(true)
 
 const runtime = computed(() => studio.runtime)
 const interpreter = computed(() => runtime.value?.python?.executable || '—')
@@ -39,11 +46,9 @@ const offlineLabel = computed(() => {
   return offline ? '已启用' : '未启用'
 })
 
-onMounted(() => {
-  if (studio.runtimeStatus === 'idle') void studio.loadRuntime()
-})
+/* ---------- 快捷命令 ---------- */
 
-const groups = [
+const groups = computed(() => [
   {
     label: 'Python 环境',
     items: [
@@ -103,34 +108,47 @@ const groups = [
         command: 'nvidia-smi',
       },
       {
-        title: '机械臂自检',
-        description: '只读检查串口和电机，不下发动作',
-        command: 'PYTHONPATH=src python -m ilbench.hardware.dm_arm.check',
+        title: '测试主臂',
+        description: '只读打印主臂关节角度',
+        command: 'PYTHONPATH=src python tests/hardware/leader_probe.py',
       },
       {
-        title: '从臂零位标定',
-        description: '把当前从臂姿态写入零位，执行期间不要扶臂',
-        command: 'PYTHONPATH=src python -m ilbench.hardware.dm_arm.calibration --side follower',
+        title: '测试从臂',
+        description: '只读检查从臂电机在线与位置',
+        command: 'PYTHONPATH=src python tests/hardware/follower_probe.py',
       },
       {
-        title: '主臂中点标定',
-        description: '写入主臂编码器中点偏移，执行后重启主臂',
-        command: 'PYTHONPATH=src python -m ilbench.hardware.dm_arm.calibration --side leader',
+        title: '遥操作',
+        description: '主臂带动从臂（会驱动真实机械臂，需在终端追加 --yes）',
+        command: 'PYTHONPATH=src python tests/hardware/teleop_probe.py --execute',
+      },
+    ],
+  },
+  {
+    label: '模型与底模',
+    items: [
+      {
+        title: '检查模型目录',
+        description: `扫描当前策略 ${studio.policy} 的底模路径和完整性`,
+        command: `python -m ilbench.models policy=${studio.policy}`,
       },
       {
-        title: '遥操作跟随',
-        description: '主从臂跟随 30 秒，用于采集前验证；确认现场安全',
-        command: 'PYTHONPATH=src python -m ilbench.hardware.dm_arm.teleop --duration 30',
+        title: 'Hugging Face 下载 SmolVLA 底模',
+        description: '默认离线，需要联网时手动执行；写入 models/smolvla_base',
+        command:
+          'huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base',
       },
       {
-        title: '从臂平滑复位',
-        description: '低速回到零位，速度缩放默认 0.2；确认工作区无遮挡',
-        command: 'PYTHONPATH=src python -m ilbench.hardware.dm_arm.reset --speed 0.2',
+        title: 'ModelScope 下载（国内）',
+        description: '从 ModelScope 拉取同一底模，适合国内网络',
+        command:
+          'modelscope download --model lerobot/smolvla_base --local_dir models/smolvla_base',
       },
       {
-        title: '夹爪张开',
-        description: '向采集进程发送夹爪命令；也可用 close / toggle',
-        command: 'PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper open',
+        title: '国内镜像下载',
+        description: '通过 hf-mirror.com 镜像下载 Hugging Face 底模',
+        command:
+          'HF_ENDPOINT=https://hf-mirror.com huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base',
       },
     ],
   },
@@ -149,27 +167,413 @@ const groups = [
       },
     ],
   },
-]
+])
 
-function execute(command: string) {
-  terminal.value?.run(command)
-  toast.push('ok', '已发送到终端')
+function execCopy(text: string): boolean {
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  area.style.position = 'fixed'
+  area.style.top = '-1000px'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
+  area.select()
+  let ok = false
+  try {
+    ok = document.execCommand('copy')
+  } catch {
+    ok = false
+  }
+  document.body.removeChild(area)
+  return ok
 }
 
-async function copy(command: string) {
+async function copyCommand(item: { title: string; command: string }) {
+  let ok = false
   try {
-    await navigator.clipboard.writeText(command)
-    toast.push('ok', '命令已复制')
+    await navigator.clipboard.writeText(item.command)
+    ok = true
   } catch {
+    ok = execCopy(item.command)
+  }
+  if (!ok) {
     toast.push('error', '复制失败，请手动选择命令')
+    return
+  }
+  toast.push('ok', `已复制：${item.title}`)
+}
+
+/* ---------- 文档 ---------- */
+
+const docFiles = ref<DocFile[]>([])
+const docsStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const docsError = ref('')
+const activeDoc = ref('')
+const docBase = ref('')
+const draft = ref('')
+const docLoading = ref(false)
+const docSaving = ref(false)
+const docError = ref('')
+const savedBackup = ref('')
+const pendingDoc = ref('')
+const reloadPending = ref(false)
+
+const docDirty = computed(() => Boolean(activeDoc.value) && draft.value !== docBase.value)
+const canSave = computed(
+  () => docDirty.value && draft.value.length > 0 && !docSaving.value && !docLoading.value,
+)
+
+function formatBytes(size: number) {
+  if (!Number.isFinite(size) || size <= 0) return '0 KB'
+  const kb = size / 1024
+  return kb < 1 ? `${(size / 1024).toFixed(1)} KB` : `${kb.toFixed(1)} KB`
+}
+
+async function loadDocList() {
+  docsStatus.value = 'loading'
+  docsError.value = ''
+  try {
+    const result = await listDocs()
+    docFiles.value = result.files ?? []
+    docsStatus.value = 'ready'
+  } catch (cause) {
+    docFiles.value = []
+    docsStatus.value = 'error'
+    docsError.value = errorMessage(cause)
+    return
+  }
+  if (!activeDoc.value && docFiles.value.length) void openDoc(docFiles.value[0].name)
+}
+
+async function openDoc(name: string) {
+  docLoading.value = true
+  docError.value = ''
+  try {
+    const doc = await readDoc(name)
+    activeDoc.value = doc.name
+    docBase.value = doc.content
+    draft.value = doc.content
+    savedBackup.value = ''
+    pendingDoc.value = ''
+    reloadPending.value = false
+  } catch (cause) {
+    docError.value = `读取失败：${errorMessage(cause)}`
+  } finally {
+    docLoading.value = false
   }
 }
+
+function selectDoc(name: string) {
+  if (name === activeDoc.value) return
+  if (!activeDoc.value || !docDirty.value) {
+    void openDoc(name)
+    return
+  }
+  pendingDoc.value = name
+}
+
+async function saveDocFile(): Promise<boolean> {
+  if (!canSave.value) return false
+  docSaving.value = true
+  docError.value = ''
+  try {
+    const result = await saveDoc(activeDoc.value, draft.value)
+    docBase.value = draft.value
+    savedBackup.value = result.backup
+    const entry = docFiles.value.find((item) => item.name === result.name)
+    if (entry) {
+      entry.size = new TextEncoder().encode(draft.value).length
+      entry.modified = result.modified
+    }
+    toast.push('ok', `已保存：${result.name}`)
+    return true
+  } catch (cause) {
+    docError.value = `保存失败：${errorMessage(cause)}`
+    return false
+  } finally {
+    docSaving.value = false
+  }
+}
+
+async function saveAndSwitch() {
+  const target = pendingDoc.value
+  if (!target) return
+  if (await saveDocFile()) await openDoc(target)
+}
+
+function discardAndSwitch() {
+  const target = pendingDoc.value
+  pendingDoc.value = ''
+  if (target) void openDoc(target)
+}
+
+function cancelSwitch() {
+  pendingDoc.value = ''
+}
+
+function requestReload() {
+  if (!activeDoc.value || docLoading.value) return
+  if (docDirty.value) {
+    reloadPending.value = true
+    return
+  }
+  void openDoc(activeDoc.value)
+}
+
+function confirmReload() {
+  const name = activeDoc.value
+  reloadPending.value = false
+  if (name) void openDoc(name)
+}
+
+function cancelReload() {
+  reloadPending.value = false
+}
+
+/* ---------- 遥操作 ---------- */
+
+// 键盘单步增量由后端 teleop.step 决定，这里只做初始兜底。
+const teleopStep = ref(0.02)
+const MODE_LABELS: Record<TeleopMode, string> = { leader: '主臂遥操作', keyboard: '键盘遥操作' }
+// 与后端 ACTION_DIM = 7 一致：6 个关节 + 夹爪。
+const JOINT_ROWS = [
+  { index: 0, label: '关节 1', keys: '← / →' },
+  { index: 1, label: '关节 2', keys: '↑ / ↓' },
+  { index: 2, label: '关节 3', keys: 'A / D' },
+  { index: 3, label: '关节 4', keys: 'W / S' },
+  { index: 4, label: '关节 5', keys: 'Q / E' },
+  { index: 5, label: '关节 6', keys: 'Z / X' },
+  { index: 6, label: '夹爪', keys: '[ / ]' },
+]
+const KEY_JOINTS: Record<string, [number, 1 | -1]> = {
+  arrowleft: [0, -1],
+  arrowright: [0, 1],
+  arrowup: [1, 1],
+  arrowdown: [1, -1],
+  a: [2, -1],
+  d: [2, 1],
+  w: [3, 1],
+  s: [3, -1],
+  q: [4, -1],
+  e: [4, 1],
+  z: [5, -1],
+  x: [5, 1],
+  '[': [6, -1],
+  ']': [6, 1],
+}
+
+const teleopPanelEl = ref<HTMLElement | null>(null)
+const teleopMode = ref<TeleopMode>('leader')
+const teleopConfirmed = ref(false)
+const teleopDryRun = ref(true)
+const teleopExecuteConfirm = ref(false)
+const teleopStarting = ref(false)
+const teleopStopping = ref(false)
+const teleopStepPending = ref(false)
+const teleopStatus = ref<TeleopStatus | null>(null)
+const teleopError = ref('')
+const teleopMessage = ref('')
+const now = ref(Date.now())
+
+let tickTimer: number | undefined
+let refreshing = false
+let keyboardHost: HTMLElement | null = null
+
+const teleopActive = computed(() => Boolean(teleopStatus.value?.active))
+const teleopKeyboardReady = computed(
+  () => teleopActive.value && teleopStatus.value?.mode === 'keyboard',
+)
+const teleopExecute = computed(() => !teleopDryRun.value)
+const teleopNeedsExecuteConfirm = computed(
+  () => teleopExecute.value && !teleopExecuteConfirm.value,
+)
+const canStart = computed(
+  () =>
+    !teleopStarting.value &&
+    !teleopStopping.value &&
+    !teleopActive.value &&
+    teleopConfirmed.value &&
+    !teleopNeedsExecuteConfirm.value,
+)
+
+const teleopModeLabel = computed(() => {
+  const mode = teleopStatus.value?.mode
+  return mode ? MODE_LABELS[mode] : '—'
+})
+
+const teleopElapsed = computed(() => {
+  const startedAt = teleopStatus.value?.started_at
+  if (!teleopActive.value || !startedAt) return '—'
+  return formatDuration(now.value / 1000 - startedAt)
+})
+
+const teleopLastAction = computed(() => {
+  const action = teleopStatus.value?.last_action
+  if (!action || !action.length) return '尚无动作'
+  return action.map((value) => value.toFixed(3)).join(', ')
+})
+
+function formatDuration(seconds: number) {
+  const total = Math.max(0, Math.floor(seconds))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const rest = total % 60
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(rest)}` : `${pad(minutes)}:${pad(rest)}`
+}
+
+async function refreshStatus() {
+  if (refreshing) return
+  refreshing = true
+  try {
+    teleopStatus.value = await fetchTeleopStatus()
+    if (teleopStatus.value?.step) teleopStep.value = teleopStatus.value.step
+    teleopError.value = ''
+  } catch (cause) {
+    teleopError.value = `状态读取失败：${errorMessage(cause)}`
+  } finally {
+    refreshing = false
+  }
+}
+
+function tick() {
+  now.value = Date.now()
+  void refreshStatus()
+}
+
+function startTicking() {
+  if (tickTimer !== undefined) return
+  now.value = Date.now()
+  tickTimer = window.setInterval(tick, 1000)
+}
+
+function stopTicking() {
+  if (tickTimer !== undefined) {
+    window.clearInterval(tickTimer)
+    tickTimer = undefined
+  }
+}
+
+async function startSession() {
+  if (!canStart.value) return
+  teleopStarting.value = true
+  teleopError.value = ''
+  teleopMessage.value = ''
+  try {
+    const result = await startTeleop({
+      mode: teleopMode.value,
+      execute: teleopExecute.value,
+      confirm: teleopConfirmed.value,
+    })
+    teleopStatus.value = {
+      active: result.active,
+      mode: result.mode,
+      started_at: result.started_at,
+      execute: result.execute,
+      step: result.step,
+      last_action: null,
+      last_error: null,
+    }
+    if (result.step) teleopStep.value = result.step
+    teleopMessage.value = result.message
+    toast.push('ok', result.message)
+  } catch (cause) {
+    teleopError.value = `启动失败：${errorMessage(cause)}`
+  } finally {
+    teleopStarting.value = false
+  }
+}
+
+async function stopSession() {
+  teleopStopping.value = true
+  teleopError.value = ''
+  try {
+    await stopTeleop()
+    teleopMessage.value = '遥操作已停止'
+    await refreshStatus()
+  } catch (cause) {
+    teleopError.value = `停止失败：${errorMessage(cause)}`
+  } finally {
+    teleopStopping.value = false
+  }
+}
+
+async function stepJoint(index: number, direction: 1 | -1) {
+  if (!teleopKeyboardReady.value || teleopStepPending.value) return
+  teleopStepPending.value = true
+  try {
+    const result = await stepTeleop({ [String(index)]: direction * teleopStep.value })
+    if (teleopStatus.value) {
+      teleopStatus.value = { ...teleopStatus.value, last_action: result.action }
+    }
+  } catch (cause) {
+    teleopError.value = `步进失败：${errorMessage(cause)}`
+  } finally {
+    teleopStepPending.value = false
+  }
+}
+
+function onKeydown(event: KeyboardEvent) {
+  // 面板聚焦时才监听；在输入框里打字不触发步进。
+  const target = event.target as HTMLElement | null
+  if (target?.closest('input, textarea, select')) return
+  const mapped = KEY_JOINTS[event.key.toLowerCase()]
+  if (!mapped) return
+  event.preventDefault()
+  void stepJoint(mapped[0], mapped[1])
+}
+
+function attachKeyboard() {
+  const element = teleopPanelEl.value
+  if (!teleopKeyboardReady.value || !element || keyboardHost === element) return
+  detachKeyboard()
+  element.addEventListener('keydown', onKeydown)
+  keyboardHost = element
+}
+
+function detachKeyboard() {
+  keyboardHost?.removeEventListener('keydown', onKeydown)
+  keyboardHost = null
+}
+
+watch(teleopActive, (active) => {
+  if (active) startTicking()
+  else stopTicking()
+})
+
+watch(
+  teleopDryRun,
+  (dryRun) => {
+    if (dryRun) teleopExecuteConfirm.value = false
+  },
+)
+
+watch(
+  teleopKeyboardReady,
+  (ready) => {
+    if (ready) attachKeyboard()
+    else detachKeyboard()
+  },
+  { flush: 'post' },
+)
+
+onMounted(() => {
+  if (studio.runtimeStatus === 'idle') void studio.loadRuntime()
+  void loadDocList()
+  void refreshStatus()
+  attachKeyboard()
+})
+
+onBeforeUnmount(() => {
+  stopTicking()
+  detachKeyboard()
+})
 </script>
 
 <template>
   <PageHeader
     title="环境准备"
-    description="在网页终端中检查 Python 环境、依赖、串口、USB 和相机，确认无误后再开始采集。"
+    description="检查 Python 环境、依赖、串口、相机和文档，先演练遥操作，确认无误后再开始采集。"
   >
     <template #actions>
       <RouterLink to="/record" class="btn ghost">下一步：数据采集</RouterLink>
@@ -178,8 +582,31 @@ async function copy(command: string) {
 
   <section class="panel runtime-panel">
     <header class="panel-head">
-      <span class="panel-title">运行时诊断</span>
+      <span class="panel-title">运行时 / 硬件信息</span>
       <div class="runtime-head-actions">
+        <button
+          class="btn ghost collapse-toggle"
+          type="button"
+          :aria-expanded="runtimeOpen"
+          @click="runtimeOpen = !runtimeOpen"
+        >
+          <svg
+            class="chevron"
+            :class="{ folded: !runtimeOpen }"
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+          {{ runtimeOpen ? '收起' : '展开' }}
+        </button>
         <span class="mono muted">GET /api/runtime</span>
         <button
           class="btn ghost"
@@ -191,9 +618,9 @@ async function copy(command: string) {
         </button>
       </div>
     </header>
-    <div class="panel-body">
+    <div v-if="runtimeOpen" class="panel-body">
       <p v-if="studio.runtimeStatus === 'unavailable'" class="note">
-        {{ studio.runtimeError }}，运行时信息暂不可用。下方快捷命令仍可通过终端执行。
+        {{ studio.runtimeError }}，运行时信息暂不可用。下方快捷命令可直接复制到终端执行。
       </p>
       <p v-else-if="studio.runtimeStatus === 'error'" class="note error-text">
         读取运行时信息失败：{{ studio.runtimeError }}
@@ -278,36 +705,244 @@ async function copy(command: string) {
   </section>
 
   <div class="setup-layout">
-    <section class="panel">
+    <section class="panel doc-panel">
       <header class="panel-head">
-        <span class="panel-title">环境终端</span>
-        <span class="tag" data-kind="shared">PTY</span>
+        <span class="panel-title">文档</span>
+        <span class="mono muted">
+          {{ docFiles.length ? `docs/ · ${docFiles.length} 个文档` : 'docs/' }}
+        </span>
       </header>
-      <div class="panel-body terminal-body">
-        <TerminalPanel ref="terminal" />
+
+      <div class="doc-layout">
+        <aside class="doc-list">
+          <p v-if="docsStatus === 'loading' && !docFiles.length" class="note">正在读取 docs/…</p>
+          <div v-else-if="docsStatus === 'error'" class="doc-empty">
+            <strong>读取文档列表失败</strong>
+            <span class="note">{{ docsError }}</span>
+            <button class="btn ghost" type="button" @click="loadDocList">重试</button>
+          </div>
+          <div v-else-if="!docFiles.length" class="doc-empty">
+            <strong>没有可编辑的文档</strong>
+            <span class="note">docs/ 目录下没有 Markdown 文件，先新增一个 .md 再回来编辑。</span>
+          </div>
+          <button
+            v-for="file in docFiles"
+            :key="file.name"
+            class="doc-item"
+            :class="{ active: file.name === activeDoc }"
+            type="button"
+            @click="selectDoc(file.name)"
+          >
+            <span class="doc-name">{{ file.name }}</span>
+            <span class="doc-meta mono">{{ formatBytes(file.size) }}</span>
+          </button>
+        </aside>
+
+        <div class="doc-editor">
+          <div class="doc-toolbar">
+            <span class="doc-title">
+              {{ activeDoc || '选择左侧文档' }}
+              <span v-if="docDirty" class="tag" data-kind="policy">已修改</span>
+            </span>
+            <div class="doc-toolbar-actions">
+              <button
+                class="btn ghost"
+                type="button"
+                :disabled="!activeDoc || docLoading"
+                @click="requestReload"
+              >
+                重新加载
+              </button>
+              <button class="btn primary" type="button" :disabled="!canSave" @click="saveDocFile">
+                {{ docSaving ? '保存中…' : '保存' }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="pendingDoc" class="inline-confirm">
+            <span>「{{ activeDoc }}」有未保存的修改，切换前要保存吗？</span>
+            <div class="inline-actions">
+              <button class="btn" type="button" :disabled="docSaving" @click="saveAndSwitch">
+                保存并切换
+              </button>
+              <button class="btn ghost" type="button" @click="discardAndSwitch">放弃修改</button>
+              <button class="btn ghost" type="button" @click="cancelSwitch">取消</button>
+            </div>
+          </div>
+
+          <div v-else-if="reloadPending" class="inline-confirm">
+            <span>重新加载会丢弃本地修改，确认继续？</span>
+            <div class="inline-actions">
+              <button class="btn" type="button" @click="confirmReload">丢弃并重新加载</button>
+              <button class="btn ghost" type="button" @click="cancelReload">取消</button>
+            </div>
+          </div>
+
+          <p v-if="docError" class="error-text">{{ docError }}</p>
+          <p v-if="savedBackup" class="note">
+            已备份到 <b class="mono">{{ savedBackup }}</b>
+          </p>
+
+          <textarea
+            v-model="draft"
+            class="doc-textarea"
+            spellcheck="false"
+            :disabled="!activeDoc || docLoading"
+            :placeholder="activeDoc ? '编辑 Markdown 内容' : '选择左侧文档后在这里编辑'"
+          ></textarea>
+        </div>
       </div>
     </section>
 
     <aside class="wide-aside">
+      <section ref="teleopPanelEl" class="panel teleop-panel" tabindex="0">
+        <header class="panel-head">
+          <span class="panel-title">遥操作</span>
+          <div class="teleop-head-tags">
+            <span v-if="teleopActive" class="tag" :data-kind="teleopExecute ? 'policy' : 'shared'">
+              {{ teleopExecute ? '真机执行' : '演练' }}
+            </span>
+          </div>
+        </header>
+
+        <div class="panel-body teleop-body">
+          <template v-if="!teleopActive">
+            <div class="teleop-form">
+              <span class="group-label">模式</span>
+              <label class="check-row">
+                <input v-model="teleopMode" type="radio" value="leader" :disabled="teleopStarting" />
+                <span>主臂遥操作</span>
+              </label>
+              <label class="check-row">
+                <input
+                  v-model="teleopMode"
+                  type="radio"
+                  value="keyboard"
+                  :disabled="teleopStarting"
+                />
+                <span>键盘遥操作</span>
+              </label>
+            </div>
+
+            <div class="safety-line teleop-safety">
+              <label class="check-row">
+                <input v-model="teleopConfirmed" type="checkbox" :disabled="teleopStarting" />
+                <span>我已确认现场安全、急停可用</span>
+              </label>
+              <label class="check-row">
+                <input v-model="teleopDryRun" type="checkbox" :disabled="teleopStarting" />
+                <span>演练（不下发电机）</span>
+              </label>
+            </div>
+
+            <div v-if="teleopNeedsExecuteConfirm" class="inline-confirm">
+              <span>取消演练后会把动作下发给从臂，请再确认一次。</span>
+              <div class="inline-actions">
+                <button class="btn danger" type="button" @click="teleopExecuteConfirm = true">
+                  确认要驱动真实机械臂
+                </button>
+                <button class="btn ghost" type="button" @click="teleopDryRun = true">保持演练</button>
+              </div>
+            </div>
+          </template>
+
+          <div class="teleop-actions">
+            <button
+              v-if="!teleopActive"
+              class="btn"
+              :class="teleopExecute ? 'danger' : 'primary'"
+              type="button"
+              :disabled="!canStart"
+              @click="startSession"
+            >
+              {{ teleopStarting ? '启动中…' : `开始${teleopExecute ? '（真机）' : '（演练）'}` }}
+            </button>
+            <button
+              v-else
+              class="btn danger"
+              type="button"
+              :disabled="teleopStopping"
+              @click="stopSession"
+            >
+              {{ teleopStopping ? '停止中…' : '停止遥操作' }}
+            </button>
+            <span class="form-message">{{ teleopMessage }}</span>
+          </div>
+
+          <dl v-if="teleopActive" class="teleop-facts">
+            <div class="teleop-fact">
+              <dt>模式</dt>
+              <dd>{{ teleopModeLabel }} · {{ teleopStatus?.execute ? '真机执行' : '演练' }}</dd>
+            </div>
+            <div class="teleop-fact">
+              <dt>已运行</dt>
+              <dd class="mono">{{ teleopElapsed }}</dd>
+            </div>
+            <div class="teleop-fact">
+              <dt>上次动作</dt>
+              <dd class="mono">{{ teleopLastAction }}</dd>
+            </div>
+          </dl>
+
+          <p v-if="teleopStatus?.last_error" class="error-text">
+            {{ teleopStatus.last_error }}
+          </p>
+
+          <div v-if="teleopKeyboardReady" class="joint-grid">
+            <span class="group-label">步进（每步 {{ teleopStep }}，面板聚焦时可用快捷键）</span>
+            <div v-for="row in JOINT_ROWS" :key="row.index" class="joint-row">
+              <span class="joint-name">
+                {{ row.label }}
+                <span class="joint-keys mono">{{ row.keys }}</span>
+              </span>
+              <div class="joint-buttons">
+                <button
+                  class="btn ghost"
+                  type="button"
+                  :disabled="teleopStepPending"
+                  @click="stepJoint(row.index, -1)"
+                >
+                  −
+                </button>
+                <button
+                  class="btn ghost"
+                  type="button"
+                  :disabled="teleopStepPending"
+                  @click="stepJoint(row.index, 1)"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <p v-if="teleopError" class="error-text">{{ teleopError }}</p>
+        </div>
+      </section>
+
       <section class="panel">
         <header class="panel-head">
           <span class="panel-title">快捷命令</span>
-          <span class="mono muted">点击执行</span>
+          <span class="mono muted">点击复制</span>
         </header>
         <div class="panel-body quick-body">
           <div v-for="group in groups" :key="group.label" class="quick-group">
             <span class="quick-label">{{ group.label }}</span>
-            <div v-for="item in group.items" :key="item.title" class="quick-item">
-              <div class="quick-info">
+            <button
+              v-for="item in group.items"
+              :key="item.title"
+              class="quick-item"
+              type="button"
+              :title="item.command"
+              @click="copyCommand(item)"
+            >
+              <span class="quick-hint">点击复制</span>
+              <span class="quick-info">
                 <span class="quick-title">{{ item.title }}</span>
                 <span class="quick-desc">{{ item.description }}</span>
                 <code class="quick-code">{{ item.command }}</code>
-              </div>
-              <div class="quick-actions">
-                <button class="btn" type="button" @click="execute(item.command)">执行</button>
-                <button class="btn ghost" type="button" @click="copy(item.command)">复制</button>
-              </div>
-            </div>
+              </span>
+            </button>
           </div>
         </div>
       </section>
@@ -330,6 +965,14 @@ async function copy(command: string) {
   min-height: 28px;
   padding: 5px 10px;
   font-size: 11.5px;
+}
+
+.collapse-toggle .chevron {
+  transition: transform 160ms ease;
+}
+
+.collapse-toggle .chevron.folded {
+  transform: rotate(-90deg);
 }
 
 .runtime-body {
@@ -410,18 +1053,280 @@ async function copy(command: string) {
 
 .setup-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.9fr);
+  grid-template-columns: minmax(0, 1.6fr) minmax(320px, 0.9fr);
   gap: 20px;
   align-items: start;
 }
 
-.terminal-body {
+/* 文档 */
+
+.doc-layout {
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  min-height: 560px;
+}
+
+.doc-list {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  max-height: 680px;
+  padding: 10px;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+}
+
+.doc-empty {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 12px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.doc-empty strong {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
+.doc-empty .btn {
+  min-height: 26px;
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
+.doc-item {
+  display: grid;
+  gap: 1px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.doc-item:hover {
+  border-color: var(--line);
+  background: var(--bone);
+}
+
+.doc-item.active {
+  border-color: var(--line-strong);
+  background: var(--bone);
+  box-shadow: inset 2px 0 var(--clay);
+}
+
+.doc-name {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 540;
+}
+
+.doc-meta {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.doc-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
   padding: 12px;
 }
+
+.doc-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.doc-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
+.doc-toolbar-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.doc-toolbar-actions .btn,
+.inline-confirm .btn {
+  min-height: 28px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+.inline-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid #d9b9b0;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.doc-textarea {
+  flex: 1;
+  min-height: 420px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bone);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.65;
+  resize: vertical;
+}
+
+.doc-textarea:focus {
+  border-color: var(--clay);
+  background: var(--paper);
+  outline: none;
+}
+
+.doc-textarea:disabled {
+  color: var(--muted);
+}
+
+/* 遥操作 */
+
+.teleop-head-tags {
+  display: flex;
+  gap: 6px;
+}
+
+.teleop-body {
+  display: grid;
+  gap: 12px;
+}
+
+.teleop-form {
+  display: grid;
+  gap: 7px;
+}
+
+.teleop-safety {
+  display: grid;
+  gap: 8px;
+  margin-top: 0;
+}
+
+.teleop-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.teleop-actions .form-message {
+  margin-right: 0;
+}
+
+.teleop-facts {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bone);
+}
+
+.teleop-fact {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+
+.teleop-fact dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.teleop-fact dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+}
+
+.joint-grid {
+  display: grid;
+  gap: 4px;
+}
+
+.joint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.joint-row:last-child {
+  border-bottom: 0;
+}
+
+.joint-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.joint-keys {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.joint-buttons {
+  display: flex;
+  gap: 4px;
+}
+
+.joint-buttons .btn {
+  min-width: 30px;
+  min-height: 26px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+/* 快捷命令 */
 
 .quick-body {
   max-height: 620px;
   overflow-y: auto;
+}
+
+.quick-group {
+  display: grid;
+  gap: 8px;
 }
 
 .quick-group + .quick-group {
@@ -432,7 +1337,6 @@ async function copy(command: string) {
 
 .quick-label {
   display: block;
-  margin-bottom: 6px;
   color: var(--muted);
   font-size: 11px;
   letter-spacing: 0.04em;
@@ -440,15 +1344,34 @@ async function copy(command: string) {
 }
 
 .quick-item {
-  display: grid;
-  gap: 8px;
-  padding: 11px 0;
-  border-bottom: 1px solid var(--line);
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  text-align: left;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease;
 }
 
-.quick-item:last-child {
-  border-bottom: 0;
-  padding-bottom: 0;
+.quick-item:hover {
+  border-color: var(--line-strong);
+  background: var(--bone);
+}
+
+.quick-item:active {
+  background: var(--bone-deep);
+}
+
+.quick-hint {
+  position: absolute;
+  top: 9px;
+  right: 10px;
+  color: var(--muted);
+  font-size: 10px;
+  opacity: 0.6;
 }
 
 .quick-info {
@@ -458,6 +1381,7 @@ async function copy(command: string) {
 }
 
 .quick-title {
+  padding-right: 56px;
   font-size: 12.5px;
   font-weight: 580;
 }
@@ -481,20 +1405,23 @@ async function copy(command: string) {
   white-space: nowrap;
 }
 
-.quick-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.quick-actions .btn {
-  min-height: 28px;
-  padding: 5px 10px;
-  font-size: 11.5px;
+.quick-item:hover .quick-code {
+  background: var(--paper);
 }
 
 @media (max-width: 1080px) {
   .setup-layout {
     grid-template-columns: 1fr;
+  }
+
+  .doc-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .doc-list {
+    max-height: 220px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
   }
 }
 </style>

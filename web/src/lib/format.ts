@@ -3,6 +3,7 @@ export const actionLabels: Record<string, string> = {
   inspect: '数据集检查',
   train: '模型训练',
   inference: '模型推理',
+  remote: '远程推理',
   evaluate: '实验评估',
 }
 

@@ -1,8 +1,9 @@
-keys: ["observation.images.USB Camera"]
+keys:
+  - observation.images.video8
 devices:
-  "USB Camera":
+  video8:
     type: opencv
-    index_or_path: /dev/video6
+    index_or_path: /dev/video8
     width: 640
     height: 480
     fps: 30

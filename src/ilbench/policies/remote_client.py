@@ -1,0 +1,112 @@
+"""远端策略服务客户端。
+
+把本机观测 POST 给 HTTP 服务并取回动作；网络错误、非 2xx、非法 JSON 都转成
+``ok: false`` + 可读 message，调用方无需捕获裸异常。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+
+
+class RemoteClient:
+    def __init__(self, url, token: str = '', timeout_s: float = 10.0, opener=None):
+        self.url = str(url or '').strip().rstrip('/')
+        self.token = str(token or '')
+        self.timeout_s = float(timeout_s)
+        self._opener = opener or urllib.request.urlopen
+
+    def health_url(self) -> str:
+        """``.../predict`` 换成 ``.../health``，其余地址追加 ``/health``。"""
+        self._require_url()
+        if self.url.endswith('/predict'):
+            return self.url[: -len('/predict')] + '/health'
+        return self.url + '/health'
+
+    def ping(self):
+        started = time.perf_counter()
+        try:
+            response = self._send(self.health_url(), 'GET')
+        except ValueError as exc:
+            return {'ok': False, 'status': 0, 'latency_ms': 0.0, 'message': str(exc)}
+        latency = _latency_ms(started)
+        if not 200 <= response['status'] < 300:
+            return {'ok': False, 'status': response['status'], 'latency_ms': latency,
+                    'message': response['message']}
+        return {'ok': True, 'status': response['status'], 'latency_ms': latency, 'message': 'ok'}
+
+    def predict(self, observations: dict):
+        started = time.perf_counter()
+        if not isinstance(observations, dict):
+            return _failed_predict(0.0, 'observations 必须是映射（dict）')
+        try:
+            body = json.dumps({'observations': observations}).encode('utf-8')
+            response = self._send(self.url, 'POST', body)
+        except (ValueError, TypeError) as exc:
+            return _failed_predict(_latency_ms(started), f'观测无法序列化为 JSON：{exc}')
+        latency = _latency_ms(started)
+        if not 200 <= response['status'] < 300:
+            return _failed_predict(latency, response['message'])
+        try:
+            data = json.loads(response['body'] or b'null')
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            return _failed_predict(latency, f'响应不是合法 JSON：{exc}')
+        action = data.get('action') if isinstance(data, dict) else None
+        if not _is_number_list(action):
+            return {'ok': False, 'action': None, 'latency_ms': latency,
+                    'message': '响应缺少数字数组 action', 'raw': data}
+        return {'ok': True, 'action': [float(value) for value in action], 'latency_ms': latency,
+                'message': 'ok', 'raw': data}
+
+    def _require_url(self) -> None:
+        if not self.url:
+            raise ValueError('remote.url 未配置：请在 configs/remote/default.yaml 或请求体里填入远端服务地址')
+
+    def _send(self, url: str, method: str, body: bytes | None = None) -> dict:
+        self._require_url()
+        headers = {'Accept': 'application/json'}
+        if body is not None:
+            headers['Content-Type'] = 'application/json'
+        if self.token:
+            headers['Authorization'] = 'Bearer ' + self.token
+        request = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with self._opener(request, timeout=self.timeout_s) as response:
+                return {'status': int(getattr(response, 'status', 200)), 'body': response.read(),
+                        'message': 'ok'}
+        except urllib.error.HTTPError as exc:
+            detail = _error_detail(exc)
+            return {'status': int(exc.code), 'body': b'',
+                    'message': f'HTTP {exc.code} {exc.reason}{detail}'}
+        except urllib.error.URLError as exc:
+            return {'status': 0, 'body': b'', 'message': f'连接失败：{exc.reason}'}
+        except Exception as exc:
+            return {'status': 0, 'body': b'', 'message': f'请求失败：{type(exc).__name__}: {exc}'}
+
+
+def _failed_predict(latency: float, message: str) -> dict:
+    return {'ok': False, 'action': None, 'latency_ms': latency, 'message': message, 'raw': None}
+
+
+def _latency_ms(started: float) -> float:
+    return round((time.perf_counter() - started) * 1000, 3)
+
+
+def _is_number_list(value) -> bool:
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value)
+    )
+
+
+def _error_detail(exc: urllib.error.HTTPError) -> str:
+    """尽量带上服务端返回的错误正文，便于排查。"""
+    try:
+        text = exc.read().decode('utf-8', 'replace').strip()
+    except Exception:
+        return ''
+    return f': {text[:200]}' if text else ''

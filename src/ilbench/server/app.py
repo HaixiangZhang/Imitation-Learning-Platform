@@ -12,17 +12,23 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .. import __version__
 from ..paths import PROJECT_ROOT
 from .api import (
     routes_cameras,
     routes_config,
     routes_data,
+    routes_docs,
     routes_hardware,
+    routes_inference,
     routes_jobs,
+    routes_models,
     routes_runtime,
     routes_stream,
+    routes_teleop,
     routes_terminal,
 )
+from .services import teleop_service
 from .services.job_service import JobService
 
 logger = logging.getLogger('ilbench.server')
@@ -56,6 +62,10 @@ def _field_errors(exc: RequestValidationError) -> list[dict]:
 
 
 async def _shutdown(app: FastAPI) -> None:
+    try:
+        await asyncio.to_thread(teleop_service.get_session().stop)
+    except Exception:
+        logger.exception('failed to stop teleop session')
     jobs = getattr(app.state, 'jobs', None)
     if jobs is not None:
         try:
@@ -79,7 +89,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app(job_service: JobService | None = None) -> FastAPI:
-    app = FastAPI(title='Robot Learning Studio', version='1.2.0', lifespan=lifespan)
+    app = FastAPI(title='Robot Learning Studio', version=__version__, lifespan=lifespan)
     app.state.jobs = job_service or JobService()
 
     origins = [
@@ -106,10 +116,19 @@ def create_app(job_service: JobService | None = None) -> FastAPI:
     app.include_router(routes_terminal.router, prefix='/api')
     app.include_router(routes_cameras.router, prefix='/api')
     app.include_router(routes_hardware.router, prefix='/api')
+    app.include_router(routes_models.router, prefix='/api')
+    app.include_router(routes_inference.router, prefix='/api')
+    app.include_router(routes_docs.router, prefix='/api')
+    app.include_router(routes_teleop.router, prefix='/api')
 
     @app.get('/api/health')
     def health():
         return {'ok': True}
+
+    @app.get('/api/version')
+    def version():
+        """后端版本，前端据此判断静态资源是否落后于服务端。"""
+        return {'version': __version__}
 
     @app.exception_handler(ValueError)
     async def invalid_request(request: Request, exc: ValueError):
