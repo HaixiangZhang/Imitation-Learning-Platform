@@ -6,6 +6,7 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import camera_name
 from ilbench.config import wrap
 from ilbench.paths import PROJECT_ROOT
 from ilbench.server import runtime_info as runtime_module
@@ -50,7 +51,7 @@ def test_runtime_endpoint_reports_interpreter_and_packages(tmp_path):
     assert data['packages']['fastapi']
     assert data['gpu'] == {'available': False, 'devices': [], 'cuda': None, 'error': ''}
     assert isinstance(data['serial_ports'], list)
-    assert [camera['name'] for camera in data['cameras']] == ['USB Camera']
+    assert [camera['name'] for camera in data['cameras']] == [camera_name()]
 
 
 def test_missing_packages_are_reported_as_null(monkeypatch):

@@ -5,12 +5,14 @@ import shutil
 
 import pytest
 
+from conftest import camera_name
 from ilbench.config import load
 from ilbench.config.loader import validate
 from ilbench.config.validation import ConfigValidationError, collect_errors
 from ilbench.paths import CONFIG_DIR
 
 POLICIES = ('bc', 'act', 'smolvla', 'pi05', 'groot_n15')
+CAMERA = camera_name()
 
 
 def baseline():
@@ -55,9 +57,9 @@ def test_camera_devices_must_match_keys():
 
 def test_camera_device_fps_must_match_record_fps():
     config = baseline()
-    config['camera']['devices']['USB Camera']['fps'] = 25
+    config['camera']['devices'][CAMERA]['fps'] = 25
     errors = collect_errors(config)
-    assert [error['path'] for error in errors] == ['camera.devices.USB Camera.fps']
+    assert [error['path'] for error in errors] == [f'camera.devices.{CAMERA}.fps']
     assert errors[0]['value'] == 25
     assert errors[0]['expected'] == 'record.fps=30'
 
@@ -127,7 +129,7 @@ def test_validate_api_reports_cross_field_errors(tmp_path):
     )
     assert response.status_code == 400
     assert 'record.fps=24' in response.json()['error']
-    assert 'camera.devices.USB Camera.fps' in response.json()['error']
+    assert f'camera.devices.{CAMERA}.fps' in response.json()['error']
 
 
 def test_preview_reuses_the_same_validation(tmp_path, monkeypatch):

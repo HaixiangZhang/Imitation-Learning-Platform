@@ -4,11 +4,13 @@ pytest.importorskip('fastapi')
 
 from fastapi.testclient import TestClient
 
+from conftest import camera_name
 from ilbench.config import load
 from ilbench.server.app import create_app
 from ilbench.stream.service import StreamService
 
 JPEG = b'\xff\xd8\xff\xd9'
+CAMERA = camera_name()
 
 
 def test_info_lists_cameras():
@@ -16,21 +18,21 @@ def test_info_lists_cameras():
     assert info['enabled'] is True
     assert info['mode'] == 'local'
     assert info['transport'] == 'mjpeg'
-    assert [camera['name'] for camera in info['cameras']] == ['USB Camera']
+    assert [camera['name'] for camera in info['cameras']] == [CAMERA]
     assert info['remote']['enabled'] is False
 
 
 def test_push_ingest_and_snapshot():
     service = StreamService(load([]))
-    assert service.snapshot('USB Camera') is None
-    assert service.ingest('USB Camera', JPEG)['ok'] is True
-    assert service.snapshot('USB Camera') == JPEG
+    assert service.snapshot(CAMERA) is None
+    assert service.ingest(CAMERA, JPEG)['ok'] is True
+    assert service.snapshot(CAMERA) == JPEG
 
 
 def test_ingest_rejects_non_jpeg_and_unknown_camera():
     service = StreamService(load([]))
     with pytest.raises(ValueError, match='JPEG'):
-        service.ingest('USB Camera', b'not-a-frame')
+        service.ingest(CAMERA, b'not-a-frame')
     with pytest.raises(ValueError, match='unknown camera'):
         service.ingest('other', JPEG)
 
@@ -38,8 +40,8 @@ def test_ingest_rejects_non_jpeg_and_unknown_camera():
 def test_ingest_token():
     service = StreamService(load(['stream.ingest_token=secret']))
     with pytest.raises(ValueError, match='invalid stream token'):
-        service.ingest('USB Camera', JPEG, 'wrong')
-    assert service.ingest('USB Camera', JPEG, 'secret')['ok'] is True
+        service.ingest(CAMERA, JPEG, 'wrong')
+    assert service.ingest(CAMERA, JPEG, 'secret')['ok'] is True
 
 
 def test_invalid_mode_rejected():
@@ -76,11 +78,11 @@ def test_stream_api_round_trip():
     client = TestClient(create_app(), base_url='http://127.0.0.1')
     info = client.get('/api/stream')
     assert info.status_code == 200
-    assert info.json()['cameras'][0]['name'] == 'USB Camera'
+    assert info.json()['cameras'][0]['name'] == CAMERA
 
-    pushed = client.post('/api/stream/USB Camera/frames', content=JPEG)
+    pushed = client.post(f'/api/stream/{CAMERA}/frames', content=JPEG)
     assert pushed.status_code == 200
-    snapshot = client.get('/api/stream/USB Camera/snapshot')
+    snapshot = client.get(f'/api/stream/{CAMERA}/snapshot')
     assert snapshot.status_code == 200
     assert snapshot.headers['content-type'] == 'image/jpeg'
     assert snapshot.content == JPEG

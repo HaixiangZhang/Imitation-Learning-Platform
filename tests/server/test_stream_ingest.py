@@ -1,12 +1,13 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import camera_name
 from ilbench.config import load
 from ilbench.server.app import create_app
 from ilbench.stream.service import StreamService
 
 JPEG = b'\xff\xd8\xff\xd9'
-CAMERA = 'USB Camera'
+CAMERA = camera_name()
 
 
 def test_ingest_without_token_accepts_local_origin():
@@ -51,7 +52,7 @@ def test_info_has_no_warning_with_token():
 def test_api_ingest_enforces_origin():
     client = TestClient(create_app(), base_url="http://127.0.0.1")
     rejected = client.post(
-        '/api/stream/USB Camera/frames',
+        f'/api/stream/{CAMERA}/frames',
         content=JPEG,
         headers={'origin': 'https://evil.example'},
     )
@@ -59,7 +60,7 @@ def test_api_ingest_enforces_origin():
     assert 'ingest_token' in rejected.json()['error']
 
     accepted = client.post(
-        '/api/stream/USB Camera/frames',
+        f'/api/stream/{CAMERA}/frames',
         content=JPEG,
         headers={'origin': 'http://127.0.0.1:8765'},
     )

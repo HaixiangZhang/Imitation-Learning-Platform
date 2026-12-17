@@ -1,6 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import camera_name
 from ilbench.config import load, wrap
 from ilbench.hardware.dm_arm import feedback
 from ilbench.paths import CONFIG_DIR
@@ -11,6 +12,7 @@ from ilbench.server.services import preflight_service
 from ilbench.server.services.job_service import JobService
 
 BASE_URL = 'http://127.0.0.1'
+CAMERA = camera_name()
 
 
 @pytest.fixture
@@ -103,7 +105,7 @@ def test_preflight_ok_with_valid_overrides(client, monkeypatch, tmp_path):
             'config': {
                 'robot': {'args': {'port': str(port_a)}},
                 'teleoperator': {'args': {'port': str(port_b)}},
-                'camera': {'devices': {'USB Camera': {'index_or_path': str(video)}}},
+                'camera': {'devices': {CAMERA: {'index_or_path': str(video)}}},
             }
         },
     )
@@ -130,7 +132,7 @@ def test_preflight_accepts_dot_path_overrides(client, monkeypatch, tmp_path):
             'config': {
                 'robot.args': {'port': str(port_a)},
                 'teleoperator.args': {'port': str(port_b)},
-                'camera.devices': {'USB Camera': {'index_or_path': str(video)}},
+                'camera.devices': {CAMERA: {'index_or_path': str(video)}},
             }
         },
     )
@@ -171,11 +173,11 @@ def test_preflight_reports_missing_camera_node(client, monkeypatch, tmp_path):
 
     payload = client.post(
         '/api/hardware/preflight',
-        json={'config': {'camera': {'devices': {'USB Camera': {'index_or_path': str(missing)}}}}},
+        json={'config': {'camera': {'devices': {CAMERA: {'index_or_path': str(missing)}}}}},
     ).json()
     cameras = checks_of(payload)['cameras']
     assert cameras['ok'] is False
-    assert cameras['missing'] == [f'USB Camera={missing}']
+    assert cameras['missing'] == [f'{CAMERA}={missing}']
     assert payload['ok'] is False
 
 
@@ -205,7 +207,7 @@ def test_preflight_does_not_write_config(client, monkeypatch):
 
     client.post(
         '/api/hardware/preflight',
-        json={'config': {'camera': {'devices': {'USB Camera': {'width': 1280}}}}},
+        json={'config': {'camera': {'devices': {CAMERA: {'width': 1280}}}}},
     )
     assert camera_file.read_bytes() == before
 
