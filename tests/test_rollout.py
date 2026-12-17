@@ -7,6 +7,8 @@ from ilbench.config import load
 from ilbench.runtime import rollout as rollout_module
 from ilbench.runtime.rollout import rollout
 
+from conftest import camera_key, camera_name
+
 JOINTS = ('joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6', 'gripper')
 FRAME = b'\xff\xd8\xff\xd9'
 
@@ -19,7 +21,7 @@ class FakeArm:
 
     def get_observation(self):
         observation = {f'{name}.pos': value for name, value in zip(JOINTS, self.state)}
-        observation['USB Camera'] = FRAME
+        observation[camera_name()] = FRAME
         return observation
 
     def send_action(self, action):
@@ -67,7 +69,7 @@ def test_dry_run_records_actions_without_sending(tmp_path, arm):
     assert arm.disconnected is True
     assert seen[0]['state'] == [0.0] * len(JOINTS)
     assert seen[0]['images'] == {
-        'observation.images.USB Camera': base64.b64encode(FRAME).decode('ascii')
+        camera_key(): base64.b64encode(FRAME).decode('ascii')
     }
     written = json.loads((tmp_path / 'predictions.json').read_text())
     assert written['steps'] == 2
