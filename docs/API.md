@@ -549,6 +549,45 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 采集任务同样在启动 `lerobot-record` 前做这套关节反馈检查，缺失时直接报错并提示检查 24V 电源、CAN 线、串口和电机 ID；LeRobot 运行期的 “DM follower motor(s) did not respond” 错误不会被吞掉。
 
+## 文档
+
+环境准备页内嵌的文档阅读/编辑器只操作项目根 `docs/` 下一层的 Markdown 文件，不递归子目录，也不写其他路径。`name` 只允许 `[A-Za-z0-9._-]+\.md`，且解析后的绝对路径必须直接位于 `docs/` 内（`../`、绝对路径、指向 `docs/` 外的符号链接都返回 400）。
+
+### GET /api/docs
+
+按文件名排序列出 `docs/*.md`；`size` 为字节数，`modified` 为 epoch 秒。`docs/` 不存在时返回空列表。
+
+```json
+{"files": [{"name": "API.md", "size": 1234, "modified": 1797425000}]}
+```
+
+### GET /api/docs/{name}
+
+```json
+{"name": "API.md", "content": "# Studio API\n", "modified": 1797425000}
+```
+
+文档名非法返回 400，文件不存在返回 404。
+
+### POST /api/docs/{name}
+
+```json
+{"content": "# Studio API\n"}
+```
+
+保存前把原文件备份到 `var/docs-backups/<文件名>.<时间戳>`（目录不存在则创建），再用临时文件 + `os.replace` 原子替换，返回新的 `modified`：
+
+```json
+{
+  "ok": true,
+  "name": "API.md",
+  "modified": 1797425000,
+  "backup": "var/docs-backups/API.md.20261217-101500"
+}
+```
+
+`content` 不是字符串返回 422，超过 512KB 返回 400，目标文档不存在返回 404（不新建文件）。写入失败时保留原文件不动。
+
 ## 健康检查
 
 `GET /api/health` 返回 `{"ok": true}`。
