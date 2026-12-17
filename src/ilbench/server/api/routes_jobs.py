@@ -8,7 +8,7 @@ from ..deps import get_jobs, get_stream
 from ..jobs.logs import LogReader
 from ..services.job_service import JobService, build_command, open_terminal
 from ...stream.service import StreamService
-from .schemas import CommandRequest, GripperRequest, LaunchRequest, StopRequest
+from .schemas import CommandRequest, DeleteJobsRequest, GripperRequest, LaunchRequest, StopRequest
 from .schemas_jobs import JobDetailResponse, JobPage, JobResultResponse
 
 router = APIRouter(tags=['jobs'])
@@ -96,6 +96,14 @@ def gripper(ident: str, body: GripperRequest, service: JobService = Depends(get_
         return service.set_gripper(ident, body.command)
     except FileNotFoundError as exc:
         raise HTTPException(404, 'job not found') from exc
+
+
+@router.post('/jobs/delete')
+def delete_jobs(body: DeleteJobsRequest, service: JobService = Depends(get_jobs)):
+    """批量删除运行记录；运行中与不存在的任务分别跳过并给出原因。"""
+    if not body.ids:
+        raise ValueError('ids 不能为空')
+    return service.delete(body.ids)
 
 
 @router.get('/jobs/{ident}/result', response_model=JobResultResponse)

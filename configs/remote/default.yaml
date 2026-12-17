@@ -1,0 +1,6 @@
+# 远端推理服务：POST <url> 收到 {"observations": {...}}，返回 {"action": [...]}
+url: null
+token: ""
+timeout_s: 10.0
+# 留空表示发送 camera.keys 里的全部相机
+image_keys: []

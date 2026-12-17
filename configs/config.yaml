@@ -10,6 +10,7 @@ defaults:
   - logging: default
   - hub: default
   - stream: default
+  - remote: default
   - policy: bc # [POLICY]
   - _self_
 seed: 42

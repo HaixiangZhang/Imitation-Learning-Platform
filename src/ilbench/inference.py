@@ -10,7 +10,7 @@ from .data.quality import fingerprint
 
 def run(c):
     disable(c); require(c,'infer')
-    if c.inference.execute: raise ValueError('hardware execution is outside this hardware-independent release')
+    if c.inference.execute: raise ValueError('本地推理不支持真机下发，请使用远程推理（python -m ilbench.remote_inference）')
     ds=dataset(c); ids=set(split(ds,c)[c.inference.split]); predict=load_plugin(c).runtime(c)
     rows=[]; previous=None
     for i,e in enumerate(ds.hf_dataset['episode_index']):

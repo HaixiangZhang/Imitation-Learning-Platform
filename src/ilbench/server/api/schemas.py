@@ -2,7 +2,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-Action = Literal['record', 'inspect', 'train', 'inference', 'evaluate']
+Action = Literal['record', 'inspect', 'train', 'inference', 'evaluate', 'remote']
 GripperCommand = Literal['open', 'close', 'toggle']
 
 
@@ -37,6 +37,18 @@ class DatasetPreviewRequest(BaseModel):
 
 class StopRequest(BaseModel):
     id: str
+
+
+class DeleteJobsRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+
+
+class RemoteSettingsRequest(BaseModel):
+    """远端推理服务的连接参数；缺省字段回落到 configs/remote/default.yaml。"""
+
+    url: str | None = None
+    token: str | None = None
+    timeout_s: float | None = Field(default=None, gt=0)
 
 
 class ConfigPreviewRequest(BaseModel):

@@ -1,5 +1,7 @@
 import json
 import logging
+import re
+import shutil
 from pathlib import Path
 
 from ...paths import JOBS_DIR
@@ -7,6 +9,7 @@ from ...paths import JOBS_DIR
 logger = logging.getLogger('ilbench.server.store')
 
 REQUIRED_FIELDS = ('id', 'action', 'status', 'created', 'output')
+IDENT = re.compile(r'[A-Za-z0-9._-]+')
 
 
 class JobStore:
@@ -15,9 +18,18 @@ class JobStore:
         self.root.mkdir(parents=True, exist_ok=True)
 
     def folder(self, ident: str) -> Path:
-        if not ident or ident in ('.', '..') or '/' in ident or '\\' in ident:
+        if not isinstance(ident, str) or not IDENT.fullmatch(ident) or ident in ('.', '..'):
             raise ValueError('invalid job id')
         return self.root / ident
+
+    def delete(self, ident: str) -> None:
+        """只删除 ``root/<ident>`` 整个目录；越界或不存在都不动别的文件。"""
+        target = self.folder(ident).resolve()
+        if target.parent != self.root.resolve():
+            raise ValueError(f'job {ident} resolves outside the jobs root')
+        if not target.is_dir():
+            raise FileNotFoundError(f'job {ident} has no directory')
+        shutil.rmtree(target)
 
     def write(self, job: dict) -> None:
         folder = self.folder(job['id'])
