@@ -4,4 +4,4 @@
 ``tests/server/test_version.py`` 会校验三者相同。
 """
 
-__version__ = '1.4.0'
+__version__ = '1.5.0'
