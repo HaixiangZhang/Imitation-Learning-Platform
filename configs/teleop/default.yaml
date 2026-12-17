@@ -1,0 +1,6 @@
+# 遥操作会话
+mode: leader          # leader（主臂）| keyboard（键盘）默认值
+rate_hz: 20           # 主臂跟随频率
+execute: false        # 默认只读演练，不驱动电机
+step: 0.02            # 键盘每次步进（关节单位）
+max_delta: 0.05       # 单次动作最大变化量

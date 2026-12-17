@@ -576,7 +576,6 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ```
 
 保存前把原文件备份到 `var/docs-backups/<文件名>.<时间戳>`（目录不存在则创建），再用临时文件 + `os.replace` 原子替换，返回新的 `modified`：
-
 ```json
 {
   "ok": true,
@@ -587,6 +586,65 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ```
 
 `content` 不是字符串返回 422，超过 512KB 返回 400，目标文档不存在返回 404（不新建文件）。写入失败时保留原文件不动。
+
+
+## 遥操作
+
+环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）和 `keyboard`（键盘步进）两种模式，参数来自 `configs/teleop/default.yaml`（`mode`、`rate_hz`、`execute`、`step`、`max_delta`）。整个服务进程共用一个会话（`server/services/teleop_service.py`），同一时间只能有一个。
+
+任何 `start` 都必须带 `confirm: true`；`execute` 只是决定是否真的打开串口驱动电机。`execute: false` 是默认的演练模式，只维护会话状态并记录动作，不打开串口、不下发电机指令。
+
+### POST /api/teleop/start
+
+```json
+{"mode": "keyboard", "execute": false, "confirm": true}
+```
+
+`mode` 省略时取配置里的 `teleop.mode`；只接受 `leader` / `keyboard`，其他值返回 422。
+```json
+{
+  "ok": true,
+  "active": true,
+  "mode": "keyboard",
+  "started_at": 1797498116.3550465,
+  "execute": false,
+  "message": "keyboard 遥操作演练中，未打开串口、未驱动电机"
+}
+```
+
+`started_at` 是 Unix 时间戳（秒）。`confirm` 不是 `true` 时返回 400，错误信息会说明该操作会驱动真实机械臂。`execute: true` 时先做 `preflight_ports` 串口预检，再按模式打开设备：始终打开从臂，`leader` 模式额外打开主臂并启动 `rate_hz` 频率的后台跟随线程，把主臂动作按 `safety` 限位和 `teleop.max_delta` 裁剪后下发从臂。串口预检或设备连接失败返回 400/500，会话会先 `stop` 再抛错，不会留下使能的电机。
+
+### POST /api/teleop/stop
+
+停止跟随线程、尽力失能电机并断开主从臂串口，幂等。
+
+```json
+{"ok": true, "active": false}
+```
+
+### GET /api/teleop/status
+
+```json
+{"active": false, "mode": null, "started_at": null, "execute": false, "last_action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "last_error": null}
+```
+
+`last_action` 是最近一次成功下发的 7 维动作（`joint_1..6` + `gripper`），`last_error` 是最近一次跟随或断开的错误。服务进程退出时会自动 `stop` 当前会话。
+
+### POST /api/teleop/step
+
+只在 `keyboard` 模式且会话 `active` 时可用，其他情况返回 400。
+
+```json
+{"joints": {"0": 0.02, "6": -0.1}}
+```
+
+键是 `0..6` 的关节下标（字符串数字），值是该关节的增量。服务端以从臂当前位置（dry-run 用初始零位）为基准，按 `teleop.max_delta`、`safety.max_delta` 和 `safety.lower/upper` 裁剪后下发，返回裁剪后的动作：
+
+```json
+{"ok": true, "action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "message": "已下发 7 维动作"}
+```
+
+非法关节下标（如 `"7"`、`"joint_1"`）返回 400。
 
 ## 健康检查
 

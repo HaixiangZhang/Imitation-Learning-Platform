@@ -2,6 +2,7 @@ defaults:
   - robot: dm_follower
   - camera: dm_arm
   - teleoperator: dm_leader
+  - teleop: default
   - task: pick_place
   - record: default
   - dataset: default
