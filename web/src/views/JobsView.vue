@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '../api/client'
+import { deleteJobs } from '../api/jobs'
 import type { GripperCommand } from '../api/types'
 import type { JobDetailData, JobFilters, JobPage, JobResultEnvelope } from '../api/types/job'
 import { openJobStream } from '../api/stream'
@@ -36,6 +37,10 @@ const jobs = computed(() => page.value.items)
 const pageCount = computed(() => Math.max(1, Math.ceil(page.value.total / PAGE_SIZE)))
 const pageNumber = computed(() => pageIndex.value + 1)
 
+const checkedIds = ref<string[]>([])
+const deleting = ref(false)
+const confirmingDelete = ref(false)
+
 let closeStream: (() => void) | null = null
 let detailTimer: number | null = null
 let listTimer: number | null = null
@@ -66,6 +71,8 @@ async function loadJobs() {
       return
     }
     page.value = data
+    const visible = new Set(data.items.map((item) => item.id))
+    checkedIds.value = checkedIds.value.filter((id) => visible.has(id))
   } catch (cause) {
     toast.push('error', errorMessage(cause))
   }
@@ -175,6 +182,42 @@ async function goPage(next: number) {
   await loadJobs()
 }
 
+function toggleChecked(id: string) {
+  checkedIds.value = checkedIds.value.includes(id)
+    ? checkedIds.value.filter((item) => item !== id)
+    : [...checkedIds.value, id]
+}
+
+function toggleAll(checked: boolean) {
+  const ids = jobs.value.filter((job) => job.status !== 'running').map((job) => job.id)
+  checkedIds.value = checked
+    ? ids
+    : checkedIds.value.filter((id) => !ids.includes(id))
+}
+
+async function confirmDelete() {
+  if (!checkedIds.value.length || deleting.value) return
+  deleting.value = true
+  try {
+    const result = await deleteJobs(checkedIds.value)
+    const deleted = result.deleted ?? []
+    const skippedRunning = (result.skipped ?? []).some((item) => item.reason === 'running')
+    if (deleted.length) toast.push('ok', `已删除 ${deleted.length} 条运行记录`)
+    if (skippedRunning) toast.push('info', '运行中的任务已跳过')
+    confirmingDelete.value = false
+    checkedIds.value = checkedIds.value.filter((id) => !deleted.includes(id))
+    if (deleted.includes(selectedId.value)) {
+      selectedId.value = ''
+      await router.replace({ path: '/jobs' })
+    }
+    await loadJobs()
+  } catch (cause) {
+    toast.push('error', errorMessage(cause))
+  } finally {
+    deleting.value = false
+  }
+}
+
 const gripperLabels: Record<GripperCommand, string> = {
   open: '张开',
   close: '闭合',
@@ -273,10 +316,41 @@ onUnmounted(() => {
           :pages="pageCount"
           :filters="filters"
           :policies="studio.policies"
+          :checked="checkedIds"
           @select="selectJob"
           @update:filters="applyFilters"
           @update:page="goPage"
-        />
+          @toggle="toggleChecked"
+          @toggle-all="toggleAll"
+        >
+          <template #toolbar>
+            <button
+              class="btn danger delete-btn"
+              type="button"
+              :disabled="!checkedIds.length || deleting"
+              @click="confirmingDelete = true"
+            >
+              {{ deleting ? '正在删除…' : `删除选中（${checkedIds.length}）` }}
+            </button>
+            <div v-if="confirmingDelete && checkedIds.length" class="delete-confirm">
+              <span>
+                会删除 <code>var/jobs/&lt;id&gt;</code> 目录且不可恢复，确认删除
+                {{ checkedIds.length }} 条运行记录？
+              </span>
+              <button class="btn danger" type="button" :disabled="deleting" @click="confirmDelete">
+                确认删除
+              </button>
+              <button
+                class="btn ghost"
+                type="button"
+                :disabled="deleting"
+                @click="confirmingDelete = false"
+              >
+                取消
+              </button>
+            </div>
+          </template>
+        </JobList>
       </div>
     </section>
 
@@ -301,6 +375,37 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.delete-btn {
+  min-height: 28px;
+  padding: 5px 9px;
+  font-size: 11.5px;
+}
+
+.delete-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #d9b9b0;
+  border-radius: 7px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.delete-confirm code {
+  font-family: var(--font-mono);
+}
+
+.delete-confirm .btn {
+  min-height: 26px;
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
 .jobs-layout {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
