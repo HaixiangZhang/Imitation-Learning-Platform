@@ -1,4 +1,4 @@
-# Robot Learning Studio v1.5.0 使用说明
+# Robot Learning Studio v1.5.1 使用说明
 
 本文依据当前源码编写，区分已实现功能和待开发功能。默认接入 DM 单从臂 + Dynamixel 主臂；其他硬件通过切换 `robot`、`teleoperator` 配置组接入，真机在线控制仍以显式 opt-in 为前提。页面与接口细节见 [STUDIO.md](STUDIO.md)、[API.md](API.md)。
 
@@ -10,7 +10,7 @@
 conda create -n lerobot python=3.12 -y
 conda activate lerobot
 pip install -e '.[robot,test,server]'
-PYTHONPATH=src pytest -q          # 当前 289 passed
+PYTHONPATH=src pytest -q          # 当前 319 passed
 lerobot-record --help
 lerobot-train --help
 python -c 'import torch; print(torch.cuda.is_available())'
@@ -170,7 +170,7 @@ python -m ilbench.remote_inference \
   inference.execute=true inference.confirm_execute=true inference.max_steps=50
 ```
 
-工作台「模型推理」页切到「远程推理」后可先点「连通性测试」（`POST /api/inference/remote/ping`，按 `<url>/health` 探测）和「单帧预测」（`POST /api/inference/remote/predict`，只验证协议，不驱动机械臂），确认无误再用 `action=remote` 启动任务。`remote.url` 未配置、或 `execute=true` 但缺 `confirm_execute=true` 都会在启动前被拒绝。产物与本地推理一致：`predictions.json` + `result.json`。
+工作台「模型推理」页切到「远程推理」后可先点「连通性测试」（`POST /api/inference/remote/ping`，按 `<url>/health` 探测）和「单帧预测」（`POST /api/inference/remote/predict`，确认后只读采集真实关节和图像并发给远端，不驱动机械臂），确认无误再用 `action=remote` 启动任务。`remote.url` 未配置、或 `execute=true` 但缺 `confirm_execute=true` 都会在启动前被拒绝。产物与本地推理一致：`predictions.json` + `result.json`。
 
 ## 7. 遥操作（主臂 / 键盘）
 
@@ -273,7 +273,7 @@ python -m ilbench.evaluate trials.json
 
 ## 14. 当前限制
 
-本文根据源码检查编写，没有重新执行 GPU 或真机实验。当前回归测试（289 passed）通过，但不能替代真实 LeRobot 数据和原生模型验证。已接入 DM 机械臂驱动、标定、CLI 与 Web 遥操作、只读硬件检查、采集前预检、安全限位、夹爪命令通道、采集后自动质量检查、相机扫描/绑定、统一 `result.json`、远程推理与真机下发门禁。
+本文根据源码检查编写，没有重新执行 GPU 或真机实验。当前回归测试（319 passed）通过，但不能替代真实 LeRobot 数据和原生模型验证。已接入 DM 机械臂驱动、标定、CLI 与 Web 遥操作、只读硬件检查、采集前预检、安全限位、夹爪命令通道、采集后自动质量检查、相机扫描/绑定、统一 `result.json`、远程推理与真机下发门禁。
 
 仍未实现：BC 归一化、原生统一验证/续训、自动实验报告、本地推理的真机下发（只有远程推理支持 `execute`）、运行对比与多 seed 批量实验。本文的建议参数及未来功能不代表已经实现。
 

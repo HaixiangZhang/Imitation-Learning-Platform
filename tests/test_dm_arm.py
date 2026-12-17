@@ -137,3 +137,165 @@ def test_dm_classes_register_with_lerobot():
 
     assert "ilbench_dm_follower" in RobotConfig.get_known_choices()
     assert "ilbench_dm_leader" in TeleoperatorConfig.get_known_choices()
+
+
+def test_can_read_request_matches_dm_usb_adapter(monkeypatch):
+    from ilbench.hardware.dm_arm.can import Motor, MotorBus, MotorParam, MotorType
+
+    writes = []
+
+    class Serial:
+        is_open = True
+
+        def write(self, data):
+            writes.append(data)
+
+        def read_all(self):
+            return bytes.fromhex("aa 11 00 11 00 00 00 01 00 33 0a 02 00 00 00 55")
+
+    bus = MotorBus("fake")
+    bus._serial = Serial()
+    motor = Motor(MotorType.DM4340, 1, 0x11)
+    bus.add_motor(motor)
+    monkeypatch.setattr("ilbench.hardware.dm_arm.can.time.sleep", lambda _: None)
+    assert bus.read_motor_param(motor, MotorParam.CTRL_MODE) == 2
+    assert writes == [bytes.fromhex(
+        "55 aa 1e 03 01 00 00 00 0a 00 00 00 00 ff 07 00 00 00 08 00 00 "
+        "01 00 33 0a 00 00 00 00 00"
+    )]
+
+
+def test_missing_feedback_must_not_be_reported_as_zero():
+    from ilbench.hardware.dm_arm.can import Motor, MotorBus, MotorType
+
+    bus = MotorBus("fake", timeout=0)
+    motor = Motor(MotorType.DM4340, 1, 0x11)
+    bus.refresh_motor_status = lambda m: None
+    with pytest.raises(RuntimeError, match="joint_1"):
+        bus.refresh_positions({"joint_1": motor})
+
+
+@pytest.fixture
+def fake_dm_bus(monkeypatch):
+    pytest.importorskip("lerobot")
+    from ilbench.hardware.dm_arm import robot
+    from ilbench.hardware.dm_arm.config import DMFollowerConfig
+
+    class Bus:
+        is_open = False
+
+        def __init__(self):
+            self.disabled = []
+            self.enabled = []
+
+        def connect(self):
+            self.is_open = True
+
+        def close(self):
+            self.is_open = False
+
+        def add_motor(self, motor):
+            pass
+
+        def refresh_positions(self, motors):
+            for motor in motors.values():
+                motor.update_state(0.0, 0.0, 0.0)
+
+        def refresh_motor_status(self, motor):
+            pass
+
+        def read_motor_param(self, motor, param):
+            return 2
+
+        def switch_control_mode(self, motor, mode):
+            return motor.slave_id != 3
+
+        def enable(self, motor):
+            self.enabled.append(motor.slave_id)
+
+        def disable(self, motor):
+            self.disabled.append(motor.slave_id)
+
+    bus = Bus()
+    monkeypatch.setattr(robot, "MotorBus", lambda *args: bus)
+    monkeypatch.setattr(robot.time, "sleep", lambda _: None)
+    return robot.DMFollower(DMFollowerConfig(port="fake")), bus
+
+
+def test_read_only_follower_never_controls_motors(fake_dm_bus):
+    follower, bus = fake_dm_bus
+    follower.connect(read_only=True)
+    assert follower.get_observation()["joint_1.pos"] == 0
+    with pytest.raises(RuntimeError, match="只读"):
+        follower.send_action({})
+    follower.disconnect()
+    assert not bus.enabled and not bus.disabled and not bus.is_open
+
+
+def test_partial_enable_failure_disables_before_close(fake_dm_bus):
+    follower, bus = fake_dm_bus
+    with pytest.raises(RuntimeError, match="joint_3"):
+        follower.connect()
+    assert bus.enabled == [1, 2]
+    assert set(bus.enabled) <= set(bus.disabled)
+    assert not bus.is_open
+
+
+@pytest.mark.parametrize("failure", ["missing", "timeout", "invalid", None])
+def test_leader_validates_positions_before_any_register_write(monkeypatch, failure):
+    pytest.importorskip("lerobot")
+    from ilbench.hardware.dm_arm import teleoperator
+    from ilbench.hardware.dm_arm.config import DMLeaderConfig
+
+    calls = []
+
+    class Bus:
+        is_connected = False
+
+        def __init__(self, port, motors):
+            self.motors = motors
+
+        def connect(self, handshake):
+            assert handshake is False
+            self.is_connected = True
+
+        def set_baudrate(self, baudrate):
+            calls.append(("baudrate", baudrate))
+
+        def sync_read(self, data_name, normalize):
+            assert data_name == "Present_Position" and not normalize
+            calls.append("read")
+            if failure == "timeout":
+                raise TimeoutError("no response")
+            positions = {name: 2048 for name in self.motors}
+            if failure == "missing":
+                positions.pop("joint_6")
+            if failure == "invalid":
+                positions["joint_6"] = float("nan")
+            return positions
+
+        def disable_torque(self):
+            calls.append("disable")
+
+        def configure_motors(self):
+            calls.append("configure")
+
+        def disconnect(self, disable_torque):
+            calls.append(("close", disable_torque))
+            self.is_connected = False
+
+    monkeypatch.setattr(teleoperator, "DynamixelMotorsBus", Bus)
+    config = DMLeaderConfig(port="fake-leader", has_gripper=False)
+    leader = teleoperator.DMLeader(config)
+    expected = [("baudrate", config.baudrate), "read"]
+    if failure:
+        with pytest.raises(RuntimeError, match=f"fake-leader @ {config.baudrate}") as error:
+            leader.connect()
+        if failure != "timeout":
+            assert "joint_6 (ID 6)" in str(error.value)
+        assert calls == [*expected, ("close", False)]
+    else:
+        leader.connect()
+        leader.disconnect()
+        assert calls == [*expected, "disable", "configure", ("close", True)]
+    assert not leader.is_connected

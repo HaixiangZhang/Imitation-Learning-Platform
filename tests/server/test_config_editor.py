@@ -36,7 +36,7 @@ def test_workspace_maps_sources(client):
     assert port['file'] == 'configs/robot/dm_follower.yaml'
     assert port['local_path'] == 'args.port'
     assert port['line'] == 4
-    assert port['value'] == '/dev/com-7-tty'
+    assert port['value'] == resolve('bc')[0]['robot']['args']['port']
     assert port['shared'] is True
 
     assert params['train.steps']['file'] == 'configs/train/bc.yaml'
@@ -321,3 +321,58 @@ def test_impact(client):
     data = client.get('/api/config/impact', params={'path': 'configs/dataset/default.yaml'}).json()
     assert data['shared'] is True
     assert 'bc' in data['policies']
+
+
+@pytest.mark.parametrize('content, path, value, expected', [
+    ('# 说明\nsteps:   50   # keep\nlist: [1,2,3]', 'steps', 500, 'steps:   500   # keep'),
+    ("name: 'old'  # 保留\r\nitems: [x,y]\r\n", 'name', 'new', "name: 'new'  # 保留"),
+    ('items: [old,next]\n', 'items.0', 'a,b', 'items: ["a,b",next]'),
+    ('items: [1,2,  3]  # keep\nname: "x"\n', 'items.1', 42, 'items: [1,42,  3]  # keep'),
+])
+def test_patch_changes_only_target_scalar(client, content, path, value, expected):
+    updated = config_editor_service.patch('train/bc.yaml', path, value, content)['content']
+    original = next(line for line in content.splitlines() if line.startswith(path.split('.')[0] + ':'))
+    assert updated == content.replace(original, expected)
+
+
+def test_workspace_cache_and_failure_isolation(client, monkeypatch):
+    editor = config_editor_service
+    calls = []
+    compose = editor._compose
+
+    def counted(policy, drafts):
+        calls.append(policy)
+        return compose(policy, drafts)
+
+    monkeypatch.setattr(editor, '_compose', counted)
+    first = editor.workspace('bc')
+    first['config']['train']['steps'] = -1
+    assert editor.preview('bc')['config']['train']['steps'] > 0
+    assert editor.impact('dataset/default.yaml')['shared']
+    assert calls == editor.policies()
+    path = editor.CONFIG_DIR / 'train' / 'act.yaml'
+    original = path.read_text()
+    path.write_text('steps: [')
+    data = editor.workspace('bc')
+    assert 'train/act.yaml' in data['policy_errors']['act']
+    assert 'act' not in editor.impact('dataset/default.yaml')['policies']
+    assert editor.preview('bc')['policy_errors'] == data['policy_errors']
+    with pytest.raises(ValueError, match='act'):
+        editor.workspace('act')
+    path.write_text(original)
+    assert not editor.workspace('act')['policy_errors']
+    assert 'act' in editor.impact('dataset/default.yaml')['policies']
+    assert len(calls) == 3 * len(editor.policies())
+
+
+def test_workspace_hides_credentials_and_blocks_raw_execution_changes(client):
+    remote = config_editor_service.CONFIG_DIR / 'remote/default.yaml'
+    remote.write_text(remote.read_text().replace('token: ""', 'token: fixture-sensitive'))
+    response = client.get('/api/config/workspace')
+    assert response.status_code == 200
+    assert 'fixture-sensitive' not in response.text
+    assert 'fixture-sensitive' not in client.post('/api/config/preview', json={}).text
+    files = {f['path']: f for f in response.json()['files']}
+    item = files['configs/inference/bc.yaml']
+    item['content'] = item['content'].replace('execute: false', 'execute: true')
+    assert client.post('/api/config/save', json={'files': [item]}).status_code == 400

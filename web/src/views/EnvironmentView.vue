@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import PageHeader from '../components/PageHeader.vue'
 import { listDocs, readDoc, saveDoc } from '../api/docs'
-import { fetchTeleopStatus, startTeleop, stepTeleop, stopTeleop } from '../api/teleop'
+import { checkTeleop, fetchTeleopStatus, startTeleop, stepTeleop, stopTeleop } from '../api/teleop'
 import type { DocFile } from '../api/types/docs'
 import type { TeleopMode, TeleopStatus } from '../api/types/teleop'
 import { useToast } from '../composables/useToast'
@@ -119,8 +119,8 @@ const groups = computed(() => [
       },
       {
         title: '遥操作',
-        description: '主臂带动从臂（会驱动真实机械臂，需在终端追加 --yes）',
-        command: 'PYTHONPATH=src python tests/hardware/teleop_probe.py --execute',
+        description: '只读主臂并显示拟下发动作，不连接从臂',
+        command: 'PYTHONPATH=src python tests/hardware/teleop_probe.py',
       },
     ],
   },
@@ -367,6 +367,7 @@ const teleopMode = ref<TeleopMode>('leader')
 const teleopConfirmed = ref(false)
 const teleopDryRun = ref(true)
 const teleopExecuteConfirm = ref(false)
+const teleopChecking = ref(false)
 const teleopStarting = ref(false)
 const teleopStopping = ref(false)
 const teleopStepPending = ref(false)
@@ -389,6 +390,7 @@ const teleopNeedsExecuteConfirm = computed(
 )
 const canStart = computed(
   () =>
+    !teleopChecking.value &&
     !teleopStarting.value &&
     !teleopStopping.value &&
     !teleopActive.value &&
@@ -428,7 +430,8 @@ async function refreshStatus() {
   try {
     teleopStatus.value = await fetchTeleopStatus()
     if (teleopStatus.value?.step) teleopStep.value = teleopStatus.value.step
-    teleopError.value = ''
+    if (teleopError.value.startsWith('状态读取失败')) teleopError.value = ''
+    if (!teleopStatus.value.active && teleopStatus.value.last_error) teleopMessage.value = ''
   } catch (cause) {
     teleopError.value = `状态读取失败：${errorMessage(cause)}`
   } finally {
@@ -451,6 +454,22 @@ function stopTicking() {
   if (tickTimer !== undefined) {
     window.clearInterval(tickTimer)
     tickTimer = undefined
+  }
+}
+
+async function diagnoseTeleop() {
+  teleopChecking.value = true
+  teleopError.value = ''
+  teleopMessage.value = ''
+  try {
+    const result = await checkTeleop(teleopMode.value)
+    const text = result.checks.map(item => item.message).join('。')
+    if (result.ok) teleopMessage.value = text
+    else teleopError.value = text
+  } catch (cause) {
+    teleopError.value = errorMessage(cause)
+  } finally {
+    teleopChecking.value = false
   }
 }
 
@@ -538,7 +557,12 @@ function detachKeyboard() {
 
 watch(teleopActive, (active) => {
   if (active) startTicking()
-  else stopTicking()
+  else {
+    stopTicking()
+    teleopConfirmed.value = false
+    teleopDryRun.value = true
+    teleopExecuteConfirm.value = false
+  }
 })
 
 watch(
@@ -799,8 +823,8 @@ onBeforeUnmount(() => {
         <header class="panel-head">
           <span class="panel-title">遥操作</span>
           <div class="teleop-head-tags">
-            <span v-if="teleopActive" class="tag" :data-kind="teleopExecute ? 'policy' : 'shared'">
-              {{ teleopExecute ? '真机执行' : '演练' }}
+            <span v-if="teleopActive" class="tag" :data-kind="teleopStatus?.execute ? 'policy' : 'shared'">
+              {{ teleopStatus?.execute ? '真机执行' : '演练' }}
             </span>
           </div>
         </header>
@@ -810,7 +834,7 @@ onBeforeUnmount(() => {
             <div class="teleop-form">
               <span class="group-label">模式</span>
               <label class="check-row">
-                <input v-model="teleopMode" type="radio" value="leader" :disabled="teleopStarting" />
+                <input v-model="teleopMode" type="radio" value="leader" :disabled="teleopStarting || teleopChecking" />
                 <span>主臂遥操作</span>
               </label>
               <label class="check-row">
@@ -818,7 +842,7 @@ onBeforeUnmount(() => {
                   v-model="teleopMode"
                   type="radio"
                   value="keyboard"
-                  :disabled="teleopStarting"
+                  :disabled="teleopStarting || teleopChecking"
                 />
                 <span>键盘遥操作</span>
               </label>
@@ -826,17 +850,17 @@ onBeforeUnmount(() => {
 
             <div class="safety-line teleop-safety">
               <label class="check-row">
-                <input v-model="teleopConfirmed" type="checkbox" :disabled="teleopStarting" />
+                <input v-model="teleopConfirmed" type="checkbox" :disabled="teleopStarting || teleopChecking" />
                 <span>我已确认现场安全、急停可用</span>
               </label>
               <label class="check-row">
-                <input v-model="teleopDryRun" type="checkbox" :disabled="teleopStarting" />
+                <input v-model="teleopDryRun" type="checkbox" :disabled="teleopStarting || teleopChecking" />
                 <span>演练（不下发电机）</span>
               </label>
             </div>
 
             <div v-if="teleopNeedsExecuteConfirm" class="inline-confirm">
-              <span>取消演练后会把动作下发给从臂，请再确认一次。</span>
+              <span>真机启动时从臂会使能，夹爪会自动回零。请确认夹爪和机械臂周围无人、无障碍物。</span>
               <div class="inline-actions">
                 <button class="btn danger" type="button" @click="teleopExecuteConfirm = true">
                   确认要驱动真实机械臂
@@ -847,6 +871,10 @@ onBeforeUnmount(() => {
           </template>
 
           <div class="teleop-actions">
+            <button v-if="!teleopActive" class="btn" type="button"
+              :disabled="teleopStarting || teleopChecking" @click="diagnoseTeleop">
+              {{ teleopChecking ? '检查中…' : '只读检查连接' }}
+            </button>
             <button
               v-if="!teleopActive"
               class="btn"

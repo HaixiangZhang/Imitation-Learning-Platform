@@ -1,5 +1,8 @@
+import type { MetricPoint } from './types'
+
 export interface StreamHandlers {
   onChunk: (chunk: string) => void
+  onMetrics?: (points: MetricPoint[]) => void
   onEnd: (status: string) => void
   onError?: () => void
 }
@@ -16,6 +19,7 @@ export function openJobStream(id: string, offset: number, handlers: StreamHandle
   }
 
   source.onmessage = (event) => {
+    if (closed) return
     try {
       const data = JSON.parse(event.data) as { chunk?: string }
       if (data.chunk) handlers.onChunk(data.chunk)
@@ -24,7 +28,14 @@ export function openJobStream(id: string, offset: number, handlers: StreamHandle
     }
   }
 
+  source.addEventListener('metrics', (event) => {
+    if (closed) return
+    const points = JSON.parse((event as MessageEvent).data)
+    if (Array.isArray(points)) handlers.onMetrics?.(points)
+  })
+
   source.addEventListener('end', (event) => {
+    if (closed) return
     try {
       const data = JSON.parse((event as MessageEvent).data) as { status?: string }
       handlers.onEnd(data.status || 'unknown')

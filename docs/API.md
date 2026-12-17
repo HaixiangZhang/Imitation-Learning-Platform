@@ -2,7 +2,7 @@
 
 服务默认监听 `http://127.0.0.1:8765`，所有业务接口位于 `/api`。OpenAPI 文档在 `/docs`，原始 schema 在 `/openapi.json`。
 
-当前共 **47 个 HTTP 接口 + 1 个 WebSocket**，按分组：配置、数据集、产物、任务、视频流、相机、模型检测、硬件预检、文档、遥操作、运行时与健康检查。
+当前共 **48 个 HTTP 接口 + 1 个 WebSocket**，按分组：配置、数据集、产物、任务、视频流、相机、模型检测、硬件预检、文档、遥操作、运行时与健康检查。
 
 错误统一返回：
 
@@ -67,12 +67,13 @@
 
 ### GET /api/config/workspace?policy=bc
 
-返回配置组合视图，供配置中心定位源码：
+返回配置组合视图，供配置中心定位源码。工作区、预览和影响查询共用按 YAML 文件状态失效的磁盘组合缓存，未保存的草稿单独组合。若其他策略无法组合，`policy_errors` 按策略名返回错误，影响范围仅统计组合成功的策略。直接加载损坏的策略会返回 400。
 
 ```json
 {
   "policy": "bc",
   "policies": ["act", "bc"],
+  "policy_errors": {},
   "config": {},
   "params": [
     {
@@ -258,7 +259,13 @@
 
 ### GET /api/jobs/{id}
 
-返回任务详情：
+新任务在 `job.json` 和 API 的 `job` 对象中记录以下启动信息，旧任务可能没有这些字段。
+
+- `git_commit` 是启动时的 Git HEAD，无法读取时为 `null`。未提交的改动不包含在提交号中。
+- `config_hash` 是按最终命令参数解析并脱敏后的配置快照 SHA-256，包含任务专属的输出路径。
+- `dataset_fingerprint` 是启动时数据集 `meta/` 的指纹。评估任务记录 trials 文件的 SHA-256。远程推理或输入不可用时为 `null`。采集完成后的数据指纹见 `result.json` 的 `dataset.fingerprint`。
+
+任务详情示例
 
 ```json
 {
@@ -286,7 +293,7 @@
 
 ### GET /api/jobs/{id}/logs?offset=0
 
-SSE 日志流。`offset` 是已经读取的字节数，避免重复发送。
+SSE 日志流。指标文件变化时，`event: metrics` 返回末尾 60,000 字节内可解析的指标数组。结束后通过详情接口读取完整指标。`offset` 是已经读取的字节数，避免重复发送。
 
 ```text
 data: {"chunk": "..."}
@@ -331,15 +338,15 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 
 ### POST /api/inference/remote/predict
 
-把一次观测转发给远端服务，用于页面上的单帧连通性测试。
+传入 `observations` 时直接转发。页面单帧预测使用 `capture: true`，确认后暂停预览，只读采集关节位置与相机图像并发送至指定地址。不可同时传非空 `observations`。不会执行返回动作。
 
 ```json
-{"url": "http://192.168.1.20:9000/predict", "observations": {"state": [], "images": {}}}
+{"url": "http://192.168.1.20:9000/predict", "capture": true}
 ```
 
 远端协议：`POST <url>` 收到 `{"observations": {...}}`，需返回 `{"action": [...]}`。响应为 `{"ok": true, "action": [0.1, ...], "latency_ms": 42, "message": "...", "raw": {...}}`；超时、连接失败、非 2xx、JSON 非法都返回 `ok: false` 加可读 `message`。
 
-远程推理任务通过 `POST /api/launch` 的 `action: "remote"` 启动，实际执行 `python -m ilbench.remote_inference`。dry-run 只记录动作；真机下发需要 overrides 同时带 `inference.execute=true` 与 `inference.confirm_execute=true`，否则启动前报错。
+远程推理任务通过 `POST /api/launch` 的 `action: "remote"` 启动，实际执行 `python -m ilbench.remote_inference`。默认只读采样，不使能、不回零。仅当请求顶层同时有 `execute_remote: true` 和 `confirm: true` 时允许真机执行。通用 overrides 禁止覆盖 `inference.execute`、`inference.confirm_execute` 和令牌。临时令牌通过顶层 `remote_token` 传入，仅注入该任务子进程，配置快照和命令不记录令牌。覆盖远端 URL 时请显式提供新令牌。已带凭据的本地配置文件在编辑器中隐藏，不能在线覆盖。
 
 ## 视频流
 
@@ -529,14 +536,14 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 以磁盘配置为基线，把请求体 `config` 合并后校验，不写盘、不下发动作。`config` 既可以用点路径覆盖键（与 `/api/validate`、CLI 一致，前端表单用的就是这种），也可以传嵌套映射：
 
 ```json
-{"config": {"robot.args": {"port": "/dev/com-7-tty"}, "camera.devices": {"USB Camera": {"index_or_path": "/dev/video6"}}}}
+{"config": {"robot.args": {"port": "/dev/com-8-tty"}, "camera.devices": {"USB Camera": {"index_or_path": "/dev/video6"}}}}
 ```
 
 ```json
 {
   "ok": false,
   "checks": [
-    {"name": "serial", "ok": true, "message": "串口可用：robot=/dev/com-7-tty, teleoperator=/dev/com-8-tty"},
+    {"name": "serial", "ok": true, "message": "串口可用：robot=/dev/com-8-tty, teleoperator=/dev/com-7-tty"},
     {"name": "cameras", "ok": false, "message": "以下相机节点不存在：USB Camera=/dev/video6", "missing": ["USB Camera=/dev/video6"]},
     {"name": "joints", "ok": false, "message": "无反馈关节：joint_3。请检查 24V 电源、CAN 线、串口和电机 ID", "missing": ["joint_3"]}
   ]
@@ -600,6 +607,10 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 任何 `start` 都必须带 `confirm: true`；`execute` 只是决定是否真的打开串口驱动电机。`execute: false` 是默认的演练模式，只维护会话状态并记录动作，不打开串口、不下发电机指令。
 
+### POST /api/teleop/check?mode=leader
+
+仅在用户主动点击时探测。返回 `{ok, checks: [{ok, message}]}`。主臂模式依次查询从臂参数、主臂位置，`mode=keyboard` 仅查询从臂。不使能、不回零、不写寄存器。与遥操作、采集和远程推理冲突时返回 409。
+
 ### POST /api/teleop/start
 
 ```json
@@ -619,7 +630,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 }
 ```
 
-`started_at` 是 Unix 时间戳（秒）。`confirm` 不是 `true` 时返回 400，错误信息会说明该操作会驱动真实机械臂。`execute: true` 时先做 `preflight_ports` 串口预检，再按模式打开设备：始终打开从臂，`leader` 模式额外打开主臂并启动 `rate_hz` 频率的后台跟随线程，把主臂动作按 `safety` 限位和 `teleop.max_delta` 裁剪后下发从臂。串口预检或设备连接失败返回 400/500，会话会先 `stop` 再抛错，不会留下使能的电机。
+`started_at` 是 Unix 时间戳（秒）。`confirm` 不是 `true` 时返回 400，错误信息会说明该操作会驱动真实机械臂。`execute: true` 时先做 `preflight_ports` 串口预检，再按模式打开设备：`keyboard` 仅连接从臂，`leader` 先核对主臂所有关节读数，再连接从臂并启动 `rate_hz` 频率的后台跟随线程，把主臂动作按 `safety` 限位和 `teleop.max_delta` 裁剪后下发从臂。串口预检或设备连接失败返回 400/500，会话会先 `stop` 再抛错，尽力失能已连接的电机。
 
 ### POST /api/teleop/stop
 

@@ -1,6 +1,6 @@
 # Robot Learning Studio
 
-本地机器人模仿学习工作台。基于 LeRobot 数据集与策略后端，提供 BC、ACT、SmolVLA、π0.5、GR00T N1.5 插件入口，以及 FastAPI 服务和 Vue 前端。当前版本 **v1.5.0**。
+本地机器人模仿学习工作台。基于 LeRobot 数据集与策略后端，提供 BC、ACT、SmolVLA、π0.5、GR00T N1.5 插件入口，以及 FastAPI 服务和 Vue 前端。当前版本 **v1.5.1**。
 
 ## 能力概览
 
@@ -76,6 +76,8 @@ PYTHONPATH=src python tests/hardware/leader_probe.py --seconds 5
 PYTHONPATH=src python tests/hardware/follower_probe.py --seconds 3
 PYTHONPATH=src python tests/hardware/teleop_probe.py --execute --yes --seconds 10
 ```
+
+先在「环境准备 → 遥操作」点击「只读检查连接」。主臂模式分别检查两条总线，键盘模式只查从臂。演练不打开串口，不能替代连接检查。真机启动会使能从臂并执行夹爪回零。
 
 Web 侧对应「环境准备」页的「测试主臂 / 测试从臂 / 遥操作」快捷命令（点击复制），以及遥操作面板（主臂跟随 / 键盘步进，默认演练）。
 
@@ -201,4 +203,4 @@ RobotWorkStation/
 
 ## 说明
 
-本工程默认离线运行：不自动从 Hugging Face Hub 下载模型或数据集，也不上传。默认硬件配置为 DM 单从臂 + Dynamixel 主臂，串口和相机在 `configs/robot/dm_follower.yaml`、`configs/teleoperator/dm_leader.yaml`、`configs/camera/dm_arm.yaml` 中统一管理；切回通用设备使用 `robot=default teleoperator=default camera=dual`。远程推理只把观测发给外部 HTTP 策略服务，`remote.url` 需显式填写，真机下发还要 `inference.execute=true` 与 `inference.confirm_execute=true`。原生模型兼容性、真实数据集和 GPU 仍需在目标环境验证。
+本工程默认离线运行：不自动从 Hugging Face Hub 下载模型或数据集，也不上传。默认硬件配置为 DM 单从臂 + Dynamixel 主臂，串口和相机在 `configs/robot/dm_follower.yaml`、`configs/teleoperator/dm_leader.yaml`、`configs/camera/dm_arm.yaml` 中统一管理；切回通用设备使用 `robot=default teleoperator=default camera=dual`。远程推理只把观测发给外部 HTTP 策略服务，`remote.url` 需显式填写，Web 真机下发要求 `execute_remote=true` 和 `confirm=true`，CLI 要求 `inference.execute=true` 与 `inference.confirm_execute=true`。原生模型兼容性、真实数据集和 GPU 仍需在目标环境验证。

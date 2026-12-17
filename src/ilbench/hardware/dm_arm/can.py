@@ -90,6 +90,7 @@ class Motor:
         self.motor_type = motor_type
         self.slave_id = slave_id
         self.master_id = master_id
+        self.feedback_count = 0
         self.position = 0.0
         self.velocity = 0.0
         self.torque = 0.0
@@ -98,6 +99,7 @@ class Motor:
         self.params: dict[int, float] = {}
 
     def update_state(self, position: float, velocity: float, torque: float) -> None:
+        self.feedback_count += 1
         self.position = position
         self.velocity = velocity
         self.torque = torque
@@ -128,9 +130,10 @@ class MotorBus:
         self.motors: dict[int, Motor] = {}
         self._serial = None
         self._buffer = b""
+        # DM USB-CAN 适配器 30 字节帧：DLC 在 18，数据在 21..28，末字节保留。
         self._frame = np.array(
             [0x55, 0xAA, 0x1E, 0x03, 0x01, 0x00, 0x00, 0x00, 0x0A,
-             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08,
+             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08,
              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
              0x00, 0x00],
             np.uint8,
@@ -194,6 +197,7 @@ class MotorBus:
         self.receive()
 
     def switch_control_mode(self, motor: Motor, mode: ControlMode) -> bool:
+        motor.params.pop(int(MotorParam.CTRL_MODE), None)
         self._write_param(motor, MotorParam.CTRL_MODE, np.uint8(mode))
         for _ in range(20):
             time.sleep(0.1)
@@ -204,6 +208,7 @@ class MotorBus:
         return False
 
     def change_motor_param(self, motor: Motor, param: MotorParam, value: float) -> bool:
+        motor.params.pop(int(param), None)
         self._write_param(motor, param, value)
         for _ in range(20):
             self.receive_param()
@@ -214,6 +219,7 @@ class MotorBus:
         return False
 
     def read_motor_param(self, motor: Motor, param: MotorParam):
+        motor.params.pop(int(param), None)
         self._read_param(motor, param)
         for _ in range(20):
             time.sleep(0.05)
@@ -226,6 +232,18 @@ class MotorBus:
         self._send(0x7FF, motor.slave_id & 0xFF, (motor.slave_id >> 8) & 0xFF,
                    0xCC, 0, 0, 0, 0)
         self.receive()
+
+    def refresh_positions(self, motors: dict[str, Motor]) -> None:
+        """等到本轮各电机均有反馈，避免把默认零值或过期位置当作实测值。"""
+        previous = {name: motor.feedback_count for name, motor in motors.items()}
+        for motor in motors.values():
+            self.refresh_motor_status(motor)
+        deadline = time.monotonic() + self.timeout
+        while missing := [name for name, m in motors.items() if m.feedback_count == previous[name]]:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("DM 关节位置反馈超时，请检查供电和 CAN 接线：" + ", ".join(missing))
+            time.sleep(0.001)
+            self.receive()
 
     def receive(self) -> None:
         data = self._buffer + self._read_available()
@@ -266,7 +284,7 @@ class MotorBus:
 
     def _read_param(self, motor: Motor, param: MotorParam) -> None:
         self._send(0x7FF, motor.slave_id & 0xFF, (motor.slave_id >> 8) & 0xFF,
-                   int(param), 0, 0, 0, 0)
+                   0x33, int(param), 0, 0, 0, 0)
 
     def _write_param(self, motor: Motor, param: MotorParam, value) -> None:
         raw = int_bytes(int(value)) if _is_int_param(int(param)) else float_bytes(float(value))

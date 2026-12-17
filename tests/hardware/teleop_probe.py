@@ -75,7 +75,6 @@ def dry_run(config, seconds: float, scale: float) -> int:
     try:
         # 只读：跳过 DMLeader.connect() 里的 configure()，避免写电机寄存器。
         leader.bus.connect(handshake=False)
-        leader.bus.set_baudrate(settings.baudrate)
     except Exception as exc:
         print(f"无法打开主臂串口 {settings.port}：{exc}", file=sys.stderr)
         print(
@@ -87,6 +86,7 @@ def dry_run(config, seconds: float, scale: float) -> int:
 
     period = 1.0 / PRINT_HZ
     try:
+        leader.bus.set_baudrate(settings.baudrate)
         started = time.monotonic()
         reference = None
         while True:
@@ -102,8 +102,12 @@ def dry_run(config, seconds: float, scale: float) -> int:
             time.sleep(max(0.0, period - (time.monotonic() - started - elapsed)))
     except KeyboardInterrupt:
         print("\n已中断探测", flush=True)
+    except Exception as exc:
+        print(f"主臂读取失败（{settings.port} @ {settings.baudrate}），请检查串口、波特率、供电和 ID：{exc}", file=sys.stderr)
+        return 1
     finally:
-        leader.disconnect()
+        if leader.bus.is_connected:
+            leader.bus.disconnect(disable_torque=False)
 
     print("\ndry-run 结束：未连接从臂，未下发任何运动。")
     return 0

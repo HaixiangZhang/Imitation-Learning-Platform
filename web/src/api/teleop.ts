@@ -7,12 +7,19 @@
 
 import { api } from './client'
 import type {
+  TeleopMode,
   TeleopStartRequest,
   TeleopStartResult,
   TeleopStatus,
   TeleopStepResult,
   TeleopStopResult,
 } from './types/teleop'
+
+export function checkTeleop(mode: TeleopMode) {
+  return api.post<{ ok: boolean; checks: { ok: boolean; message: string }[] }>(
+    '/teleop/check?mode=' + mode, {}, { silent: true, timeoutMs: 0 },
+  )
+}
 
 export function startTeleop(payload: TeleopStartRequest) {
   return api.post<TeleopStartResult>('/teleop/start', payload, { silent: true, timeoutMs: 0 })

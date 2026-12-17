@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ...paths import PROJECT_ROOT, resolve_path
 from ..jobs.logs import artifacts, file_size, metrics, read_result, tail
+from ..jobs.metadata import launch_metadata
 from ..jobs.runner import Runner
 from ..jobs.store import JobStore
 from .config_service import resolve
@@ -37,6 +38,8 @@ def build_command(action: str, policy: str = 'bc', overrides: dict | None = None
         args = [str(Path(trials).expanduser().resolve())]
     else:
         _, args = resolve(policy, overrides)
+        if action == 'remote':
+            args.extend(['inference.execute=false', 'inference.confirm_execute=false'])
     argv = [sys.executable, '-u', '-m', MODULES[action], *args]
     display = ' '.join(['ilbench', action, *(shlex.quote(arg) for arg in args)])
     return argv, display
@@ -109,13 +112,26 @@ class JobService:
             raise ValueError('Confirm real hardware recording first')
         if action == 'evaluate' and not trials:
             raise ValueError('trials path is required')
-        resolve(policy, overrides)
+        config, _ = resolve(policy, overrides)
+        if action == 'remote' and not str(config['remote'].get('url') or '').strip():
+            raise ValueError('请填写 remote.url')
 
     def launch(self, action: str, policy: str = 'bc', overrides: dict | None = None,
-               trials: str | None = None, confirm: bool = False) -> dict:
+               trials: str | None = None, confirm: bool = False, *,
+               execute_remote: bool = False, remote_token: str | None = None) -> dict:
         self.check_launch(action, policy, overrides, trials, confirm)
 
+        if action != 'remote' and (execute_remote or remote_token is not None):
+            raise ValueError('仅 remote 任务支持远程执行参数')
+        if execute_remote and confirm is not True:
+            raise ValueError('远程真机执行需要 confirm=true')
         _, args = resolve(policy, overrides)
+        if action == 'remote':
+            # Always override disk defaults, including for a dry run.
+            flag = 'true' if execute_remote is True else 'false'
+            args.extend(['inference.execute=' + flag, 'inference.confirm_execute=' + flag])
+            if remote_token is None and any(k.lstrip('+') == 'remote.url' for k in (overrides or {})):
+                remote_token = ''
         ident = uuid.uuid4().hex[:12]
         folder = self.store.folder(ident)
         folder.mkdir(parents=True, exist_ok=True)
@@ -145,6 +161,7 @@ class JobService:
             'command': [sys.executable, '-u', '-m', MODULES[action], *args],
             'output': _relative(output),
             'gripper': gripper,
+            **launch_metadata(action, args),
         }
         self.store.write(job)
 
@@ -154,7 +171,10 @@ class JobService:
             self.store.write(current)
 
         try:
-            self.runner.start(job, folder, on_exit)
+            if remote_token is None:
+                self.runner.start(job, folder, on_exit)
+            else:
+                self.runner.start(job, folder, on_exit, remote_token=remote_token)
         except Exception:
             job['status'] = 'failed'
             self.store.write(job)

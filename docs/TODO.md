@@ -1,7 +1,7 @@
 # RobotWorkStation 待办清单
 
-> 基线版本：**v1.5.0**（2026-12-17）
-> 本轮验证：`PYTHONPATH=src pytest -q` → **289 passed**；`cd web && npm run build` → **构建通过**。
+> 基线版本：**v1.5.1**（2026-12-17）
+> 本轮验证：`PYTHONPATH=src pytest -q` → **319 passed**；`cd web && npm run build` → **构建通过**。
 > 发布规则：见 [AGENTS.md](../AGENTS.md) 第 6 节。日常改动推送到 `feat/`、`fix/`、`docs/` 等分支，不直接推送 `main`；每次推送注明版本号和改动内容。
 >
 > 状态口径：勾选表示**已在本仓库代码中落地并有测试覆盖**；只完成一部分的条目保持 `[ ]`，并在条目下用「已落地 / 仍缺」写明边界。
@@ -87,19 +87,13 @@
 - 已落地：`MetricChart` 从 `metrics` 里收集全部数值型键，默认优先 `val_mse`、`loss`、`success_rate`、`latency_ms`，并提供下拉切换。
 - 依据：`web/src/components/MetricChart.vue`。
 
-### [ ] 3.3 任务元数据可复现
+### [x] 3.3 任务元数据可复现
 
-- 已落地：`result.json` 记录配置快照路径与 sha256（`config`）、Python 与 ilbench 版本（`versions`）、数据集 root 与 fingerprint（`dataset`）。
-- 仍缺：`job.json` 里没有 Git commit，也没有 resolved config hash，运行记录页无法回答“用了哪版代码”。
-- 位置：[job_service.py](../src/ilbench/server/services/job_service.py)、[result.py](../src/ilbench/result.py)。
-- 验收：任一运行记录能回答“用了哪份配置、哪版数据、哪版代码”。
+- 新任务记录 Git HEAD、最终脱敏配置的 SHA-256 和输入指纹，详情卡展示。未提交代码不在 HEAD 中，数据集指纹仅覆盖 meta，详见 [API.md](API.md)。
 
-### [ ] 3.4 运行记录列表与日志性能
+### [x] 3.4 运行记录列表与日志性能
 
-- 已落地：`GET /api/jobs` 支持 `action`/`status`/`policy` 过滤与 `limit`/`offset` 分页（`{items,total,limit,offset}`）；`JobsView` 按页拉取、SSE 日志缓冲限长。
-- 仍缺：列表轮询（5s）、详情轮询（3s）与 SSE 三路并存；页面隐藏时未暂停轮询。
-- 位置：[store.py](../src/ilbench/server/jobs/store.py)、[JobsView.vue](../web/src/views/JobsView.vue)。
-- 验收：数百条运行记录下列表仍可快速加载；长时间训练不会让前端内存持续增长。
+- 页面隐藏时暂停列表刷新和 SSE。运行中的指标和日志使用同一条 SSE，结束后刷新最终详情，断流时重试，切换任务后丢弃旧请求。
 
 ### [x] 3.5 运行时诊断与健康状态
 
@@ -128,17 +122,13 @@
 - 已落地：`ConfigTree` 支持关键字搜索、按 tag 过滤、只看已修改、容器节点折叠/展开。
 - 依据：`web/src/components/ConfigTree.vue`、`web/src/lib/config.ts::filterParams`。
 
-### [ ] 4.4 组合与影响计算缓存
+### [x] 4.4 组合与影响计算缓存
 
-- 现状：`_usage()` 每次 workspace/preview 都重新组合所有策略；任何一个策略配置损坏会让配置中心整体不可用。
-- 位置：[config_editor_service.py](../src/ilbench/server/services/config_editor_service.py)。
-- 方案：按文件 mtime 缓存组合结果；单个策略失败只影响该策略并给出提示。
+- 按磁盘文件版本缓存组合结果，单策略解析失败时保留其他策略，并通过 policy_errors 展示错误。
 
-### [ ] 4.5 YAML 最小 diff 回归测试与 per-file undo
+### [x] 4.5 YAML 最小 diff 回归测试与 per-file undo
 
-- 已落地：`source.patch` 保留注释（`test_patch_preserves_comments`）；`YamlEditor` 每个文件保留独立 `EditorState`，切换标签后 undo/redo 历史仍可用。
-- 仍缺：「只改目标行、其余文本不变」的最小 diff 回归测试。
-- 位置：[source.py](../src/ilbench/config/source.py)、[YamlEditor.vue](../web/src/components/YamlEditor.vue)。
+- 编辑器分文件保留历史。单行标量替换已覆盖注释、换行、引号、行内列表及含逗号的字符串。
 
 ## 5. P2：前端工程化与功能补全
 
@@ -149,14 +139,13 @@
 
 ### [ ] 5.2 API 类型生成与前端测试
 
-- 从 `/openapi.json` 生成 `api/types.ts`，避免手工类型漂移。
-- 增加 vitest 覆盖 composables/stores，Playwright 覆盖主流程 smoke；CI 跑 `pytest + npm run build`。
+- 已完成任务列表 OpenAPI 类型生成、CI 一致性检查、Vitest、Playwright 和 Studio HTTP 冒烟测试。仍需将自动类型生成扩展到其他接口。
 
 ### [ ] 5.3 构建体积与文档一致性
 
 - `ConfigView` 构建后约 451KB（gzip 150KB），主要是 CodeMirror；可考虑按需加载或 manualChunks。
 - ~~`docs/DESIGN.md` 仍写 Hydra~~：v1.5.0 文档已改为 PyYAML loader 的实际实现，并标注哪些是设计参考。
-- 仍缺：`record.post_record` 在 `auto_inspect=false` 时提示“仅生成 manifest.json”，实际也会写 `quality.json` 和 `result.json`，文案需要修正。
+- 已修正 `auto_inspect=false` 的产物提示。
 - 位置：[record.py](../src/ilbench/data/record.py)。
 
 ### [x] 5.4 数据集质量面板
@@ -202,7 +191,7 @@
 ### 6.4 推理
 
 - [x] 远程推理：`POST /api/inference/remote/ping`、`POST /api/inference/remote/predict`、`policies/remote_client.py`、`ilbench.remote_inference`，页面用 `action=remote` 启动任务。
-- [x] 真机推理二次确认：页面勾选现场安全 → 下发 `inference.execute=true` 与 `inference.confirm_execute=true` → 后端 `_effective_config` 与 `rollout()` 双重校验。
+- [x] 真机推理二次确认：页面勾选现场安全 → 传入顶层 `execute_remote=true` 与 `confirm=true` → 后端 `_effective_config` 与 `rollout()` 双重校验。
 - [x] 本地推理保持 `execute=true` 直接报错，提示改用远程推理。
 
 ### 6.5 环境准备
@@ -222,6 +211,13 @@
 - [x] 测试不再硬编码相机名：`tests/conftest.py` 的 `camera_name()/camera_key()/camera_device()` 从 `configs/camera/dm_arm.yaml` 推导。
 - [x] `tests/hardware/` 手动诊断脚本：`leader_probe.py`、`follower_probe.py`、`teleop_probe.py`，文件名不带 `test_`，pytest 不收集。
 
+### 6.8 v1.5.1 安全与现场验收
+
+- [x] 修复 USB-CAN 帧长、DLC 位置、参数读取指令，增加逐字节测试。
+- [x] 隔离只读观测与使能、回零，补齐主臂预检、会话异常停机与失能测试。
+- [x] 将令牌移出作业参数，隐藏配置凭据，修复远程真机门禁与单帧真实采样。
+- [ ] 现场主臂通信恢复后重验。只读实测从臂 7 个电机有反馈，主臂 6 个 ID 均返回无效状态包。尚未验证实机运动。
+
 ## 7. 验证命令
 
 ```bash
@@ -233,9 +229,8 @@ cd web && npm run build
 
 ## 8. 建议里程碑
 
-1. **M1 结果闭环补完**：完成 3.3（Git commit / config hash 进 `job.json`）、3.4（SSE 单通道、隐藏页暂停轮询）。
-2. **M2 配置中心收尾**：完成 4.4、4.5。
-3. **M3 工程化**：完成 5.2（类型生成 + 前端测试）、5.3（构建体积与文案）。
-4. **M4 实验能力**：完成 5.7 运行对比与多 seed。
+1. 优先恢复主臂通信，完成主从臂只读验收，再安排明确授权的真机验证。
+2. 扩大接口类型生成覆盖范围，优化配置页体积。
+3. 推进运行对比与多 seed 实验。
 
 每次推进按 [AGENTS.md](../AGENTS.md) 第 6 节发布：独立分支、版本号、改动说明，不直接推送 `main`。

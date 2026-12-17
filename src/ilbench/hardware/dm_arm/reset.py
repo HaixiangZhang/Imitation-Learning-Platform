@@ -25,7 +25,7 @@ def main(argv=None):
     parser.add_argument("--close-gripper", action="store_true")
     opts, overrides = parser.parse_known_args(argv)
     c = load(overrides)
-    preflight_ports(c)
+    preflight_ports(c, sides=("robot",))
 
     if not 0.0 < opts.speed <= 1.0:
         raise ValueError("--speed must be in (0, 1]")

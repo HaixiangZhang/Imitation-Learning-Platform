@@ -84,3 +84,45 @@ def test_read_record_with_missing_fields_raises_runtime_error(tmp_path):
     with pytest.raises(RuntimeError, match='missing fields'):
         store.read('partial')
 
+
+
+def test_launch_persists_effective_config_and_data_versions(tmp_path, monkeypatch):
+    import hashlib
+    from unittest.mock import Mock
+
+    from ilbench.config import load, snapshot
+    from ilbench.data.quality import fingerprint
+    from ilbench.server.jobs import metadata
+    from ilbench.server.services.job_service import JobService
+
+    root = tmp_path / 'dataset'
+    (root / 'meta').mkdir(parents=True)
+    info = root / 'meta' / 'info.json'
+    info.write_text('{"episodes": 2}')
+    monkeypatch.setattr(metadata, '_git_commit', lambda: 'a' * 40)
+    service = JobService(store=JobStore(tmp_path / 'jobs'), runner=Mock())
+    job = service.launch('train', 'bc', {'dataset.root': str(root), 'train.steps': 17})
+    stored = service.store.read(job['id'])
+    config = load(stored['command'][4:])
+    assert config.train.steps == 17
+    assert config.logging.output == job['output']
+    assert stored['git_commit'] == 'a' * 40
+    assert stored['config_hash'] == hashlib.sha256((snapshot(config) / 'config.yaml').read_bytes()).hexdigest()
+    assert stored['dataset_fingerprint'] == fingerprint(root)
+    info.write_text('{"episodes": 3}')
+    assert stored['dataset_fingerprint'] != fingerprint(root)
+
+
+def test_metadata_without_git_and_with_trials(tmp_path, monkeypatch):
+    import hashlib
+
+    from ilbench.server.jobs import metadata
+
+    monkeypatch.setattr(metadata, 'PROJECT_ROOT', tmp_path)
+    path = tmp_path / 'trials.json'
+    path.write_text('[{"success": true}]')
+    data = metadata.launch_metadata('evaluate', [str(path)])
+    assert data['git_commit'] is None
+    assert data['dataset_fingerprint'] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert data['config_hash'] == metadata.launch_metadata('train', ['remote.token=placeholder'])['config_hash']
+    assert data['config_hash'] != metadata.launch_metadata('train', ['train.steps=17'])['config_hash']

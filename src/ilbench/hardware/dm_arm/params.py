@@ -92,17 +92,16 @@ def gripper_command_path(config) -> Path | None:
     return resolve_path(value) if value else None
 
 
-def preflight_ports(config) -> None:
+def preflight_ports(config, *, sides: tuple[str, ...] = ("robot", "teleoperator")) -> None:
     if plugin_for(config) != DEFAULT_PLUGIN:
         return
     ports = {}
-    for label in ("robot", "teleoperator"):
+    for label in sides:
         group = getattr(config, label)
         port = (group.get("args") or {}).get("port")
-        if port:
-            ports[label] = str(port)
-    if not ports:
-        return
+        if not port:
+            raise ValueError(f"{label}.args.port is required")
+        ports[label] = str(port)
     missing = [f"{label}={port}" for label, port in ports.items() if port.startswith("/dev/") and not Path(port).exists()]
     if missing:
         available = sorted(str(path) for path in Path("/dev").glob("com-*"))

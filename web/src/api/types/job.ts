@@ -1,4 +1,5 @@
-import type { JobDetail, JobSummary } from '../types'
+import type { JobDetail } from '../types'
+import type { components } from './jobs.generated'
 
 /** 任务详情：在基础详情上补充完整日志文件的字节数，用于 SSE 续传偏移。 */
 export interface JobDetailData extends JobDetail {
@@ -12,12 +13,7 @@ export interface JobFilters {
 }
 
 /** `GET /api/jobs?limit=&offset=` 的分页返回。 */
-export interface JobPage {
-  items: JobSummary[]
-  total: number
-  limit: number
-  offset: number
-}
+export type JobPage = components['schemas']['JobPage']
 
 /** 任务输出目录下 output/result.json 的结构，字段由任务类型决定。 */
 export interface JobResult {

@@ -9,7 +9,7 @@ router = APIRouter(tags=['stream'])
 
 
 def _recording(jobs: JobService) -> bool:
-    return any(job['status'] == 'running' and job['action'] == 'record' for job in jobs.list())
+    return any(job['status'] == 'running' and job['action'] in ('record', 'remote') for job in jobs.list())
 
 
 @router.get('/stream')
@@ -33,7 +33,7 @@ async def mjpeg(
     jobs: JobService = Depends(get_jobs),
 ):
     if service.mode == 'local' and _recording(jobs):
-        raise HTTPException(409, 'camera is used by a running record job; stop recording or use push mode')
+        raise HTTPException(409, 'camera is used by a running record or remote job; stop recording or use push mode')
     service.ensure(camera)
     return StreamingResponse(
         service.mjpeg(camera, request),

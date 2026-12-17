@@ -215,11 +215,10 @@ def test_leader_execute_follows_with_fake_devices(monkeypatch):
     assert session.last_error is None
 
 
-def test_start_failure_stops_and_releases(monkeypatch):
-    follower = FakeFollower()
+def test_leader_start_failure_never_opens_follower(monkeypatch):
 
     monkeypatch.setattr(teleop_session, 'preflight_ports', lambda c: None)
-    monkeypatch.setattr(teleop_session, '_open_follower', lambda c: follower)
+    monkeypatch.setattr(teleop_session, '_open_follower', lambda c: pytest.fail('unexpected follower connection'))
 
     def fail(config):
         raise RuntimeError('leader port busy')
@@ -230,7 +229,6 @@ def test_start_failure_stops_and_releases(monkeypatch):
     with pytest.raises(RuntimeError, match='leader port busy'):
         session.start('leader', execute=True, confirm=True)
 
-    assert follower.disconnected is True
     assert session.status()['active'] is False
     assert 'leader port busy' in session.last_error
 
@@ -267,3 +265,64 @@ def test_start_response_includes_step(client):
     assert response.status_code == 200
     assert response.json()['step'] == pytest.approx(0.02)
     assert client.get('/api/teleop/status').json()['step'] == pytest.approx(0.02)
+
+
+def test_keyboard_preflights_only_follower_and_stops_on_io_error(client, monkeypatch):
+    follower = FakeFollower()
+    sides_checked = []
+    monkeypatch.setattr(teleop_session, 'preflight_ports', lambda c, *, sides: sides_checked.append(sides))
+    monkeypatch.setattr(teleop_session, '_open_follower', lambda c: follower)
+    monkeypatch.setattr(teleop_session, '_open_leader', lambda c: pytest.fail('unexpected leader connection'))
+
+    def fail(action):
+        raise OSError('CAN disconnected')
+
+    follower.send_action = fail
+    result = client.post('/api/teleop/start', json={'mode': 'keyboard', 'execute': True, 'confirm': True})
+    assert result.status_code == 200
+    assert sides_checked == [('robot',)]
+    response = client.post('/api/teleop/step', json={'joints': {'0': 0.01}})
+    assert response.status_code == 400
+    assert 'CAN disconnected' in response.json()['error']
+    assert follower.disconnected
+    assert client.get('/api/teleop/status').json()['active'] is False
+
+
+def test_follow_failure_stops_both_devices(session, monkeypatch):
+    leader, follower = FakeLeader(), FakeFollower()
+    monkeypatch.setattr(teleop_session, 'preflight_ports', lambda c: None)
+    monkeypatch.setattr(teleop_session, '_open_follower', lambda c: follower)
+    monkeypatch.setattr(teleop_session, '_open_leader', lambda c: leader)
+
+    def fail(action):
+        raise OSError('CAN disconnected')
+
+    follower.send_action = fail
+    session.start('leader', execute=True, confirm=True)
+    deadline = time.monotonic() + 2
+    while session.active and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not session.active
+    assert follower.disconnected and leader.disconnected
+    assert 'CAN disconnected' in session.last_error
+
+
+def test_invalid_settings_rejected_before_hardware(monkeypatch):
+    session = teleop_session.TeleopSession(make_config(rate_hz=float('nan')))
+    monkeypatch.setattr(teleop_session, 'preflight_ports', lambda c: pytest.fail('unexpected preflight'))
+    with pytest.raises(ValueError, match='rate_hz'):
+        session.start('leader', execute=True, confirm=True)
+    assert not session.active
+
+
+def test_read_only_check_per_side(client, monkeypatch):
+    from ilbench.hardware.dm_arm import feedback, params
+
+    monkeypatch.setattr(params, 'preflight_ports', lambda config, sides: None)
+    monkeypatch.setattr(feedback, 'check_joint_feedback', lambda config: [])
+    response = client.post('/api/teleop/check?mode=keyboard')
+    assert response.json()['ok'] and len(response.json()['checks']) == 1
+    assert client.get('/api/teleop/status').json()['active'] is False
+    client.post('/api/teleop/start', json={'mode': 'keyboard', 'confirm': True, 'execute': False})
+    assert client.post('/api/teleop/check?mode=leader').status_code == 409
+    client.post('/api/teleop/stop')

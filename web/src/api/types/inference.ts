@@ -15,7 +15,8 @@ export interface RemotePredictRequest {
   url?: string
   token?: string
   timeout_s?: number
-  observations: Record<string, unknown>
+  observations?: Record<string, unknown>
+  capture?: boolean
 }
 
 export interface RemotePredictResult {

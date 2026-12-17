@@ -3,8 +3,11 @@
 启动必须带 ``confirm=true``；``execute=false`` 时只演练，不打开串口、不下发电机指令。
 """
 
-from fastapi import APIRouter
+from typing import Literal
 
+from fastapi import APIRouter, Depends
+
+from ..deps import get_jobs, hardware_lock, require_idle_hardware
 from ..services import teleop_service
 from .schemas_teleop import TeleopStartRequest, TeleopStepRequest
 
@@ -12,10 +15,17 @@ router = APIRouter(tags=['teleop'])
 
 
 @router.post('/teleop/start')
-def start(body: TeleopStartRequest):
+def start(body: TeleopStartRequest, jobs=Depends(get_jobs)):
     session = teleop_service.get_session()
-    session.start(body.mode, body.execute, body.confirm)
-    status = session.status()
+    try:
+        with hardware_lock:
+            if body.execute is not False:
+                require_idle_hardware(jobs)
+            status = session.start(body.mode, body.execute, body.confirm)
+    except ImportError as exc:
+        raise ValueError(f"遥操作缺少依赖 {exc.name}，请在服务环境安装 ilbench[robot]") from exc
+    except (RuntimeError, OSError) as exc:
+        raise ValueError(f"遥操作设备启动失败，请检查串口、供电和接线：{exc}") from exc
     if status['execute']:
         message = f"{status['mode']} 遥操作已启动，正在驱动真实机械臂"
     else:
@@ -29,6 +39,13 @@ def start(body: TeleopStartRequest):
         'step': status['step'],
         'message': message,
     }
+
+
+@router.post('/teleop/check')
+def check(mode: Literal['leader', 'keyboard'], jobs=Depends(get_jobs)):
+    with hardware_lock:
+        require_idle_hardware(jobs)
+        return teleop_service.diagnose(mode)
 
 
 @router.post('/teleop/stop')
@@ -45,5 +62,7 @@ def status():
 
 @router.post('/teleop/step')
 def step(body: TeleopStepRequest):
-    action = teleop_service.get_session().step(body.joints)
-    return {'ok': True, 'action': action, 'message': f'已下发 {len(action)} 维动作'}
+    session = teleop_service.get_session()
+    action = session.step(body.joints)
+    label = '已下发' if session.execute else '演练已计算'
+    return {'ok': True, 'action': action, 'message': f'{label} {len(action)} 维动作'}

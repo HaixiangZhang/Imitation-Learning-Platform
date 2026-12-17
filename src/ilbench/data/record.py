@@ -221,7 +221,7 @@ def post_record(c, extra: dict) -> int:
         ),
     )
     if not auto:
-        print('[record] auto_inspect=false，仅生成 manifest.json')
+        print('[record] auto_inspect=false，已生成 quality.json、manifest.json 和 result.json，未生成数据划分')
         return 0
     return 0 if quality['ok'] else 1
 

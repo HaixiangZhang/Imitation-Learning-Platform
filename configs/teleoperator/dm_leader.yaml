@@ -2,7 +2,7 @@ type: ilbench_dm_leader
 plugin: ilbench.hardware.dm_arm
 freq: 200.0
 args:
-  port: /dev/com-8-tty
+  port: /dev/com-7-tty
   baudrate: 115200
   gripper_open_pos: 2280
   gripper_closed_pos: 1670

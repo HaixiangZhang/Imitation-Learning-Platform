@@ -20,11 +20,14 @@ class Runner:
         self._active: dict[str, subprocess.Popen] = {}
         self._lock = threading.RLock()
 
-    def start(self, job: dict, folder: Path, on_exit) -> None:
+    def start(self, job: dict, folder: Path, on_exit, *, remote_token: str | None = None) -> None:
         with self._lock:
             if self._active:
                 raise ValueError('Another job is running; stop or wait first')
             env = dict(os.environ)
+            env.pop('ILBENCH_REMOTE_TOKEN', None)
+            if remote_token is not None:
+                env['ILBENCH_REMOTE_TOKEN'] = remote_token
             env['PYTHONPATH'] = str(PROJECT_ROOT / 'src') + os.pathsep + env.get('PYTHONPATH', '')
             with (folder / 'console.log').open('w') as log:
                 process = subprocess.Popen(

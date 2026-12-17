@@ -39,6 +39,7 @@ export function useConfigEditor() {
   const toast = useToast()
   const policy = ref('bc')
   const policies = ref<string[]>([])
+  const policyErrors = ref<Record<string, string>>({})
   const params = ref<ConfigParam[]>([])
   const files = reactive<Record<string, EditorFile>>({})
   const tabs = ref<string[]>([])
@@ -104,6 +105,7 @@ export function useConfigEditor() {
       const workspace = await api.get<ConfigWorkspace>(workspacePath(target))
       policy.value = workspace.policy
       policies.value = workspace.policies
+      policyErrors.value = workspace.policy_errors ?? {}
       params.value = workspace.params
       for (const key of Object.keys(files)) delete files[key]
       for (const source of workspace.files) {
@@ -125,7 +127,13 @@ export function useConfigEditor() {
       previewError.value = ''
       snapshot()
     } catch (cause) {
-      toast.push('error', errorMessage(cause))
+      const message = errorMessage(cause)
+      toast.push('error', message)
+      if (!policies.value.length) {
+        // 首次打开时默认策略可能已损坏，仍允许切换至其他策略。
+        policies.value = await api.get<string[]>('/policies').catch(() => [])
+        if (policies.value.includes(target)) policyErrors.value = { [target]: message }
+      }
     } finally {
       loading.value = false
     }
@@ -195,6 +203,7 @@ export function useConfigEditor() {
       })
       if (current !== sequence) return
       previewError.value = result.ok ? '' : result.error ?? '配置不合法'
+      if (result.policy_errors) policyErrors.value = result.policy_errors
       if (result.ok && result.params) params.value = result.params
     } catch (cause) {
       if (current !== sequence) return
@@ -211,6 +220,7 @@ export function useConfigEditor() {
           const impact = await api.get<ConfigImpact>(
             `/config/impact?path=${encodeURIComponent(file.path)}`,
           )
+          if (impact.policy_errors) policyErrors.value = impact.policy_errors
           return impact.shared ? impact : null
         } catch {
           failed = true
@@ -337,6 +347,7 @@ export function useConfigEditor() {
   return {
     policy,
     policies,
+    policyErrors,
     params,
     files,
     tabs,

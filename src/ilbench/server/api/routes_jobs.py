@@ -4,12 +4,13 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from ..deps import get_jobs, get_stream
-from ..jobs.logs import LogReader
+from ..deps import get_jobs, get_stream, hardware_lock, require_idle_hardware
+from ..jobs.logs import LogReader, file_size, metrics
+from ...paths import resolve_path
 from ..services.job_service import JobService, build_command, open_terminal
 from ...stream.service import StreamService
 from .schemas import CommandRequest, DeleteJobsRequest, GripperRequest, LaunchRequest, StopRequest
-from .schemas_jobs import JobDetailResponse, JobPage, JobResultResponse
+from .schemas_jobs import JobDetailResponse, JobPage, JobResultResponse, JobSummary
 
 router = APIRouter(tags=['jobs'])
 
@@ -17,7 +18,7 @@ DEFAULT_PAGE = 50
 MAX_PAGE = 200
 
 
-@router.get('/jobs', response_model=None)
+@router.get('/jobs', response_model=list[JobSummary] | JobPage, response_model_exclude_unset=True)
 def list_jobs(
     action: str | None = None,
     status: str | None = None,
@@ -57,11 +58,21 @@ def launch(
     service: JobService = Depends(get_jobs),
     stream: StreamService = Depends(get_stream),
 ):
-    if body.action == 'record':
-        # 先做只读校验：未确认或参数非法的请求不能打断正在观看的相机预览。
-        service.check_launch(body.action, body.policy, body.overrides, body.trials, body.confirm)
+    if body.execute_remote and (body.action != 'remote' or not body.confirm):
+        raise ValueError('远程真机执行需要 action=remote 和 confirm=true')
+    if body.remote_token is not None and body.action != 'remote':
+        raise ValueError('仅 remote 任务可传 remote_token')
+    args = (body.action, body.policy, body.overrides, body.trials, body.confirm)
+    if body.action not in ('record', 'remote'):
+        return service.launch(*args)
+    with hardware_lock:
+        service.check_launch(*args)
+        require_idle_hardware(service)
         stream.stop()
-    return service.launch(body.action, body.policy, body.overrides, body.trials, body.confirm)
+        return service.launch(
+            *args, execute_remote=body.execute_remote,
+            remote_token=body.remote_token.get_secret_value() if body.remote_token is not None else None,
+        )
 
 
 @router.post('/command')
@@ -117,13 +128,17 @@ def job_result(ident: str, service: JobService = Depends(get_jobs)):
 @router.get('/jobs/{ident}/logs')
 async def stream_logs(ident: str, offset: int = 0, service: JobService = Depends(get_jobs)):
     try:
-        service.get(ident)
+        initial = service.get(ident)
     except FileNotFoundError as exc:
         raise HTTPException(404, 'job not found') from exc
 
     log_path = service.store.folder(ident) / 'console.log'
 
+    output = resolve_path(initial['output'])
+    metrics_path = output / 'metrics.jsonl'
+
     async def events():
+        last_size = 0
         reader = LogReader(log_path, max(0, offset))
         try:
             while True:
@@ -131,6 +146,12 @@ async def stream_logs(ident: str, offset: int = 0, service: JobService = Depends
                 if chunk:
                     yield 'data: ' + json.dumps({'chunk': chunk}, ensure_ascii=False) + '\n\n'
                     continue
+                size = file_size(metrics_path)
+                if size != last_size:
+                    # 限制每次直播的读盘和传输量，结束时详情返回完整指标。
+                    points = await asyncio.to_thread(metrics, output, recent=True)
+                    yield 'event: metrics\ndata: ' + json.dumps(points, ensure_ascii=False) + '\n\n'
+                    last_size = size
                 job = service.get(ident)
                 if job['status'] != 'running':
                     pending = reader.finish()

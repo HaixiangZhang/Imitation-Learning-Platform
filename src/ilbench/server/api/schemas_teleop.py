@@ -1,13 +1,13 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 
 class TeleopStartRequest(BaseModel):
     # 省略时取 configs/teleop/default.yaml 的 mode / execute。
     mode: Literal['leader', 'keyboard'] | None = None
-    execute: bool | None = None
-    confirm: bool = False
+    execute: StrictBool | None = None
+    confirm: StrictBool = False
 
 
 class TeleopStepRequest(BaseModel):

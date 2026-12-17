@@ -1,7 +1,7 @@
 type: ilbench_dm_follower
 plugin: ilbench.hardware.dm_arm
 args:
-  port: /dev/com-7-tty
+  port: /dev/com-8-tty
   baudrate: 115200
   joint_velocity_scaling: 1.0
   max_gripper_torque: 1.0

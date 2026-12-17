@@ -13,6 +13,7 @@ import time
 import numpy as np
 
 from ..config import snapshot
+from ..hardware.dm_arm.params import preflight_ports
 from .safety import Safety
 
 EXECUTE_HINT = (
@@ -29,7 +30,7 @@ def rollout(policy_fn, config, steps: int = 300, execute: bool = False, confirm:
 
     safety = Safety(config.safety)
     names = _joint_names()
-    arm = _open_arm(config)
+    arm = _open_arm(config, read_only=not execute)
     actions, latencies, executed = [], [], False
     try:
         for _ in range(int(steps)):
@@ -97,11 +98,22 @@ def _joint_names() -> tuple[str, ...]:
     return tuple(JOINT_NAMES)
 
 
-def _open_arm(config):
+def read_observation(config) -> dict:
+    """只读取一帧关节与相机观测，不使能、不回零、不写电机参数。"""
+    names = _joint_names()
+    arm = _open_arm(config, read_only=True)
+    try:
+        return _observations(arm, config, names)
+    finally:
+        arm.disconnect()
+
+
+def _open_arm(config, *, read_only: bool):
     """按配置连接从臂（含相机）；lerobot 依赖在这里延迟导入。"""
     from ..hardware.dm_arm.robot import DMFollower
     from ..hardware.dm_arm.runtime import follower_config
 
+    preflight_ports(config, sides=("robot",))
     arm = DMFollower(follower_config(config, with_cameras=True))
-    arm.connect()
+    arm.connect(read_only=read_only)
     return arm

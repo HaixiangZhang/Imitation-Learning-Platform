@@ -114,3 +114,17 @@ def test_stream_starts_at_offset_without_duplicates(tmp_path):
 def test_stream_missing_job_returns_404(tmp_path):
     client, _ = make_client(tmp_path)
     assert client.get('/api/jobs/missing/logs').status_code == 404
+
+
+def test_stream_sends_bounded_metric_snapshot_before_end(tmp_path):
+    client, folder = make_client(tmp_path)
+    path = folder / 'output' / 'metrics.jsonl'
+    path.write_text('{"loss": 2}\n' * 8000 + '{"loss": 1}\n')
+
+    events = client.get('/api/jobs/job001/logs').text.split('\n\n')
+    assert events[0].startswith('event: metrics\ndata: ')
+    points = json.loads(events[0].split('data: ', 1)[1])
+    assert points[-1] == {'loss': 1}
+    assert 0 < len(points) < 8001
+    assert events[1].startswith('event: end')
+    assert len(client.get('/api/detail?id=job001').json()['metrics']) == 8001

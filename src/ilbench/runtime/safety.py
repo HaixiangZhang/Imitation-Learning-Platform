@@ -6,5 +6,5 @@ class Safety:
     def check(self,action,current):
         a=np.asarray(action); q=np.asarray(current)
         if a.shape!=self.lo.shape or q.shape!=a.shape or not np.isfinite(a).all() or not np.isfinite(q).all(): raise ValueError('invalid action/state')
-        if np.any(a<self.lo) or np.any(a>self.hi) or np.any(abs(a-q)>self.delta): raise ValueError('unsafe action')
+        if np.any(a<self.lo) or np.any(a>self.hi) or np.any(a>q+self.delta) or np.any(a<q-self.delta): raise ValueError('unsafe action')
         return a

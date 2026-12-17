@@ -73,12 +73,13 @@ class LogReader:
         self._decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
 
 
-def metrics(output: Path) -> list[dict]:
+def metrics(output: Path, *, recent: bool = False) -> list[dict]:
     path = output / 'metrics.jsonl'
     if not path.exists():
         return []
     result = []
-    for line in path.read_text().splitlines():
+    text = tail(path) if recent else path.read_text()
+    for line in text.splitlines():
         try:
             result.append(json.loads(line))
         except ValueError:

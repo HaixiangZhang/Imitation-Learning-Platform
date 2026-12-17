@@ -1,13 +1,13 @@
 # 项目交接说明（HANDOFF）
 
 > 面向第一次接手本仓库的 AI agent / 开发者。先读本文，再按第 13 节的清单读代码。
-> 本文对应 **v1.5.0**（2026-12-17）的 `release/v1.5.0` 分支；v1.4/v1.5 的功能分支已全部合并，文中不再标注来源分支。
+> v1.5.1 已补充遥操作只读检查、远程执行门禁和任务追溯，详见 [API.md](API.md) 与 [STUDIO.md](STUDIO.md)。原交接基线为 **v1.5.0**（2026-12-17）的 `release/v1.5.0` 分支；v1.4/v1.5 的功能分支已全部合并，文中不再标注来源分支。
 
 ## 1. 这是什么
 
 一句话：**本地机器人模仿学习工作台** —— 用 `configs/` 统一驱动「DM 从臂 + Dynamixel 主臂」采集 LeRobot 格式数据，做质量检查、数据划分、训练、推理、评估，并通过 FastAPI + Vue 3 在 `http://127.0.0.1:8765` 提供网页界面。
 
-- 当前版本：**v1.5.0**。版本号三处必须一致：`pyproject.toml` 的 `version`、`src/ilbench/__init__.py` 的 `__version__`、`web/package.json` 的 `version`；`tests/server/test_version.py::test_versions_stay_in_sync` 会校验。
+- 当前版本：**v1.5.1**。版本号三处必须一致：`pyproject.toml` 的 `version`、`src/ilbench/__init__.py` 的 `__version__`、`web/package.json` 的 `version`；`tests/server/test_version.py::test_versions_stay_in_sync` 会校验。
 - 适用硬件（默认组）：DM 单从臂（USB-CAN，`configs/robot/dm_follower.yaml`）+ Dynamixel 主臂（`configs/teleoperator/dm_leader.yaml`）+ OpenCV UVC 相机（`configs/camera/dm_arm.yaml`）。通用设备把默认组切成 `robot=default teleoperator=default camera=dual`。
 - 适用软件：Python ≥ 3.10（团队用 conda 环境 `lerobot`，实际 3.12）、`lerobot` / `torch`（采集、训练必需）、FastAPI + uvicorn、Vue 3 + TypeScript + Vite + Pinia。
 - 默认离线：`configs/hub/default.yaml` 的 `offline: true`，`src/ilbench/hub.py` 在 import `huggingface_hub` / `lerobot` 之前设置离线环境变量，不下载、不上传，采集固定 `--dataset.push_to_hub=false`。
@@ -406,7 +406,7 @@ POST /api/launch
 
 远程协议：`POST <url>` 收 `{"observations": {"state": [...], "images": {"observation.images.*": "<base64 jpeg>"}}}`，返回 `{"action": [...]}`（长度 = 7，有限数值）。
 
-真机门禁（三道，缺一不可）：页面勾选「现场安全确认且是真实机械臂」→ 前端置 `inference.execute=true` 且 `inference.confirm_execute=true` → 后端 `remote_inference._effective_config` 校验 `remote.url` 非空，`rollout()` 再校验 `execute and confirm`。`execute=false` 是 dry-run，只记录动作。
+真机门禁（三道，缺一不可）：页面勾选「现场安全确认且是真实机械臂」→ 前端传顶层 `execute_remote=true` 和 `confirm=true`，服务端生成对应的 CLI 参数 → 后端 `remote_inference._effective_config` 校验 `remote.url` 非空，`rollout()` 再校验 `execute and confirm`。`execute=false` 是 dry-run，只记录动作。
 
 ### 7.6 遥操作
 
@@ -427,7 +427,7 @@ POST /api/launch
 ## 8. 安全模型
 
 - **会动真机的操作只有**：`ilbench teleop`、`ilbench reset`、`ilbench record`（驱动从臂）、`ilbench gripper`、`ilbench calibration`、远程推理 `execute=true`、`POST /api/teleop/start` 且 `execute=true`。全部必须显式触发，不允许藏在 import、测试或服务启动里。
-- 网页里：采集要勾选现场安全确认 + `confirm: true`；遥操作 `confirm` 必填、`execute` 默认 false（演练）；真机推理要 `execute=true` **且** `confirm_execute=true`。
+- 网页里：采集要勾选现场安全确认 + `confirm: true`；遥操作 `confirm` 必填、`execute` 默认 false（演练）；真机推理要 `execute_remote=true` **且** `confirm=true`。
 - 限位：`configs/safety/dm_arm.yaml` 的 `lower/upper/max_delta`（7 维）由从臂驱动强制执行；`runtime/safety.py` 还会拒绝超限/超步长动作。改限位前必须对照实际机械臂行程。
 - 断连：`TeleopSession.stop`、`teleop.teardown`、`rollout` 的 `finally` 都会尽力断开设备；`Runner.shutdown` 在服务退出时收尾子进程。
 - 预检：硬件入口启动前做 `preflight_ports`；采集额外做关节反馈检查。
@@ -437,7 +437,7 @@ POST /api/launch
 ## 9. 测试与质量门禁
 
 ```bash
-PYTHONPATH=src pytest -q          # 本仓库当前 289 passed
+PYTHONPATH=src pytest -q          # 本仓库当前 319 passed
 cd web && npm run build           # vue-tsc --noEmit && vite build
 ```
 
@@ -478,7 +478,7 @@ cd web && npm run build           # vue-tsc --noEmit && vite build
 | 配置保存 | 已加进程内锁与两阶段写入（失败回滚），仍无跨进程锁 | 多实例部署时才需要文件锁 |
 | `docs/TODO.md` 状态 | v1.5.0 已按代码逐条复核并勾选，部分完成的条目保留 `[ ]` 并注明「已落地 / 仍缺」 | 后续改动完成后同步勾选 |
 | 前端体积 | `ConfigView` 构建后偏大（CodeMirror） | 按需加载 / manualChunks |
-| 前端测试 | 只有 `npm run build`（含 `vue-tsc`），无 vitest/Playwright | 补 composables/stores 单测与主流程 smoke |
+| 前端测试 | 已有 Vitest、Playwright、任务列表 OpenAPI 类型检查 | 继续扩展页面与接口覆盖 |
 
 ## 13. 交接清单
 

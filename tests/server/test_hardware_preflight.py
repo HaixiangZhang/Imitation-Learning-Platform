@@ -62,7 +62,7 @@ def test_check_joint_feedback_only_reads(monkeypatch):
 
     assert missing == ['joint_5']
     assert len(buses) == 1
-    assert buses[0].port == '/dev/com-7-tty'
+    assert buses[0].port == load([]).robot.args.port
     assert buses[0].closed is True
     # 只连接、刷新状态和读参数；没有使能、切模式或下发运动
     assert set(buses[0].calls) <= {'connect', 'add_motor', 'refresh', 'read'}

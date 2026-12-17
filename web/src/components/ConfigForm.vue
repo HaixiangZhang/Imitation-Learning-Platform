@@ -41,7 +41,7 @@ defineProps<{
       <input
         v-else
         v-model="values[field.key]"
-        type="text"
+        :type="field.key === 'remote.token' ? 'password' : 'text'"
         :placeholder="field.placeholder"
         :disabled="disabled"
       />

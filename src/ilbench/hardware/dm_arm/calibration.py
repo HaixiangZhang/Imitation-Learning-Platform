@@ -4,6 +4,7 @@ import time
 
 from ...config import load
 from .can import MotorBus, MotorParam
+from .params import preflight_ports
 from .robot import follower_motors
 from .runtime import leader_config
 from .teleoperator import DMLeader
@@ -15,6 +16,8 @@ def main(argv=None):
     parser.add_argument("--side", choices=("follower", "leader"), required=True)
     opts, overrides = parser.parse_known_args(argv)
     c = load(overrides)
+    sides = {"leader": ("teleoperator",), "follower": ("robot",), "all": ("robot", "teleoperator")}
+    preflight_ports(c, sides=sides[opts.side])
     if opts.side == "follower":
         calibrate_follower(c)
     else:

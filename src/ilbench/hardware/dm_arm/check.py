@@ -5,6 +5,7 @@ from lerobot.motors.dynamixel import DynamixelMotorsBus
 
 from ...config import load
 from .can import MotorBus, MotorParam
+from .params import preflight_ports
 from .robot import follower_motors
 from .teleoperator import leader_motors
 
@@ -15,6 +16,8 @@ def main(argv=None):
     parser.add_argument("--side", choices=("all", "leader", "follower"), default="all")
     opts, overrides = parser.parse_known_args(argv)
     c = load(overrides)
+    sides = {"leader": ("teleoperator",), "follower": ("robot",), "all": ("robot", "teleoperator")}
+    preflight_ports(c, sides=sides[opts.side])
     if opts.side in ("all", "follower"):
         check_follower(c)
     if opts.side in ("all", "leader"):
@@ -39,21 +42,28 @@ def check_follower(config) -> None:
 
 
 def check_leader(config) -> None:
+    print(f"[leader] {config.teleoperator.args.port}")
+    for name, value in read_leader_positions(config).items():
+        print(f"  {name:<8} present={value}")
+
+
+def read_leader_positions(config) -> dict[str, int]:
     args = config.teleoperator.args
     bus = DynamixelMotorsBus(
         port=args.port,
         motors=leader_motors(bool(args.has_gripper)),
     )
-    print(f"[leader] {args.port}")
     try:
         bus.connect(handshake=False)
         bus.set_baudrate(int(args.baudrate))
         positions = bus.sync_read("Present_Position", normalize=False)
-        for name, value in positions.items():
-            print(f"  {name:<8} present={value}")
+        missing = [name for name in bus.motors if positions.get(name) is None]
+        if missing:
+            raise RuntimeError("无反馈：" + ", ".join(missing))
+        return positions
     finally:
         if bus.is_connected:
-            bus.disconnect()
+            bus.disconnect(disable_torque=False)
 
 
 if __name__ == "__main__":

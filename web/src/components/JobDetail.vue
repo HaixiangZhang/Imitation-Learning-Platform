@@ -108,8 +108,19 @@ async function copy(text: string) {
 
     <div class="panel-body job-detail-body">
       <details>
+        <summary>运行版本与数据指纹</summary>
+        <dl class="result-rows">
+          <div><dt>Git 提交</dt><dd>{{ detail.job.git_commit || '未记录' }}</dd></div>
+          <div><dt>启动配置 SHA-256</dt><dd>{{ detail.job.config_hash || payload?.config?.hash || '未记录' }}</dd></div>
+          <div><dt>输入数据指纹</dt><dd>{{ detail.job.dataset_fingerprint || '未记录' }}</dd></div>
+          <div v-if="payload?.dataset?.fingerprint && payload.dataset.fingerprint !== detail.job.dataset_fingerprint">
+            <dt>结果数据指纹</dt><dd>{{ payload.dataset.fingerprint }}</dd>
+          </div>
+        </dl>
+      </details>
+      <details>
         <summary>实际执行命令</summary>
-        <pre class="code-block">{{ detail.job.command.join(' ') }}</pre>
+        <pre class="code-block">{{ detail.job.command?.join(' ') || '未记录命令' }}</pre>
       </details>
 
       <div v-if="running && detail.job.action === 'record' && detail.job.gripper" class="gripper-bar">

@@ -45,6 +45,7 @@ class DMLeader(Teleoperator):
             port=config.port,
             motors=leader_motors(config.has_gripper),
         )
+        self._verified = False
         self._gripper_cmd = 0.0
         self._key_listener = None
         self._gripper_file_state: tuple[int, int] | None = None
@@ -73,11 +74,28 @@ class DMLeader(Teleoperator):
     def connect(self, calibrate: bool = False) -> None:
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} already connected")
-        self.bus.connect(handshake=False)
-        self.bus.set_baudrate(self.config.baudrate)
-        self.configure()
-        if self.config.keyboard_gripper:
-            self._start_keyboard_gripper()
+        self._verified = False
+        try:
+            self.bus.connect(handshake=False)
+            self.bus.set_baudrate(self.config.baudrate)
+            # 错接串口或任一电机离线时，连失能寄存器也不能写入。
+            self._read_positions()
+            self._verified = True
+            self.configure()
+            if self.config.keyboard_gripper:
+                self._start_keyboard_gripper()
+        except BaseException as exc:
+            try:
+                self.disconnect()
+            except Exception:
+                logger.exception("failed to close leader after setup error")
+            if isinstance(exc, Exception):
+                ids = [motor.id for motor in self.bus.motors.values()]
+                raise RuntimeError(
+                    f"主臂连接失败（{self.config.port} @ {self.config.baudrate}，ID {ids}），"
+                    f"请检查主从臂串口、波特率、供电和电机 ID：{exc}"
+                ) from exc
+            raise
 
     def configure(self) -> None:
         self.bus.disable_torque()
@@ -106,11 +124,21 @@ class DMLeader(Teleoperator):
             self.bus.setup_motor(name)
             print(f"'{name}' motor id set to {self.bus.motors[name].id}")
 
+    def _read_positions(self) -> dict[str, int]:
+        raw = self.bus.sync_read(normalize=False, data_name="Present_Position")
+        missing = [
+            f"{name} (ID {motor.id})" for name, motor in self.bus.motors.items()
+            if raw.get(name) is None or not np.isfinite(raw[name])
+        ]
+        if missing:
+            raise RuntimeError("主臂缺少有效位置反馈：" + ", ".join(missing))
+        return raw
+
     def get_action(self) -> dict[str, float]:
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected")
         start = time.perf_counter()
-        raw = self.bus.sync_read(normalize=False, data_name="Present_Position")
+        raw = self._read_positions()
         action = {
             f"{name}.pos": (
                 value / 4096 * 2 * np.pi - np.pi if name != "gripper" else value
@@ -141,7 +169,13 @@ class DMLeader(Teleoperator):
             finally:
                 self._key_listener = None
         if self.bus.is_connected:
-            self.bus.disconnect()
+            try:
+                self.bus.disconnect(disable_torque=self._verified)
+            except Exception:
+                # LeRobot 在失能失败时可能尚未关闭串口。
+                if self.bus.is_connected:
+                    self.bus.disconnect(disable_torque=False)
+                raise
 
     def _start_keyboard_gripper(self) -> None:
         try:

@@ -21,7 +21,6 @@ MODES = ('leader', 'keyboard')
 ACTION_DIM = 7
 JOINT_NAMES = ('joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6', 'gripper')
 STOP_TIMEOUT = 5.0
-ERROR_LOG_INTERVAL = 1.0
 
 
 def _open_follower(config):
@@ -46,7 +45,10 @@ def _open_leader(config):
 
 
 def _positions(observation: dict) -> list[float]:
-    return [float(observation[f'{name}.pos']) for name in JOINT_NAMES]
+    values = [float(observation[f'{name}.pos']) for name in JOINT_NAMES]
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError('遥操作关节读数非有限数值，请检查主从臂反馈')
+    return values
 
 
 def _action_dict(values: list[float]) -> dict[str, float]:
@@ -58,6 +60,7 @@ class TeleopSession:
 
     def __init__(self, config=None):
         self._config = config
+        self._reload_on_start = config is None
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -89,24 +92,32 @@ class TeleopSession:
     ) -> dict:
         if confirm is not True:
             raise ValueError('遥操作会驱动真实机械臂，必须 confirm=true 显式确认')
-        group = self.settings()
-        mode = mode or group.get('mode')
-        if mode not in MODES:
-            raise ValueError(f'unknown teleop mode {mode!r}, expected one of {", ".join(MODES)}')
-        # 调用方不传 execute 时用 teleop.execute 的控制台默认值（默认 false = 演练）。
-        if execute is None:
-            execute = bool(group.get('execute', False))
         with self._lock:
             if self.active:
                 raise ValueError('teleop session is already active; call stop first')
+            if self._reload_on_start:
+                self._config = load([])
+            group = self.settings()
+            mode = mode or group.get('mode')
+            if mode not in MODES:
+                raise ValueError(f'unknown teleop mode {mode!r}, expected one of {", ".join(MODES)}')
+            if execute is None:
+                execute = group.get('execute', False)
+            if not isinstance(execute, bool):
+                raise ValueError('teleop.execute must be a boolean')
+            for field in ('rate_hz', 'max_delta', 'step'):
+                value = float(group[field])
+                if not math.isfinite(value) or value <= 0:
+                    raise ValueError(f'teleop.{field} must be finite and positive')
+            self._limits = safety_limits(self._config)
+            if not self._limits:
+                raise ValueError('遥操作需要完整的 DM safety 限位')
             self.active = True
             self.mode = mode
             self.execute = bool(execute)
             self.started_at = time.time()
             self.last_action = None
             self.last_error = None
-            # dry-run 也读配置限位，保证键盘步进同样受 safety 约束。
-            self._limits = safety_limits(self._config)
             self._current = [0.0] * ACTION_DIM
             self._stop_event = threading.Event()
             if not self.execute:
@@ -124,12 +135,16 @@ class TeleopSession:
         config = self._config
         port_follower = (config.robot.get('args') or {}).get('port')
         port_leader = (config.teleoperator.get('args') or {}).get('port')
-        preflight_ports(config)
+        if self.mode == 'leader':
+            preflight_ports(config)
+            self._leader = _open_leader(config)
+            # 先验证主臂读数，避免主臂离线时从臂仍使能并回零。
+            _positions(self._leader.get_action())
+        else:
+            preflight_ports(config, sides=('robot',))
         self._follower = _open_follower(config)
         self._current = _positions(self._follower.get_observation())
         rate = float(group['rate_hz'])
-        if rate <= 0:
-            raise ValueError('teleop.rate_hz must be positive')
         logger.info(
             'teleop session driving hardware: mode=%s follower=%s leader=%s safety=%s',
             self.mode,
@@ -139,37 +154,36 @@ class TeleopSession:
         )
         if self.mode != 'leader':
             return
-        self._leader = _open_leader(config)
         self._thread = threading.Thread(
             target=self._follow,
-            args=(rate,),
+            args=(rate, self._stop_event),
             name='teleop-follow',
             daemon=True,
         )
         self._thread.start()
 
-    def _follow(self, rate_hz: float) -> None:
+    def _follow(self, rate_hz: float, stop_event: threading.Event) -> None:
         period = 1.0 / rate_hz
-        last_logged = 0.0
-        while not self._stop_event.is_set():
+        while not stop_event.is_set():
             started = time.monotonic()
             try:
-                self._follow_once()
+                action = self._leader.get_action()
+                with self._lock:
+                    if stop_event.is_set():
+                        return
+                    self._current = _positions(self._follower.get_observation())
+                    target = self._clip(_positions(action))
+                    self._follower.send_action(_action_dict(target))
+                    self._current = target
+                    self.last_action = target
             except Exception as exc:
-                self.last_error = str(exc)
-                if started - last_logged >= ERROR_LOG_INTERVAL:
-                    logger.exception('teleop follow step failed')
-                    last_logged = started
-            remaining = period - (time.monotonic() - started)
-            if remaining > 0:
-                self._stop_event.wait(remaining)
-
-    def _follow_once(self) -> None:
-        action = self._leader.get_action()
-        target = self._clip(_positions(action))
-        self._follower.send_action(_action_dict(target))
-        self._current = target
-        self.last_action = target
+                if stop_event.is_set():
+                    return
+                logger.exception('teleop follow step failed')
+                self.last_error = f'主臂跟随失败，已停止：{exc}'
+                self.stop()
+                return
+            stop_event.wait(max(0.0, period - (time.monotonic() - started)))
 
     def _clip(self, targets: list[float]) -> list[float]:
         """按 ``teleop.max_delta``、``safety.max_delta`` 和关节上下限裁剪。"""
@@ -189,11 +203,11 @@ class TeleopSession:
 
     def step(self, joints: dict[int, float]) -> list[float]:
         with self._lock:
-            if not self.active:
+            if not self.active or self._stop_event.is_set():
                 raise ValueError('teleop session is not active; call start first')
             if self.mode != 'keyboard':
                 raise ValueError(f'teleop step requires keyboard mode, current mode={self.mode}')
-            targets = list(self._current)
+            increments = [0.0] * ACTION_DIM
             for key, delta in joints.items():
                 try:
                     index = int(key)
@@ -204,16 +218,25 @@ class TeleopSession:
                 value = float(delta)
                 if not math.isfinite(value):
                     raise ValueError(f'joint {index} delta must be a finite number')
-                targets[index] += value
-            action = self._clip(targets)
-            if self._follower is not None:
-                self._follower.send_action(_action_dict(action))
+                increments[index] += value
+            try:
+                if self._follower is not None:
+                    self._current = _positions(self._follower.get_observation())
+                action = self._clip([q + dq for q, dq in zip(self._current, increments)])
+                if self._follower is not None:
+                    self._follower.send_action(_action_dict(action))
+            except Exception as exc:
+                self.last_error = f'键盘步进失败，已停止：{exc}'
+                self.stop()
+                raise ValueError(self.last_error) from exc
             self._current = action
             self.last_action = action
             return action
 
     def stop(self) -> dict:
         with self._lock:
+            if self._stop_event.is_set():
+                return self.status()
             self._stop_event.set()
             thread = self._thread
             self._thread = None
@@ -230,11 +253,12 @@ class TeleopSession:
             except Exception as exc:
                 logger.exception('failed to release %s', label)
                 self.last_error = f'{label}断开失败：{exc}'
-        self.active = False
-        self.mode = None
-        self.execute = False
-        self.started_at = None
-        return self.status()
+        with self._lock:
+            self.mode = None
+            self.execute = False
+            self.started_at = None
+            self.active = False
+            return self.status()
 
     def status(self) -> dict:
         return {

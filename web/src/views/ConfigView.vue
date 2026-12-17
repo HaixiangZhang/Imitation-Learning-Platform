@@ -14,6 +14,7 @@ import { diffLines } from '../lib/config'
 const {
   policy,
   policies,
+  policyErrors,
   params,
   activePath,
   activeFile,
@@ -81,7 +82,9 @@ function onCursor(line: number, column: number) {
 }
 
 async function onPolicy(event: Event) {
-  await setPolicy((event.target as HTMLSelectElement).value)
+  const target = event.target as HTMLSelectElement
+  await setPolicy(target.value)
+  target.value = policy.value
 }
 
 async function requestSave() {
@@ -194,6 +197,10 @@ onBeforeUnmount(() => {
     </template>
   </PageHeader>
 
+  <details v-if="Object.keys(policyErrors).length" class="policy-warning">
+    <summary>部分策略无法加载，影响范围可能不完整（{{ Object.keys(policyErrors).join('、') }}）</summary>
+    <p v-for="(message, name) in policyErrors" :key="name">{{ name }} · {{ message }}</p>
+  </details>
   <div class="config-layout">
     <section class="panel tree-panel">
       <header class="panel-head">
@@ -404,6 +411,12 @@ onBeforeUnmount(() => {
 .status-cursor,
 .status-dirty {
   flex: none;
+}
+
+.policy-warning {
+  margin-bottom: 12px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
 }
 
 .status-error {

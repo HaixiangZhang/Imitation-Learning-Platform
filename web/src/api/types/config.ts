@@ -19,6 +19,7 @@ export type {
 
 /** `GET /api/config/impact?path=`：某份配置文件被哪些策略引用。 */
 export interface ConfigImpact {
+  policy_errors?: Record<string, string>
   path: string
   policies: string[]
   shared: boolean

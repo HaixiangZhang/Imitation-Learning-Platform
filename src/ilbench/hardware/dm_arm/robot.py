@@ -58,6 +58,7 @@ class DMFollower(Robot):
         self.config = config
         self.motors = follower_motors()
         self.bus: MotorBus | None = None
+        self._read_only = False
         self.safety = Safety(config) if config.lower is not None else None
         self._current: np.ndarray | None = None
         self.cameras = make_cameras_from_configs(config.cameras or {})
@@ -97,44 +98,43 @@ class DMFollower(Robot):
     def configure(self) -> None:
         pass
 
-    def connect(self) -> None:
+    def connect(self, *, read_only: bool = False) -> None:
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} already connected")
+        self._read_only = read_only
         self.bus = MotorBus(self.config.port, self.config.baudrate)
-        self.bus.connect()
         try:
-            self._configure()
-        except Exception:
-            self.disconnect()
-            raise
-        try:
+            self.bus.connect()
+            for motor in self.motors.values():
+                self.bus.add_motor(motor)
             for camera in self.cameras.values():
                 camera.connect()
-        except Exception:
+            if not read_only:
+                self._configure()
+        except BaseException:
             self.disconnect()
             raise
 
     def _configure(self) -> None:
+        # 全部关节响应后才允许切模式、使能、回零。
         failed = []
         for name, motor in self.motors.items():
-            self.bus.add_motor(motor)
             for _ in range(3):
                 self.bus.refresh_motor_status(motor)
                 time.sleep(0.01)
             if self.bus.read_motor_param(motor, MotorParam.CTRL_MODE) is None:
                 failed.append(name)
-                continue
-            self.bus.switch_control_mode(motor, ControlMode.POS_VEL)
-            self.bus.enable(motor)
-
         if failed:
-            self.bus.close()
-            self.bus = None
             raise RuntimeError(
                 "DM follower motor(s) did not respond: "
                 + ", ".join(failed)
                 + ". Check 24V power, CAN wiring, serial port and motor IDs."
             )
+        self.bus.refresh_positions(self.motors)
+        for name, motor in self.motors.items():
+            if not self.bus.switch_control_mode(motor, ControlMode.POS_VEL):
+                raise RuntimeError(f"{name} 无法切换位置速度模式，请检查 CAN 通信")
+            self.bus.enable(motor)
 
         for name in ("joint_1", "joint_2", "joint_3"):
             motor = self.motors[name]
@@ -147,7 +147,8 @@ class DMFollower(Robot):
 
     def _home_gripper(self) -> None:
         gripper = self.motors["gripper"]
-        self.bus.switch_control_mode(gripper, ControlMode.VEL)
+        if not self.bus.switch_control_mode(gripper, ControlMode.VEL):
+            raise RuntimeError("夹爪无法切换速度模式，已取消回零")
         self.bus.control_vel(gripper, 10.0)
         deadline = time.monotonic() + 5.0
         while True:
@@ -163,15 +164,16 @@ class DMFollower(Robot):
                 self.bus.control_vel(gripper, 0.0)
                 raise RuntimeError("gripper homing timed out; check gripper motor and power")
             time.sleep(0.01)
-        self.bus.switch_control_mode(gripper, ControlMode.TORQUE_POS)
+        if not self.bus.switch_control_mode(gripper, ControlMode.TORQUE_POS):
+            raise RuntimeError("夹爪无法切换力位模式，请检查 CAN 通信")
 
     def get_observation(self) -> dict[str, Any]:
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected")
         observation: dict[str, Any] = {}
         positions: list[float] = []
+        self.bus.refresh_positions(self.motors)
         for name, motor in self.motors.items():
-            self.bus.refresh_motor_status(motor)
             position = motor.position
             if name == "gripper":
                 position = gripper_to_unit(
@@ -190,8 +192,8 @@ class DMFollower(Robot):
         """安全门控用的上一时刻状态；get_observation 未调用时按需读取。"""
         if self._current is None:
             values: list[float] = []
+            self.bus.refresh_positions(self.motors)
             for name, motor in self.motors.items():
-                self.bus.refresh_motor_status(motor)
                 position = motor.position
                 if name == "gripper":
                     position = gripper_to_unit(
@@ -206,6 +208,8 @@ class DMFollower(Robot):
     def send_action(self, action: dict[str, Any]) -> dict[str, Any]:
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected")
+        if self._read_only:
+            raise RuntimeError("只读连接禁止下发动作")
         goals = {
             key.removesuffix(".pos"): value
             for key, value in action.items()
@@ -246,7 +250,7 @@ class DMFollower(Robot):
     def disconnect(self) -> None:
         self._current = None
         if self.bus is not None:
-            if self.bus.is_open:
+            if self.bus.is_open and not self._read_only:
                 for motor in self.motors.values():
                     try:
                         self.bus.disable(motor)

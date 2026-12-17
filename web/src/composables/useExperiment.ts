@@ -32,7 +32,7 @@ export function useExperiment(action: Action) {
 
   async function launch(
     overrides: Record<string, unknown>,
-    options: { trials?: string; confirm?: boolean; action?: Action } = {},
+    options: Omit<Partial<LaunchPayload>, 'policy' | 'overrides'> = {},
   ) {
     // 推理页同一页内有本地/远程两种任务，允许按次覆盖 action。
     const target = options.action ?? action
@@ -42,6 +42,10 @@ export function useExperiment(action: Action) {
       const payload: LaunchPayload = { action: target, policy: studio.policy, overrides }
       if (options.trials) payload.trials = options.trials
       if (options.confirm !== undefined) payload.confirm = options.confirm
+      if (target === 'remote') {
+        payload.execute_remote = options.execute_remote
+        payload.remote_token = options.remote_token
+      }
       const job = await studio.launch(payload)
       toast.push('ok', `${actionLabels[target] || target}已启动`)
       await router.push({ path: '/jobs', query: { id: job.id } })

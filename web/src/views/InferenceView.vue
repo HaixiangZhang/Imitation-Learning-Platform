@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import { pingRemoteInference, predictRemote } from '../api/inference'
 import CameraStream from '../components/CameraStream.vue'
@@ -63,6 +63,11 @@ const remoteError = ref('')
 
 const executeArm = ref(false)
 const confirmSafety = ref(false)
+watch([mode, executeArm, () => remote.values['remote.url']], () => {
+  confirmSafety.value = false
+})
+watch(() => remote.values['remote.url'], () => { remote.values['remote.token'] = '' })
+
 const isRealRobot = computed(() => executeArm.value && confirmSafety.value)
 
 const description = computed(() =>
@@ -155,7 +160,7 @@ async function pingRemote() {
   }
 }
 
-/** 单帧预测只验证连通性：本页没有关节数据，观测传空 state 与空 images。 */
+/** 明确提示真实观测的发送目的地，采样时从臂保持只读。 */
 async function predictSingleFrame() {
   remoteError.value = ''
   predictText.value = ''
@@ -164,11 +169,13 @@ async function predictSingleFrame() {
     remoteError.value = '请先填写远端推理地址。'
     return
   }
+  if (!window.confirm(`将只读采集一帧关节位置和相机图像并发送至 ${payload.url}，不会驱动电机。继续？`)) return
+  stream.value?.stopAll()
   predicting.value = true
   try {
     const result = await predictRemote({
       ...payload,
-      observations: { state: [], images: {} },
+      capture: true,
     })
     if (!result.ok) {
       remoteError.value = result.message || '远端未返回动作'
@@ -202,18 +209,19 @@ async function startRemote() {
   const overrides: Record<string, unknown> = {
     ...changes,
     'remote.url': payload.url,
-    'remote.token': payload.token ?? null,
   }
   if (payload.timeout_s !== undefined) overrides['remote.timeout_s'] = payload.timeout_s
   else delete overrides['remote.timeout_s']
   if (Number.isFinite(maxSteps)) overrides['inference.max_steps'] = maxSteps
   else delete overrides['inference.max_steps']
-  if (isRealRobot.value) {
-    overrides['inference.execute'] = true
-    overrides['inference.confirm_execute'] = true
-  }
-
-  await launch(overrides, { confirm: true, action: 'remote' })
+  delete overrides['remote.token']
+  if (payload.url === getByPath(studio.config, 'remote.url')) delete overrides['remote.url']
+  stream.value?.stopAll()
+  await launch(overrides, {
+    confirm: confirmSafety.value, action: 'remote', execute_remote: isRealRobot.value,
+    remote_token: payload.token,
+  })
+  confirmSafety.value = false
 }
 
 /** 测试前先停止所有 MJPEG 预览，避免测试相机被占用。 */
@@ -301,7 +309,7 @@ async function onCameraUnbound() {
               <input v-model="confirmSafety" type="checkbox" :disabled="busy" />
               <span>我确认现场安全，允许驱动真实机械臂</span>
             </label>
-            <p class="note robot-hint">真机推理会驱动机械臂，请确认串口、电源与急停可用。</p>
+            <p class="note robot-hint">只读推理也会发送关节位置和相机画面。真机执行会使能电机并让夹爪回零，请确认现场安全。</p>
           </div>
 
           <div v-if="pingText || predictText || remoteError" class="remote-result">
@@ -322,7 +330,7 @@ async function onCameraUnbound() {
               class="btn"
               :class="isRealRobot ? 'danger' : 'primary'"
               type="button"
-              :disabled="busy || (executeArm && !confirmSafety)"
+              :disabled="busy || predicting || (executeArm && !confirmSafety)"
               @click="startRemote"
             >
               {{
@@ -330,7 +338,7 @@ async function onCameraUnbound() {
                   ? '正在提交…'
                   : isRealRobot
                     ? '开始远程推理（真机）'
-                    : '开始远程推理（仿真）'
+                    : '开始远程推理（只读）'
               }}
             </button>
           </div>

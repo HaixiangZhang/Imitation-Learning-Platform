@@ -38,8 +38,8 @@ def arm(monkeypatch):
     fake = FakeArm()
     opened = []
 
-    def open_arm(config):
-        opened.append(config)
+    def open_arm(config, *, read_only):
+        opened.append(read_only)
         return fake
 
     monkeypatch.setattr(rollout_module, '_open_arm', open_arm)
@@ -62,6 +62,7 @@ def test_dry_run_records_actions_without_sending(tmp_path, arm):
 
     report = rollout(policy, config, steps=2)
 
+    assert arm.opened == [True]
     assert report['executed'] is False
     assert report['steps'] == 2
     assert len(report['latencies']) == 2
@@ -98,6 +99,7 @@ def test_execute_clips_actions_to_safety_limits(tmp_path, arm):
         confirm=True,
     )
 
+    assert arm.opened == [False]
     assert report['executed'] is True
     assert len(arm.sent) == 2
     # safety.max_delta=0.1：即使策略输出 99，单步也只能走 0.1。
@@ -112,3 +114,25 @@ def test_policy_output_must_match_action_dimension(tmp_path, arm):
 
     with pytest.raises(ValueError, match='策略输出'):
         rollout(lambda observations: [0.0, 0.0], config, steps=1)
+
+def test_single_observation_is_read_only_and_always_released(tmp_path, arm):
+    config = config_for(tmp_path)
+    assert rollout_module.read_observation(config)['state'] == arm.state
+    assert arm.opened == [True]
+    assert arm.disconnected and not arm.sent
+    arm.disconnected = False
+    config.remote['image_keys'] = ['observation.images.missing']
+    with pytest.raises(ValueError, match='missing'):
+        rollout_module.read_observation(config)
+    assert arm.disconnected
+
+def test_clipped_boundary_passes_driver_safety_check(tmp_path):
+    import numpy as np
+    from ilbench.runtime.safety import Safety
+
+    safety = Safety(config_for(tmp_path).safety)
+    current = np.full(7, 0.2)
+    clipped = rollout_module._clip(np.full(7, 0.9), current, safety)
+    safety.check(clipped, current)
+    with pytest.raises(ValueError, match='unsafe action'):
+        safety.check(clipped + 1e-6, current)

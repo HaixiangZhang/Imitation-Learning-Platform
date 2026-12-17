@@ -133,3 +133,14 @@ def test_missing_url_is_reported_not_raised():
     assert client.ping()['ok'] is False
     assert 'remote.url' in client.ping()['message']
     assert client.predict({'state': []})['ok'] is False
+
+
+def test_authenticated_remote_does_not_echo_token():
+    secret = 'fixture-private'
+    fake = opener(body=json.dumps({'action': [1.0], 'debug': secret}).encode())
+    result = RemoteClient(URL, token=secret, opener=fake).predict({})
+    assert secret not in json.dumps(result)
+    assert result['action'] == [1.0]
+    assert 'Authorization' not in fake.calls[0][0].headers
+    error = urllib.error.HTTPError(URL, 401, secret, {}, io.BytesIO(secret.encode()))
+    assert secret not in str(RemoteClient(URL, token=secret, opener=opener(error=error)).ping())
