@@ -4,9 +4,9 @@ from pydantic import BaseModel, Field
 
 
 class TeleopStartRequest(BaseModel):
-    # 省略时取 configs/teleop/default.yaml 的 mode。
+    # 省略时取 configs/teleop/default.yaml 的 mode / execute。
     mode: Literal['leader', 'keyboard'] | None = None
-    execute: bool = False
+    execute: bool | None = None
     confirm: bool = False
 
 

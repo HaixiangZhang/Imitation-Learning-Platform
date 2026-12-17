@@ -2,8 +2,8 @@ export type TeleopMode = 'leader' | 'keyboard'
 
 export interface TeleopStartRequest {
   mode: TeleopMode
-  /** false 为演练：只维护会话状态，不打开串口、不下发电机指令。 */
-  execute: boolean
+  /** 省略时取 configs/teleop/default.yaml 的 teleop.execute；false 为演练。 */
+  execute?: boolean
   confirm: boolean
 }
 
@@ -13,6 +13,8 @@ export interface TeleopStartResult {
   mode: TeleopMode | null
   started_at: number | null
   execute: boolean
+  /** 键盘单步增量，来自 teleop.step。 */
+  step: number
   message: string
 }
 
@@ -27,6 +29,8 @@ export interface TeleopStatus {
   /** epoch 秒。 */
   started_at: number | null
   execute: boolean
+  /** 键盘单步增量，来自 teleop.step。 */
+  step: number
   /** 7 维动作：6 个关节 + 夹爪。 */
   last_action: number[] | null
   last_error: string | null

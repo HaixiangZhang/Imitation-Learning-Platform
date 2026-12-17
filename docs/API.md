@@ -594,7 +594,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）和 `keyboard`（键盘步进）两种模式，配置在 `configs/teleop/default.yaml`（`mode`、`rate_hz`、`max_delta`）。
 
-> 注意：后端只读取 `mode`、`rate_hz`、`max_delta`；`execute` 与 `step` 目前**不被会话读取**——是否真机执行由请求体 `execute` 决定，键盘步长由前端固定为 `0.02`。
+> `mode`、`execute` 都可省略：`mode` 取 `teleop.mode`，`execute` 取 `teleop.execute`（默认 `false`，即演练）。键盘单步增量由 `teleop.step` 决定，通过 `start` 与 `status` 返回的 `step` 字段下发给前端，前端不再硬编码。
 
 整个服务进程共用一个会话（`server/services/teleop_service.py`），同一时间只能有一个。
 
@@ -614,6 +614,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
   "mode": "keyboard",
   "started_at": 1797498116.3550465,
   "execute": false,
+  "step": 0.02,
   "message": "keyboard 遥操作演练中，未打开串口、未驱动电机"
 }
 ```
@@ -631,10 +632,10 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### GET /api/teleop/status
 
 ```json
-{"active": false, "mode": null, "started_at": null, "execute": false, "last_action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "last_error": null}
+{"active": false, "mode": null, "started_at": null, "execute": false, "step": 0.02, "last_action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "last_error": null}
 ```
 
-`last_action` 是最近一次成功下发的 7 维动作（`joint_1..6` + `gripper`），`last_error` 是最近一次跟随或断开的错误。服务进程退出时会自动 `stop` 当前会话。
+`step` 是键盘单步增量（来自 `teleop.step`），`last_action` 是最近一次成功下发的 7 维动作（`joint_1..6` + `gripper`），`last_error` 是最近一次跟随或断开的错误。服务进程退出时会自动 `stop` 当前会话。
 
 ### POST /api/teleop/step
 

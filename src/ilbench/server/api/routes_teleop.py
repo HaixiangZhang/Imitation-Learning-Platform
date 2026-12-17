@@ -26,6 +26,7 @@ def start(body: TeleopStartRequest):
         'mode': status['mode'],
         'started_at': status['started_at'],
         'execute': status['execute'],
+        'step': status['step'],
         'message': message,
     }
 

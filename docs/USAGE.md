@@ -189,7 +189,7 @@ ilbench teleop --freq 100        # 主臂带动从臂，Ctrl+C 退出
 - 模式：`leader`（主臂跟随，`teleop.rate_hz` 频率的后台线程）/ `keyboard`（键盘步进）。
 - 必须勾选「我已确认现场安全、急停可用」；`演练` 默认勾选，表示不开串口、不下发电机指令。
 - 取消演练（真机执行）需要再点一次「确认要驱动真实机械臂」。
-- `keyboard` 模式下面板聚焦时可用快捷键，每步 0.02（前端常量）：
+- `keyboard` 模式下面板聚焦时可用快捷键，每步增量来自 `configs/teleop/default.yaml` 的 `teleop.step`（默认 0.02），由 `/api/teleop/status` 的 `step` 下发给前端：
 
 | 关节 | 快捷键 | 关节 | 快捷键 |
 |---|---|---|---|

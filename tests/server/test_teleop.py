@@ -241,3 +241,29 @@ def test_import_does_not_load_lerobot():
     result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
 
     assert result.returncode == 0, result.stderr
+
+
+def test_session_reads_step_and_execute_from_config():
+    # teleop.step / teleop.execute 曾经没被读取，键盘步长硬编码在前端
+    session = teleop_session.TeleopSession(make_config(step=0.07, execute=False))
+
+    session.start(mode='keyboard', confirm=True)
+    try:
+        status = session.status()
+        assert status['execute'] is False
+        assert status['step'] == pytest.approx(0.07)
+    finally:
+        session.stop()
+
+
+def test_status_step_falls_back_when_config_invalid():
+    session = teleop_session.TeleopSession(make_config(step=0))
+
+    assert session.step_size() == pytest.approx(0.02)
+
+
+def test_start_response_includes_step(client):
+    response = client.post('/api/teleop/start', json={'mode': 'keyboard', 'confirm': True})
+    assert response.status_code == 200
+    assert response.json()['step'] == pytest.approx(0.02)
+    assert client.get('/api/teleop/status').json()['step'] == pytest.approx(0.02)

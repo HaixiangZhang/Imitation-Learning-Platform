@@ -81,13 +81,21 @@ class TeleopSession:
             raise ValueError('teleop config group is missing; check configs/teleop/default.yaml')
         return group
 
-    def start(self, mode: str | None = None, execute: bool = False, confirm: bool = False) -> dict:
+    def start(
+        self,
+        mode: str | None = None,
+        execute: bool | None = None,
+        confirm: bool = False,
+    ) -> dict:
         if confirm is not True:
             raise ValueError('遥操作会驱动真实机械臂，必须 confirm=true 显式确认')
         group = self.settings()
         mode = mode or group.get('mode')
         if mode not in MODES:
             raise ValueError(f'unknown teleop mode {mode!r}, expected one of {", ".join(MODES)}')
+        # 调用方不传 execute 时用 teleop.execute 的控制台默认值（默认 false = 演练）。
+        if execute is None:
+            execute = bool(group.get('execute', False))
         with self._lock:
             if self.active:
                 raise ValueError('teleop session is already active; call stop first')
@@ -234,6 +242,15 @@ class TeleopSession:
             'mode': self.mode,
             'started_at': self.started_at,
             'execute': self.execute,
+            'step': self.step_size(),
             'last_action': self.last_action,
             'last_error': self.last_error,
         }
+
+    def step_size(self) -> float:
+        """键盘遥操作的单步增量，来自 `teleop.step`，前端不再硬编码。"""
+        try:
+            value = float(self.settings().get('step', 0.02))
+        except (ValueError, TypeError):
+            return 0.02
+        return value if value > 0 else 0.02

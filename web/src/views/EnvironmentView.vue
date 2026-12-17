@@ -332,7 +332,8 @@ function cancelReload() {
 
 /* ---------- 遥操作 ---------- */
 
-const TELEOP_STEP = 0.02
+// 键盘单步增量由后端 teleop.step 决定，这里只做初始兜底。
+const teleopStep = ref(0.02)
 const MODE_LABELS: Record<TeleopMode, string> = { leader: '主臂遥操作', keyboard: '键盘遥操作' }
 // 与后端 ACTION_DIM = 7 一致：6 个关节 + 夹爪。
 const JOINT_ROWS = [
@@ -426,6 +427,7 @@ async function refreshStatus() {
   refreshing = true
   try {
     teleopStatus.value = await fetchTeleopStatus()
+    if (teleopStatus.value?.step) teleopStep.value = teleopStatus.value.step
     teleopError.value = ''
   } catch (cause) {
     teleopError.value = `状态读取失败：${errorMessage(cause)}`
@@ -468,9 +470,11 @@ async function startSession() {
       mode: result.mode,
       started_at: result.started_at,
       execute: result.execute,
+      step: result.step,
       last_action: null,
       last_error: null,
     }
+    if (result.step) teleopStep.value = result.step
     teleopMessage.value = result.message
     toast.push('ok', result.message)
   } catch (cause) {
@@ -498,7 +502,7 @@ async function stepJoint(index: number, direction: 1 | -1) {
   if (!teleopKeyboardReady.value || teleopStepPending.value) return
   teleopStepPending.value = true
   try {
-    const result = await stepTeleop({ [String(index)]: direction * TELEOP_STEP })
+    const result = await stepTeleop({ [String(index)]: direction * teleopStep.value })
     if (teleopStatus.value) {
       teleopStatus.value = { ...teleopStatus.value, last_action: result.action }
     }
@@ -885,7 +889,7 @@ onBeforeUnmount(() => {
           </p>
 
           <div v-if="teleopKeyboardReady" class="joint-grid">
-            <span class="group-label">步进（每步 {{ TELEOP_STEP }}，面板聚焦时可用快捷键）</span>
+            <span class="group-label">步进（每步 {{ teleopStep }}，面板聚焦时可用快捷键）</span>
             <div v-for="row in JOINT_ROWS" :key="row.index" class="joint-row">
               <span class="joint-name">
                 {{ row.label }}

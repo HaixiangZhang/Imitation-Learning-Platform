@@ -516,7 +516,7 @@ python -m ilbench.evaluate --policy act --checkpoint PATH --episodes 30 --execut
 已确认（对应 `configs/` 默认组）：
 
 - 机械臂：DM 单从臂（USB-CAN 串口协议，`configs/robot/dm_follower.yaml`）+ Dynamixel 主臂（`configs/teleoperator/dm_leader.yaml`），7 维动作 = 6 关节 + 夹爪。
-- 遥操作：主臂跟随（`ilbench teleop` 或 Web 遥操作会话）与键盘步进（Web 会话，步长 0.02）；相机为 OpenCV UVC 设备。
+- 遥操作：主臂跟随（`ilbench teleop` 或 Web 遥操作会话）与键盘步进（Web 会话，步长取 `teleop.step`）；相机为 OpenCV UVC 设备。
 - 数据与产物：`data/recordings/<名称>`、`var/jobs/<id>/output`、`models/`。
 
 待确认：

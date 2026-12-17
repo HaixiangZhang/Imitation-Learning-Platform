@@ -313,7 +313,7 @@ POST /api/launch
 
 ## 6. 前端
 
-- 技术栈：Vue 3 `<script setup lang="ts">` + Vue Router（history）+ Pinia + Vite + CodeMirror（YAML 编辑）+ 自绘 CSS token（`styles/tokens.css`）。`@xterm/xterm`、`@xterm/addon-fit` 仍在依赖里但前端已无组件使用（终端 UI 已下线，后端 ws 保留）。
+- 技术栈：Vue 3 `<script setup lang="ts">` + Vue Router（history）+ Pinia + Vite + CodeMirror（YAML 编辑）+ 自绘 CSS token（`styles/tokens.css`）。终端 UI 已下线（`TerminalPanel` 与 `@xterm/*` 依赖均已移除，后端 `WS /api/terminal/ws` 保留给外部工具）。
 - `App.vue` 负责外壳（`SideNav`、`ToastStack`、离线/错误横幅、版本一致性提示、`/api/health` 与 `/api/version` 探测）；`main.ts` 挂 pinia/router。
 
 ### 6.1 路由表（`web/src/router.ts`）
@@ -473,8 +473,8 @@ cd web && npm run build           # vue-tsc --noEmit && vite build
 | 项 | 现状 | 下一步 |
 |---|---|---|
 | 本地推理真机下发 | `src/ilbench/inference.py` 明确拒绝：`execute=true` 时报「请使用远程推理」 | 需要时把 `rollout()` 接到本地 plugin runtime |
-| 遥操作配置键 | `configs/teleop/default.yaml` 的 `step`、`execute` 当前**没有被后端读取**（session 只读 `mode`/`rate_hz`/`max_delta`），键盘步长由前端常量 `TELEOP_STEP = 0.02` 决定 | 要么让 session 读 `step` 作为默认增量，要么删掉这两个键避免误导 |
-| 终端 | `TerminalPanel.vue` 已删除，`/setup` 改为快捷命令点击复制；后端 `WS /api/terminal/ws`、`POST /api/terminal` 与 `@xterm/xterm`、`@xterm/addon-fit` 依赖仍保留 | 若要彻底移除，需同时删 ws 路由、依赖与 `test_terminal_auth.py`，并更新 `docs/API.md` |
+| 遥操作键盘模式 | 键盘是「一次按键一次 `/api/teleop/step`」的步进，不是连续流控；长按不会自动连发，连续跟随请用主臂模式 | 若要连续控制，需要在前端加按键保持循环或改成 WebSocket 推流 |
+| 终端 | `TerminalPanel.vue` 与 `@xterm/xterm`、`@xterm/addon-fit` 依赖均已删除，`/setup` 改为快捷命令点击复制；后端 `WS /api/terminal/ws`、`POST /api/terminal` 保留 | 若要彻底移除，需同时删 ws 路由与 `test_terminal_auth.py`，并更新 `docs/API.md` |
 | 配置保存 | 已加进程内锁与两阶段写入（失败回滚），仍无跨进程锁 | 多实例部署时才需要文件锁 |
 | `docs/TODO.md` 状态 | v1.5.0 已按代码逐条复核并勾选，部分完成的条目保留 `[ ]` 并注明「已落地 / 仍缺」 | 后续改动完成后同步勾选 |
 | 前端体积 | `ConfigView` 构建后偏大（CodeMirror） | 按需加载 / manualChunks |

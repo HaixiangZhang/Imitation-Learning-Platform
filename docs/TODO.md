@@ -144,7 +144,7 @@
 
 ### [x] 5.1 终端组件下线
 
-- 已落地：`TerminalPanel.vue` 与 xterm 相关前端代码已删除，环境准备页改为「快捷命令点击复制」，不再在网页里执行 shell。后端 `WS /api/terminal/ws`、`POST /api/terminal` 与 `@xterm/xterm`、`@xterm/addon-fit` 依赖**保留**（外部工具仍可用，`tests/server/test_terminal_auth.py` 覆盖鉴权）。
+- 已落地：`TerminalPanel.vue` 与 xterm 相关前端代码已删除，`@xterm/xterm`、`@xterm/addon-fit` 依赖也已移除；环境准备页改为「快捷命令点击复制」，不再在网页里执行 shell。后端 `WS /api/terminal/ws`、`POST /api/terminal` **保留**（外部工具仍可用，`tests/server/test_terminal_auth.py` 覆盖鉴权）。
 - 后续若要彻底移除：同时删 ws 路由、依赖与测试，并更新 [API.md](API.md)。
 
 ### [ ] 5.2 API 类型生成与前端测试
@@ -210,7 +210,7 @@
 - [x] 去掉网页内终端，改为快捷命令点击复制（支持 `navigator.clipboard` 失败时降级到 `execCommand`）。
 - [x] 文档面板：`GET /api/docs`、`GET /api/docs/{name}`、`POST /api/docs/{name}`，列表/阅读/编辑/保存，未保存切换有确认，备份到 `var/docs-backups/`。
 - [x] 硬件信息面板可收起，默认展开；串口/相机/包/GPU 用 chip 展示，异常项标红。
-- [x] 遥操作面板：主臂跟随与键盘步进，默认演练；`confirm` 必填，取消演练需再确认一次；键盘步长前端固定 0.02。
+- [x] 遥操作面板：主臂跟随与键盘步进，默认演练；`confirm` 必填，取消演练需再确认一次；键盘步长取 `teleop.step`（默认 0.02），由后端随 `start`/`status` 下发。
 
 ### 6.6 运行记录
 
