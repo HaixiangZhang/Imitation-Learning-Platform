@@ -30,7 +30,7 @@ Web 配置中心直接编辑 `configs/` 源文件：左侧参数树点击后自�
 | config.yaml | 默认策略、seed | POLICY/TUNE |
 | robot, teleoperator | LeRobot 已注册设备及 args | SHARED |
 | camera | BC 图像字段与采集相机设备 | SHARED |
-| task, record | 指令、采集频率、轨迹数、时长、续录、自动检查 | SHARED |
+| task, record | 指令、采集频率、轨迹数、时长、续录、输出目录名、自动检查 | SHARED |
 | dataset | repo_id、root、划分 | SHARED |
 | policy | 插件、模型类型、预训练权重 | POLICY |
 | processor | 预处理预留配置 | POLICY |
@@ -71,6 +71,23 @@ ilbench gripper open     # 或 close / toggle
 ```
 
 Web 工作台在运行记录页提供同样的夹爪按钮。采集结束后 `record.auto_inspect=true` 会自动生成 `quality.json`、`split.json` 和 `manifest.json`；质量检查不通过时进程返回非零，便于发现坏 episode。
+
+### 3.1 数据集输出目录名（record.dataset_name）
+
+采集页的「数据集名」对应 `record.dataset_name`：只填目录名，采集写入项目根下的 `data/recordings/<名称>`。
+
+```yaml
+# configs/record/default.yaml
+dataset_name: pick_place_v2   # 采集写入 data/recordings/pick_place_v2
+```
+
+```bash
+ilbench record record.dataset_name=pick_place_v2 dataset.root=null
+```
+
+- 名称只允许 `[A-Za-z0-9._-]`，长度 1–64，不能含 `/`、`\`、`..`、空格或中文；非法名称在启动采集前报错。
+- 与 `dataset.root` 互斥：两者同时设置会直接报错，必须二选一；用 `dataset_name` 时把 `dataset.root` 置空。
+- 留空时行为与改动前完全一致，仍然只用 `dataset.root`。训练、推理、inspect 命令读的是 `dataset.root`，复用这批数据时把它指向同一目录。
 
 切回通用设备：
 
