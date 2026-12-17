@@ -24,8 +24,10 @@ from .api import (
     routes_models,
     routes_runtime,
     routes_stream,
+    routes_teleop,
     routes_terminal,
 )
+from .services import teleop_service
 from .services.job_service import JobService
 
 logger = logging.getLogger('ilbench.server')
@@ -59,6 +61,10 @@ def _field_errors(exc: RequestValidationError) -> list[dict]:
 
 
 async def _shutdown(app: FastAPI) -> None:
+    try:
+        await asyncio.to_thread(teleop_service.get_session().stop)
+    except Exception:
+        logger.exception('failed to stop teleop session')
     jobs = getattr(app.state, 'jobs', None)
     if jobs is not None:
         try:
@@ -111,6 +117,7 @@ def create_app(job_service: JobService | None = None) -> FastAPI:
     app.include_router(routes_hardware.router, prefix='/api')
     app.include_router(routes_models.router, prefix='/api')
     app.include_router(routes_inference.router, prefix='/api')
+    app.include_router(routes_teleop.router, prefix='/api')
 
     @app.get('/api/health')
     def health():
