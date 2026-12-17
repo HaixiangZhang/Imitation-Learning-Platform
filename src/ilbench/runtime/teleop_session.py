@@ -16,11 +16,20 @@ from ..hardware.dm_arm.params import preflight_ports, safety_limits
 
 logger = logging.getLogger(__name__)
 
-MODES = ('leader', 'keyboard')
+MODES = ('leader', 'keyboard', 'hybrid')
 # 6 个关节 + 1 个夹爪，与 MOTOR_LAYOUT / safety 限位顺序一致。
 ACTION_DIM = 7
 JOINT_NAMES = ('joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6', 'gripper')
 STOP_TIMEOUT = 5.0
+
+
+def without_leader_gripper(config):
+    from ..config import wrap
+
+    # 会话内覆盖，不改动共享配置或下次普通跟随。
+    return wrap({**config, 'teleoperator': {
+        **config.teleoperator, 'args': {**config.teleoperator.args, 'has_gripper': False},
+    }})
 
 
 def _open_follower(config):
@@ -114,6 +123,7 @@ class TeleopSession:
                 raise ValueError('遥操作需要完整的 DM safety 限位')
             self.active = True
             self.mode = mode
+            self._gripper_target = 0.0
             self.execute = bool(execute)
             self.started_at = time.time()
             self.last_action = None
@@ -135,8 +145,10 @@ class TeleopSession:
         config = self._config
         port_follower = (config.robot.get('args') or {}).get('port')
         port_leader = (config.teleoperator.get('args') or {}).get('port')
-        if self.mode == 'leader':
+        if self.mode in ('leader', 'hybrid'):
             preflight_ports(config)
+            if self.mode == 'hybrid':
+                config = without_leader_gripper(config)
             self._leader = _open_leader(config)
             # 先验证主臂读数，避免主臂离线时从臂仍使能并回零。
             _positions(self._leader.get_action())
@@ -144,15 +156,16 @@ class TeleopSession:
             preflight_ports(config, sides=('robot',))
         self._follower = _open_follower(config)
         self._current = _positions(self._follower.get_observation())
+        self._gripper_target = self._current[-1]
         rate = float(group['rate_hz'])
         logger.info(
             'teleop session driving hardware: mode=%s follower=%s leader=%s safety=%s',
             self.mode,
             port_follower,
-            port_leader if self.mode == 'leader' else None,
+            port_leader if self.mode in ('leader', 'hybrid') else None,
             self._limits or '未配置 safety 限位',
         )
-        if self.mode != 'leader':
+        if self.mode == 'keyboard':
             return
         self._thread = threading.Thread(
             target=self._follow,
@@ -172,7 +185,10 @@ class TeleopSession:
                     if stop_event.is_set():
                         return
                     self._current = _positions(self._follower.get_observation())
-                    target = self._clip(_positions(action))
+                    desired = _positions(action)
+                    if self.mode == 'hybrid':
+                        desired[-1] = self._gripper_target
+                    target = self._clip(desired)
                     self._follower.send_action(_action_dict(target))
                     self._current = target
                     self.last_action = target
@@ -205,6 +221,22 @@ class TeleopSession:
         with self._lock:
             if not self.active or self._stop_event.is_set():
                 raise ValueError('teleop session is not active; call start first')
+            if self.mode == 'hybrid':
+                if list(map(str, joints)) != ['6']:
+                    raise ValueError('自定义模式仅允许键盘控制夹爪（索引 6）')
+                delta = float(next(iter(joints.values())))
+                if not math.isfinite(delta):
+                    raise ValueError('夹爪增量必须为有限值')
+                step = float(self.settings()['step'])
+                desired = self._current.copy()
+                desired[-1] = self._gripper_target + max(-step, min(step, delta))
+                # 真机仅更新目标，统一由跟随线程发送，防止两处并发控制。
+                self._gripper_target = self._clip(desired)[-1]
+                desired[-1] = self._gripper_target
+                if not self.execute:
+                    self._current = desired
+                    self.last_action = desired
+                return desired
             if self.mode != 'keyboard':
                 raise ValueError(f'teleop step requires keyboard mode, current mode={self.mode}')
             increments = [0.0] * ACTION_DIM

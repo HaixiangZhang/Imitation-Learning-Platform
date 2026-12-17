@@ -334,7 +334,7 @@ function cancelReload() {
 
 // 键盘单步增量由后端 teleop.step 决定，这里只做初始兜底。
 const teleopStep = ref(0.02)
-const MODE_LABELS: Record<TeleopMode, string> = { leader: '主臂遥操作', keyboard: '键盘遥操作' }
+const MODE_LABELS: Record<TeleopMode, string> = { leader: '主臂遥操作', keyboard: '键盘遥操作', hybrid: '主臂 + 键盘夹爪' }
 // 与后端 ACTION_DIM = 7 一致：6 个关节 + 夹爪。
 const JOINT_ROWS = [
   { index: 0, label: '关节 1', keys: '← / →' },
@@ -381,8 +381,9 @@ let refreshing = false
 let keyboardHost: HTMLElement | null = null
 
 const teleopActive = computed(() => Boolean(teleopStatus.value?.active))
+const hybrid = computed(() => teleopStatus.value?.mode === 'hybrid')
 const teleopKeyboardReady = computed(
-  () => teleopActive.value && teleopStatus.value?.mode === 'keyboard',
+  () => teleopActive.value && (hybrid.value || teleopStatus.value?.mode === 'keyboard'),
 )
 const teleopExecute = computed(() => !teleopDryRun.value)
 const teleopNeedsExecuteConfirm = computed(
@@ -536,7 +537,10 @@ function onKeydown(event: KeyboardEvent) {
   // 面板聚焦时才监听；在输入框里打字不触发步进。
   const target = event.target as HTMLElement | null
   if (target?.closest('input, textarea, select')) return
-  const mapped = KEY_JOINTS[event.key.toLowerCase()]
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
+  const key = event.key.toLowerCase()
+  const mapped = KEY_JOINTS[hybrid.value && key === 'o' ? '[' : hybrid.value && key === 'c' ? ']' : key]
+  if (hybrid.value && mapped?.[0] !== 6) return
   if (!mapped) return
   event.preventDefault()
   void stepJoint(mapped[0], mapped[1])
@@ -575,7 +579,10 @@ watch(
 watch(
   teleopKeyboardReady,
   (ready) => {
-    if (ready) attachKeyboard()
+    if (ready) {
+      attachKeyboard()
+      teleopPanelEl.value?.focus({ preventScroll: true })
+    }
     else detachKeyboard()
   },
   { flush: 'post' },
@@ -838,6 +845,10 @@ onBeforeUnmount(() => {
                 <span>主臂遥操作</span>
               </label>
               <label class="check-row">
+                <input v-model="teleopMode" type="radio" value="hybrid" :disabled="teleopStarting || teleopChecking" />
+                <span>自定义（主臂 + 键盘夹爪）</span>
+              </label>
+              <label class="check-row">
                 <input
                   v-model="teleopMode"
                   type="radio"
@@ -848,6 +859,9 @@ onBeforeUnmount(() => {
               </label>
             </div>
 
+            <p v-if="teleopMode === 'hybrid'" class="note">
+              主臂仅读取 1–6 号关节，跳过 7 号电机。按 O 张开一步，按 C 闭合一步。
+            </p>
             <div class="safety-line teleop-safety">
               <label class="check-row">
                 <input v-model="teleopConfirmed" type="checkbox" :disabled="teleopStarting || teleopChecking" />
@@ -918,10 +932,10 @@ onBeforeUnmount(() => {
 
           <div v-if="teleopKeyboardReady" class="joint-grid">
             <span class="group-label">步进（每步 {{ teleopStep }}，面板聚焦时可用快捷键）</span>
-            <div v-for="row in JOINT_ROWS" :key="row.index" class="joint-row">
+            <div v-for="row in (hybrid ? JOINT_ROWS.slice(-1) : JOINT_ROWS)" :key="row.index" class="joint-row">
               <span class="joint-name">
                 {{ row.label }}
-                <span class="joint-keys mono">{{ row.keys }}</span>
+                <span class="joint-keys mono">{{ hybrid ? 'O / C' : row.keys }}</span>
               </span>
               <div class="joint-buttons">
                 <button
@@ -930,7 +944,7 @@ onBeforeUnmount(() => {
                   :disabled="teleopStepPending"
                   @click="stepJoint(row.index, -1)"
                 >
-                  −
+                  {{ hybrid ? '张开一步' : '−' }}
                 </button>
                 <button
                   class="btn ghost"
@@ -938,7 +952,7 @@ onBeforeUnmount(() => {
                   :disabled="teleopStepPending"
                   @click="stepJoint(row.index, 1)"
                 >
-                  +
+                  {{ hybrid ? '闭合一步' : '+' }}
                 </button>
               </div>
             </div>

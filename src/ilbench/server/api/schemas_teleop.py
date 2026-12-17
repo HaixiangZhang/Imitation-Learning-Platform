@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 class TeleopStartRequest(BaseModel):
     # 省略时取 configs/teleop/default.yaml 的 mode / execute。
-    mode: Literal['leader', 'keyboard'] | None = None
+    mode: Literal['leader', 'keyboard', 'hybrid'] | None = None
     execute: StrictBool | None = None
     confirm: StrictBool = False
 

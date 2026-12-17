@@ -1,4 +1,4 @@
-export type TeleopMode = 'leader' | 'keyboard'
+export type TeleopMode = 'leader' | 'keyboard' | 'hybrid'
 
 export interface TeleopStartRequest {
   mode: TeleopMode

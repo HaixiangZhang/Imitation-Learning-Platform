@@ -7,7 +7,7 @@
 
 一句话：**本地机器人模仿学习工作台** —— 用 `configs/` 统一驱动「DM 从臂 + Dynamixel 主臂」采集 LeRobot 格式数据，做质量检查、数据划分、训练、推理、评估，并通过 FastAPI + Vue 3 在 `http://127.0.0.1:8765` 提供网页界面。
 
-- 当前版本：**v1.5.1**。版本号三处必须一致：`pyproject.toml` 的 `version`、`src/ilbench/__init__.py` 的 `__version__`、`web/package.json` 的 `version`；`tests/server/test_version.py::test_versions_stay_in_sync` 会校验。
+- 当前版本：**v1.6.0**。版本号三处必须一致：`pyproject.toml` 的 `version`、`src/ilbench/__init__.py` 的 `__version__`、`web/package.json` 的 `version`；`tests/server/test_version.py::test_versions_stay_in_sync` 会校验。
 - 适用硬件（默认组）：DM 单从臂（USB-CAN，`configs/robot/dm_follower.yaml`）+ Dynamixel 主臂（`configs/teleoperator/dm_leader.yaml`）+ OpenCV UVC 相机（`configs/camera/dm_arm.yaml`）。通用设备把默认组切成 `robot=default teleoperator=default camera=dual`。
 - 适用软件：Python ≥ 3.10（团队用 conda 环境 `lerobot`，实际 3.12）、`lerobot` / `torch`（采集、训练必需）、FastAPI + uvicorn、Vue 3 + TypeScript + Vite + Pinia。
 - 默认离线：`configs/hub/default.yaml` 的 `offline: true`，`src/ilbench/hub.py` 在 import `huggingface_hub` / `lerobot` 之前设置离线环境变量，不下载、不上传，采集固定 `--dataset.push_to_hub=false`。

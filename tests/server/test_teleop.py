@@ -326,3 +326,42 @@ def test_read_only_check_per_side(client, monkeypatch):
     client.post('/api/teleop/start', json={'mode': 'keyboard', 'confirm': True, 'execute': False})
     assert client.post('/api/teleop/check?mode=leader').status_code == 409
     client.post('/api/teleop/stop')
+
+
+def test_hybrid_keyboard_only_controls_gripper(client):
+    assert client.post('/api/teleop/start', json={'mode': 'hybrid', 'confirm': True, 'execute': False}).is_success
+    try:
+        for joints in ({'0': 0.01}, {'6': 0.01, '1': 0.01}, {}):
+            assert client.post('/api/teleop/step', json={'joints': joints}).status_code == 400
+        action = client.post('/api/teleop/step', json={'joints': {'6': 42}}).json()['action']
+        assert action == [0.0] * 6 + [load([]).teleop.step]
+        assert client.post('/api/teleop/step', json={'joints': {'6': -42}}).json()['action'] == [0.0] * 7
+    finally:
+        client.post('/api/teleop/stop')
+
+
+def test_hybrid_six_axes_follow_and_gripper_target_persists(monkeypatch):
+    config = make_config(rate_hz=100)
+    config.teleoperator.args.has_gripper = True
+    follower = FakeFollower()
+    flags = []
+    def open_leader(c):
+        flags.append(c.teleoperator.args.has_gripper)
+        return FakeLeader(0.3)
+    monkeypatch.setattr(teleop_session, 'preflight_ports', lambda c: None)
+    monkeypatch.setattr(teleop_session, '_open_follower', lambda c: follower)
+    monkeypatch.setattr(teleop_session, '_open_leader', open_leader)
+    session = teleop_session.TeleopSession(config)
+    session.start('hybrid', execute=True, confirm=True)
+    try:
+        assert flags == [False] and config.teleoperator.args.has_gripper is True
+        assert session.step({6: 0.02})[-1] == pytest.approx(0.02)
+        deadline = time.monotonic() + 2
+        while len(follower.actions) < 5 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(follower.actions) >= 5
+        assert follower.actions[-1]['joint_1.pos'] > 0
+        assert follower.actions[-1]['gripper.pos'] == pytest.approx(0.02)
+    finally:
+        session.stop()
+    assert follower.disconnected

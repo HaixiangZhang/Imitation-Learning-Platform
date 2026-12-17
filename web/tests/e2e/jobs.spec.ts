@@ -126,3 +126,26 @@ test('remote motion requires both confirmations and uses dedicated fields', asyn
   expect(Object.keys(body.overrides)).not.toContain('remote.token')
   expect(Object.keys(body.overrides)).not.toContain('inference.execute')
 })
+
+test('hybrid mode only maps gripper keys', async ({ page }) => {
+  await mockStudio(page)
+  const steps: unknown[] = []
+  let active = false
+  await page.route('**/api/teleop/**', route => {
+    const req = route.request()
+    if (req.url().endsWith('/start')) active = req.postDataJSON().mode === 'hybrid'
+    if (req.url().endsWith('/step')) steps.push(req.postDataJSON().joints)
+    return route.fulfill({ json: { active, mode: 'hybrid', step: 0.02, execute: false, message: '演练', action: [] } })
+  })
+  await page.goto('/setup')
+  await page.getByLabel('自定义（主臂 + 键盘夹爪）').check()
+  await page.getByLabel('我已确认现场安全、急停可用').check()
+  await page.getByRole('button', { name: '开始（演练）' }).click()
+  await expect(page.locator('.joint-row')).toHaveCount(1)
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('c')
+  await expect.poll(() => steps.length).toBe(1)
+  await expect(page.getByRole('button', { name: '张开一步' })).toBeEnabled()
+  await page.keyboard.press('o')
+  await expect.poll(() => steps).toEqual([{ '6': 0.02 }, { '6': -0.02 }])
+})

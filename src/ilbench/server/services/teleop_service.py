@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from ...runtime.teleop_session import TeleopSession
+from ...runtime.teleop_session import TeleopSession, without_leader_gripper
 
 _session = TeleopSession()
 
@@ -20,6 +20,8 @@ def diagnose(mode: str) -> dict:
     from ...hardware.dm_arm.params import preflight_ports
 
     config = load([])
+    if mode == 'hybrid':
+        config = without_leader_gripper(config)
     checks = []
     for side, label in [('robot', '从臂'), ('teleoperator', '主臂')]:
         if side == 'teleoperator' and mode == 'keyboard':

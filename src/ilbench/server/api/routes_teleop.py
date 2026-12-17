@@ -42,7 +42,7 @@ def start(body: TeleopStartRequest, jobs=Depends(get_jobs)):
 
 
 @router.post('/teleop/check')
-def check(mode: Literal['leader', 'keyboard'], jobs=Depends(get_jobs)):
+def check(mode: Literal['leader', 'keyboard', 'hybrid'], jobs=Depends(get_jobs)):
     with hardware_lock:
         require_idle_hardware(jobs)
         return teleop_service.diagnose(mode)
@@ -64,5 +64,7 @@ def status():
 def step(body: TeleopStepRequest):
     session = teleop_service.get_session()
     action = session.step(body.joints)
+    if session.mode == 'hybrid':
+        return {'ok': True, 'action': action, 'message': '已更新夹爪目标'}
     label = '已下发' if session.execute else '演练已计算'
     return {'ok': True, 'action': action, 'message': f'{label} {len(action)} 维动作'}

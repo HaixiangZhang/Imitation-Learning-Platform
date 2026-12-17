@@ -599,7 +599,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ## 遥操作
 
-环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）和 `keyboard`（键盘步进）两种模式，配置在 `configs/teleop/default.yaml`（`mode`、`rate_hz`、`max_delta`）。
+环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）、`hybrid`（六轴跟随加键盘夹爪）和 `keyboard`（键盘步进）三种模式，配置在 `configs/teleop/default.yaml`（`mode`、`rate_hz`、`max_delta`）。
 
 > `mode`、`execute` 都可省略：`mode` 取 `teleop.mode`，`execute` 取 `teleop.execute`（默认 `false`，即演练）。键盘单步增量由 `teleop.step` 决定，通过 `start` 与 `status` 返回的 `step` 字段下发给前端，前端不再硬编码。
 
@@ -617,7 +617,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 {"mode": "keyboard", "execute": false, "confirm": true}
 ```
 
-`mode` 省略时取配置里的 `teleop.mode`；只接受 `leader` / `keyboard`，其他值返回 422。
+`mode` 省略时取配置里的 `teleop.mode`；只接受 `leader` / `hybrid` / `keyboard`，其他值返回 422。
 ```json
 {
   "ok": true,
@@ -675,3 +675,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### GET /api/runtime
 
 返回服务端解释器、Python 版本、项目根、离线状态、关键包、GPU、串口和相机配置。只做只读探测，不打开设备；`torch`/`lerobot` 缺失时对应字段为 `null`。
+
+### 自定义遥操作（v1.6.0）
+
+`/api/teleop/check?mode=hybrid` 和启动请求中的 `mode: "hybrid"` 强制跳过主臂 7 号电机，不修改持久配置。`POST /api/teleop/step` 仅接受夹爪增量，例如 `{"joints":{"6":0.02}}`。正值闭合，负值张开。返回目标值，真机由跟随线程按安全限位统一下发。
