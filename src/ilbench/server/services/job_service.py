@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import shlex
 import shutil
@@ -18,6 +20,7 @@ MODULES = {
     'inspect': 'ilbench.data.inspect',
     'train': 'ilbench.train',
     'inference': 'ilbench.inference',
+    'remote': 'ilbench.remote_inference',
     'evaluate': 'ilbench.evaluate',
 }
 
@@ -160,6 +163,34 @@ class JobService:
 
     def stop(self, ident: str) -> None:
         self.runner.stop(ident)
+
+    def delete(self, ids: list[str]) -> dict:
+        """删除运行记录；运行中的任务跳过，缺失的记录计入 skipped。"""
+        if not ids:
+            raise ValueError('ids 不能为空')
+        # 先整体校验 id 合法性，避免删掉一半才报错。
+        for ident in ids:
+            self.store.folder(ident)
+        deleted, skipped = [], []
+        for ident in ids:
+            try:
+                self.store.read(ident)
+            except FileNotFoundError:
+                skipped.append({'id': ident, 'reason': 'missing'})
+                continue
+            except (RuntimeError, ValueError, OSError):
+                # 记录损坏也要允许删除，否则坏目录会一直占着列表。
+                pass
+            if self.runner.is_active(ident):
+                skipped.append({'id': ident, 'reason': 'running'})
+                continue
+            try:
+                self.store.delete(ident)
+            except FileNotFoundError:
+                skipped.append({'id': ident, 'reason': 'missing'})
+                continue
+            deleted.append(ident)
+        return {'ok': True, 'deleted': deleted, 'skipped': skipped}
 
     def set_gripper(self, ident: str, command: str) -> dict:
         if command not in ('open', 'close', 'toggle'):
