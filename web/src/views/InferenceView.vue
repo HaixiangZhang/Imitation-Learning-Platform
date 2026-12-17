@@ -213,7 +213,7 @@ async function startRemote() {
     overrides['inference.confirm_execute'] = true
   }
 
-  await launch(overrides, { confirm: true })
+  await launch(overrides, { confirm: true, action: 'remote' })
 }
 
 /** 测试前先停止所有 MJPEG 预览，避免测试相机被占用。 */

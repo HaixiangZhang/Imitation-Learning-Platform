@@ -1,4 +1,4 @@
-export type Action = 'record' | 'inspect' | 'train' | 'inference' | 'evaluate'
+export type Action = 'record' | 'inspect' | 'train' | 'inference' | 'remote' | 'evaluate'
 
 export type JobStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'interrupted' | 'unknown'
 

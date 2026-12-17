@@ -307,6 +307,38 @@ data: {"status": "completed"}
 PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 ```
 
+### POST /api/jobs/delete
+
+批量删除运行记录，删除的是整个 `var/jobs/<id>` 目录，不可恢复。
+
+```json
+{"ids": ["20261217-101500-record", "20261217-110000-train"]}
+```
+
+返回 `{"ok": true, "deleted": ["..."], "skipped": [{"id": "...", "reason": "running"}]}`。运行中的任务会被跳过（`reason=running`），不存在的 id 记为 `reason=missing`；空列表返回 400，id 只允许 `[A-Za-z0-9._-]` 且解析后必须位于 `var/jobs` 内。
+
+### POST /api/inference/remote/ping
+
+探测远端策略服务，请求体字段都可省略，缺省回落到 `configs/remote/default.yaml`。
+
+```json
+{"url": "http://192.168.1.20:9000/predict", "token": "", "timeout_s": 10}
+```
+
+服务端对 `<url>/health` 发 GET（url 以 `/predict` 结尾时替换末段），返回 `{"ok": true, "status": 200, "latency_ms": 12, "message": "..."}`。
+
+### POST /api/inference/remote/predict
+
+把一次观测转发给远端服务，用于页面上的单帧连通性测试。
+
+```json
+{"url": "http://192.168.1.20:9000/predict", "observations": {"state": [], "images": {}}}
+```
+
+远端协议：`POST <url>` 收到 `{"observations": {...}}`，需返回 `{"action": [...]}`。响应为 `{"ok": true, "action": [0.1, ...], "latency_ms": 42, "message": "...", "raw": {...}}`；超时、连接失败、非 2xx、JSON 非法都返回 `ok: false` 加可读 `message`。
+
+远程推理任务通过 `POST /api/launch` 的 `action: "remote"` 启动，实际执行 `python -m ilbench.remote_inference`。dry-run 只记录动作；真机下发需要 overrides 同时带 `inference.execute=true` 与 `inference.confirm_execute=true`，否则启动前报错。
+
 ## 视频流
 
 配置在 `configs/stream/default.yaml`。默认 `mode: local` 时由工作台直接打开 `camera.devices` 中的相机，输出 MJPEG，不依赖 rerun。
