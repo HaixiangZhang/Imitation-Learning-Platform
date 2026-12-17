@@ -1,7 +1,7 @@
 # 项目交接说明（HANDOFF）
 
 > 面向第一次接手本仓库的 AI agent / 开发者。先读本文，再按第 13 节的清单读代码。
-> 本文以 **v1.5.0** 为目标版本；文中标注 *(v1.5.0)* 的接口/文件来自 `feat/teleop-api`、`feat/docs-editor-api`，合并进 v1.4.0 基线后生效（见第 11 节）。
+> 本文对应 **v1.5.0**（2026-12-17）的 `release/v1.5.0` 分支；v1.4/v1.5 的功能分支已全部合并，文中不再标注来源分支。
 
 ## 1. 这是什么
 
@@ -20,9 +20,9 @@
 | 训练（BC / ACT / SmolVLA / π0.5 / GR00T N1.5 插件） | `/train` |
 | 本地推理、远程推理（HTTP）、真机推理门禁 | `/inference` |
 | 实验评估（外部试验结果 JSON） | `/evaluate` |
-| 运行记录（日志 SSE、指标、产物、停止、夹爪、删除） | `/jobs` |
-| 配置中心（参数树 ↔ YAML 源码、保留注释、备份、冲突检测） | `/config` |
-| 环境诊断、交互式终端、文档编辑 *(v1.5.0)*、遥操作 *(v1.5.0)* | `/setup` |
+| 运行记录（日志 SSE、指标、产物、停止、夹爪、批量删除） | `/jobs` |
+| 配置中心（参数树 ↔ YAML 源码、保留注释、备份、冲突恢复、影响范围） | `/config` |
+| 环境诊断、文档阅读/编辑、主臂/键盘遥操作、快捷命令复制 | `/setup` |
 
 ## 2. 5 分钟上手
 
@@ -63,22 +63,100 @@ PYTHONPATH=src pytest -q
 
 ## 3. 目录地图
 
+```text
+RobotWorkStation/
+├── AGENTS.md                    # 开发约定（参数归属、分层、安全红线、发布规则）
+├── README.md
+├── pyproject.toml               # 包元数据与版本号（三处一致之一）
+├── configs/                     # 全部可变参数
+│   ├── config.yaml              #   只有 defaults 组选择与 seed
+│   ├── robot/                   #   dm_follower.yaml（type/plugin/args）
+│   ├── teleoperator/            #   dm_leader.yaml（串口、freq、夹爪、方向）
+│   ├── camera/                  #   dm_arm.yaml（keys + devices）
+│   ├── teleop/                  #   default.yaml（Web 遥操作 mode/rate_hz/max_delta）
+│   ├── safety/                  #   dm_arm.yaml（lower/upper/max_delta 7 维）
+│   ├── task/ record/ dataset/ evaluation/ logging/ hub/ stream/ remote/
+│   └── policy/ processor/ train/ inference/ backend/   # 由 policy defaults 联动
+├── docs/                        # DESIGN / USAGE / STUDIO / API / MODELS / TODO / HANDOFF
+├── src/ilbench/
+│   ├── __init__.py              #   __version__
+│   ├── paths.py                 #   PROJECT_ROOT / CONFIG_DIR / VAR_DIR / JOBS_DIR
+│   ├── hub.py                   #   离线环境变量、local_path
+│   ├── result.py                #   统一 result.json 契约
+│   ├── models.py                #   models/ 目录检查（ok/incomplete/missing）
+│   ├── config/
+│   │   ├── loader.py            #   分组组合、点路径覆盖、validate
+│   │   ├── validation.py        #   跨字段校验（纯结构）
+│   │   ├── source.py            #   保留注释的 YAML 解析与 patch
+│   │   ├── camera_binding.py    #   相机绑定/解绑写回
+│   │   └── snapshot.py          #   最终配置落盘
+│   ├── data/
+│   │   ├── dataset.py           #   LeRobotDataset 读取与划分
+│   │   ├── inspect.py           #   检查入口（quality/manifest/split/result）
+│   │   ├── quality.py           #   质量规则与 meta 指纹
+│   │   └── record.py            #   采集流程（校验→预检→反馈→lerobot-record→post）
+│   ├── policies/
+│   │   ├── base.py registry.py  #   插件协议（train/runtime）与加载
+│   │   ├── native.py            #   原生后端命令构造
+│   │   ├── bc/                  #   model/trainer/runtime/plugin
+│   │   ├── act.py smolvla.py pi05.py groot_n15.py
+│   │   └── remote_client.py     #   远端策略服务客户端
+│   ├── hardware/
+│   │   ├── cameras.py           #   只读枚举、单帧抓取
+│   │   └── dm_arm/              #   can/robot/teleoperator/calibration/reset/gripper/
+│   │                            #   teleop/check/feedback/params/units/config/runtime
+│   ├── runtime/
+│   │   ├── safety.py            #   限位与步长校验
+│   │   ├── rollout.py           #   真机闭环（execute 默认 false）
+│   │   └── teleop_session.py    #   Web 遥操作会话
+│   ├── stream/                  #   service/source/frames/remote
+│   ├── server/
+│   │   ├── app.py               #   中间件、异常映射、路由注册、静态托管
+│   │   ├── deps.py runtime_info.py
+│   │   ├── api/                 #   routes_*.py + schemas*.py
+│   │   ├── services/            #   config/config_editor/camera/preflight/model/docs/teleop/job
+│   │   └── jobs/                #   runner/store/logs
+│   ├── cli/main.py              #   ilbench <command>
+│   └── train.py inference.py remote_inference.py evaluate.py
+├── tests/
+│   ├── conftest.py              #   相机名从 configs/camera 推导
+│   ├── server/                  #   服务端 TestClient 测试
+│   └── hardware/                #   手动探针（leader/follower/teleop_probe.py）
+├── var/                         # 运行时产物（gitignore）
+│   ├── jobs/<id>/               #   job.json、console.log、gripper.txt、output/
+│   ├── outputs/                 #   CLI 默认输出
+│   ├── config-backups/          #   配置/相机/模型写回前的备份
+│   └── docs-backups/            #   文档保存前的备份
+└── web/
+    ├── src/
+    │   ├── api/                 #   client.ts + 各域模块 + types/
+    │   ├── composables/         #   useExperiment / useConfigEditor / useToast
+    │   ├── lib/                 #   config.ts（useConfigForm）、format.ts
+    │   ├── stores/studio.ts     #   策略/配置/任务/健康状态
+    │   ├── views/               #   9 个页面
+    │   ├── components/          #   通用件 + 业务面板
+    │   └── styles/              #   tokens.css / base.css
+    └── dist/                    # 构建产物，gitignore
+```
+
 | 路径 | 职责 | 改这里要考虑什么 |
 |---|---|---|
-| `configs/` | 全部可变参数，按组拆分 | 新参数先加 YAML 再改代码；跨字段约束要进 `config/validation.py` |
+| `configs/` | 全部可变参数，按组拆分 | 新参数先加 YAML 再改代码；跨字段约束进 `config/validation.py` |
 | `configs/config.yaml` | 只放 `defaults` 组选择和 `seed` | 加组要同时建 `configs/<组>/<名>.yaml` |
 | `configs/policy/*.yaml` | 策略入口，`defaults` 联动 processor/train/inference/backend | 改联动会改变所有 CLI 与网页行为 |
-| `src/ilbench/config/` | `loader.py` 加载、`validation.py` 跨字段校验、`source.py` 保注释改写、`camera_binding.py` 相机写回、`snapshot.py` 快照 | 校验分「纯结构」与「摸硬件」两层，别在 config 层开串口 |
-| `src/ilbench/data/` | `dataset.py` 读写、`inspect.py` 检查、`quality.py` 质量与指纹、`record.py` 采集 | 采集输出目录只有 `record.dataset_name` 与 `dataset.root` 两个来源，互斥 |
-| `src/ilbench/policies/` | `registry.py` 插件加载、`bc/`、`act.py`、`smolvla.py`、`pi05.py`、`groot_n15.py`、`remote_client.py` | 新增策略必须登记 `configs/policy/<name>.yaml` 的 `plugin: 模块:类` |
-| `src/ilbench/hardware/dm_arm/` | 从臂、主臂、CAN、标定、遥操作、复位、夹爪、反馈检查、参数推导 | 真机动作只能显式触发；固定机械限位集中在 `params.py` |
-| `src/ilbench/runtime/` | `safety.py` 限位、`rollout.py` 真机闭环、`teleop_session.py` 遥操作会话 *(v1.5.0)* | 任何下发路径都要过 safety |
+| `src/ilbench/config/loader.py` | 分组组合与点路径覆盖 | 覆盖只作用于已有键，新键要 `+` 前缀 |
+| `src/ilbench/config/validation.py` | 跨字段校验 | 校验分“纯结构”与“摸硬件”两层，别在 config 层开串口 |
+| `src/ilbench/data/record.py` | 采集流程 | 输出目录只有 `record.dataset_name` 与 `dataset.root` 两个来源，互斥 |
+| `src/ilbench/policies/registry.py` | 插件加载（`模块:类`） | 新策略必须登记 `configs/policy/<name>.yaml` 的 `plugin` |
+| `src/ilbench/hardware/dm_arm/` | 从臂、主臂、CAN、标定、遥操作、复位、夹爪、反馈检查 | 真机动作只能显式触发；固定机械限位集中在 `params.py` |
+| `src/ilbench/runtime/safety.py` `rollout.py` `teleop_session.py` | 限位、真机闭环、遥操作会话 | 任何下发路径都要过 safety |
 | `src/ilbench/stream/` | MJPEG 预览、外部推流、远程转发 | 预览与采集抢相机，采集前必须停预览 |
-| `src/ilbench/server/` | FastAPI：`api/` 路由、`services/` 业务、`jobs/` runner+store+logs、`app.py`、`runtime_info.py`、`deps.py` | 路由只做参数校验与序列化，业务放 service |
+| `src/ilbench/server/app.py` | 中间件、异常映射、路由注册、静态托管 | 新增 router 要在这里 include |
+| `src/ilbench/server/services/` | 业务服务 | 路由只做参数校验与序列化，业务放 service |
 | `src/ilbench/result.py` | 统一 `result.json` 契约 | 五类任务共用，改字段要同步文档和前端 |
 | `src/ilbench/cli/main.py` | `ilbench <command>` 分发 | 新命令登记进 `COMMANDS` |
 | `web/src/` | Vue 3 前端 | 页面只编排，逻辑进 `lib/`、`composables/`、`stores/` |
-| `tests/` + `tests/server/` | pytest；服务端用 `TestClient` | 不得开真实串口/电机 |
+| `tests/` + `tests/server/` | pytest；服务端用 `TestClient` | 不得开真实串口/电机；`base_url='http://127.0.0.1'` |
 | `tests/hardware/*_probe.py` | 手动只读探针 | 文件名故意不以 `test_` 开头 |
 | `var/` | 运行时产物（gitignore） | 不进版本库、不进快照 |
 
@@ -102,7 +180,7 @@ PYTHONPATH=src pytest -q
 | `stream` | `stream/default.yaml` | `mode`(local/push)、`fps`、`quality`、`max_width`、`ingest_token`、`remote` |
 | `remote` | `remote/default.yaml` | 远程推理 `url`/`token`/`timeout_s`/`image_keys` |
 | `policy` + `processor` + `train` + `inference` + `backend` | 同名目录 | 由 `policy/*.yaml` 的 `defaults` 联动 |
-| `teleop` *(v1.5.0)* | `teleop/default.yaml` | `mode`(leader/keyboard)、`rate_hz`、`execute`、`step`、`max_delta` |
+| `teleop` | `teleop/default.yaml` | `mode`(leader/keyboard)、`rate_hz`、`execute`、`step`、`max_delta`（`execute`/`step` 未被后端读取，见第 12 节） |
 
 ### 4.2 联动与覆盖
 
@@ -150,7 +228,7 @@ pretrained: models/smolvla_base   # 只能本地目录，不能 Hub repo id
 
 1. `app.state.jobs = JobService()`（可注入假实现，测试就靠这个）。
 2. 中间件：`CORSMiddleware`（`STUDIO_CORS_ORIGINS`）、`TrustedHostMiddleware`（`TRUSTED_HOSTS = ['127.0.0.1','localhost']` + `STUDIO_ALLOWED_HOSTS`，挡 DNS rebinding）。
-3. 10 个 `APIRouter` 挂在 `/api` 前缀下：`routes_config`、`routes_data`、`routes_jobs`、`routes_runtime`、`routes_stream`、`routes_terminal`、`routes_cameras`、`routes_hardware`、`routes_models`、`routes_inference`（*(v1.5.0)* 再加 `routes_docs`、`routes_teleop`）。
+3. 12 个 `APIRouter` 挂在 `/api` 前缀下：`routes_config`、`routes_data`、`routes_jobs`、`routes_runtime`、`routes_stream`、`routes_terminal`、`routes_cameras`、`routes_hardware`、`routes_models`、`routes_inference`、`routes_docs`、`routes_teleop`。
 4. `GET /api/health`、`GET /api/version`。
 5. 异常映射：
    - `ValueError` → `400 {"error": "..."}`（业务里抛 `ValueError` 就是可读错误）。
@@ -175,9 +253,9 @@ pretrained: models/smolvla_base   # 只能本地目录，不能 Hub repo id
 | 推理 | `POST /api/inference/remote/ping`、`POST /api/inference/remote/predict` |
 | 视频流 | `GET /api/stream`、`GET /api/stream/{camera}/snapshot`、`GET /api/stream/{camera}/mjpeg`、`POST /api/stream/{camera}/frames` |
 | 运行时 | `GET /api/runtime` |
-| 文档 *(v1.5.0)* | `GET /api/docs`、`GET /api/docs/{name}`、`POST /api/docs/{name}` |
-| 遥操作 *(v1.5.0)* | `POST /api/teleop/start`、`POST /api/teleop/stop`、`GET /api/teleop/status`、`POST /api/teleop/step` |
-| 终端 | `WS /api/terminal/ws`（PTY，Origin+端口或 `STUDIO_TOKEN` 校验） |
+| 文档 | `GET /api/docs`、`GET /api/docs/{name}`、`POST /api/docs/{name}` |
+| 遥操作 | `POST /api/teleop/start`、`POST /api/teleop/stop`、`GET /api/teleop/status`、`POST /api/teleop/step` |
+| 终端 | `WS /api/terminal/ws`（PTY，Origin+端口或 `STUDIO_TOKEN` 校验；前端已无入口） |
 | 健康 | `GET /api/health`、`GET /api/version` |
 
 细节（请求体、响应字段、错误语义）见 `docs/API.md`，那份是接口契约，改接口要同步更新。
@@ -192,8 +270,8 @@ pretrained: models/smolvla_base   # 只能本地目录，不能 Hub repo id
 | `services/preflight_service.py` | `preflight(overrides)` | 以磁盘配置为基线，`_expand` 展开点路径，`_merge` 深合并；三项检查 `serial`/`cameras`/`joints` |
 | `services/model_service.py` | `scan/apply` | 只读 `models/`，`apply` 复用配置中心 `patch()+save()` 写 `policy.pretrained` |
 | `services/job_service.py` | 任务全生命周期 + `build_command` + `open_terminal` | `MODULES` 决定 action→模块；`check_launch` 做启动前只读校验 |
-| `services/teleop_service.py` *(v1.5.0)* | 进程级单例 `get_session()` | 便于测试 monkeypatch 成 fake 会话 |
-| `services/docs_service.py` *(v1.5.0)* | `list/read/write` docs 下一层 `.md` | 名字白名单 `[A-Za-z0-9._-]+\.md`、≤512KB、备份 `var/docs-backups/`、临时文件 + `os.replace` |
+| `services/teleop_service.py` | 进程级单例 `get_session()` | 便于测试 monkeypatch 成 fake 会话 |
+| `services/docs_service.py` | `list/read/write` docs 下一层 `.md` | 名字白名单 `[A-Za-z0-9._-]+\.md`、≤512KB、备份 `var/docs-backups/`、临时文件 + `os.replace` |
 | `deps.py` | `get_jobs` / `get_stream` | stream 懒加载并挂到 `app.state.stream` |
 
 ### 5.4 任务生命周期
@@ -230,12 +308,12 @@ POST /api/launch
 | `var/jobs/<id>/output/` | 任务输出：`config.yaml` 快照、`result.json`、`metrics.jsonl`、`predictions.json`、`quality.json`、`manifest.json`、`split.json`、权重 |
 | `var/outputs/run/` | `logging.output` 默认值，CLI 直接跑时的输出 |
 | `var/config-backups/<时间戳>/` | 配置中心 / 相机绑定 / 模型保存前的备份 |
-| `var/docs-backups/` *(v1.5.0)* | 文档保存前的备份 |
+| `var/docs-backups/` | 文档保存前的备份 |
 | `var/record_gripper.txt` | CLI 采集默认夹爪命令文件 |
 
 ## 6. 前端
 
-- 技术栈：Vue 3 `<script setup lang="ts">` + Vue Router（history）+ Pinia + Vite + CodeMirror（YAML 编辑）+ xterm（终端）+ 自绘 CSS token（`styles/tokens.css`）。
+- 技术栈：Vue 3 `<script setup lang="ts">` + Vue Router（history）+ Pinia + Vite + CodeMirror（YAML 编辑）+ 自绘 CSS token（`styles/tokens.css`）。`@xterm/xterm`、`@xterm/addon-fit` 仍在依赖里但前端已无组件使用（终端 UI 已下线，后端 ws 保留）。
 - `App.vue` 负责外壳（`SideNav`、`ToastStack`、离线/错误横幅、版本一致性提示、`/api/health` 与 `/api/version` 探测）；`main.ts` 挂 pinia/router。
 
 ### 6.1 路由表（`web/src/router.ts`）
@@ -243,7 +321,7 @@ POST /api/launch
 | 路径 | name | 视图 | 职责 |
 |---|---|---|---|
 | `/` | dashboard | `DashboardView.vue` | 产物卡片（`/api/artifacts`）、流程条 `ExperimentRibbon`、最近运行记录 |
-| `/setup` | setup | `EnvironmentView.vue` | `/api/runtime` 诊断、快捷命令 + `TerminalPanel`（WS）、*(v1.5.0)* 文档编辑、遥操作面板 |
+| `/setup` | setup | `EnvironmentView.vue` | `/api/runtime` 诊断（可收起）、文档阅读/编辑、遥操作面板、快捷命令点击复制 |
 | `/record` | record | `RecordView.vue` | 相机预览 `CameraStream`、`CameraTestDialog`、采集表单、预检、启动 |
 | `/inspect` | inspect | `InspectView.vue` | 数据集扫描/预览、`QualityPanel`、启动 inspect |
 | `/train` | train | `TrainView.vue` | 底模扫描/保存、训练表单、命令预览 |
@@ -266,7 +344,7 @@ POST /api/launch
 
 - `api/client.ts` 的 `api.get/post`：默认 `DEFAULT_TIMEOUT_MS = 15000`，`timeoutMs: 0` 表示不限时（遥操作 start/stop 就是这么用的），`silent: true` 表示不弹统一错误 toast（由调用方就地展示）。
 - 错误统一是 `ApiError { message, status }`；`TypeError` → 「无法连接本地服务」；超时 → 「请求超时（N 秒）」；同一条错误 4 秒内不重复弹。
-- 模块划分：`cameras.ts`（扫描/测试/绑定/预检，20s 超时）、`models.ts`、`inference.ts`（远端 ping/predict，20s）、`jobs.ts`（批量删除）、`stream.ts`（`openJobStream` 封装 EventSource）、*(v1.5.0)* `docs.ts`、`teleop.ts`。类型在 `api/types/*.ts`。
+- 模块划分：`cameras.ts`（扫描/测试/绑定/预检，20s 超时）、`models.ts`、`inference.ts`（远端 ping/predict，20s）、`jobs.ts`（批量删除）、`stream.ts`（`openJobStream` 封装 EventSource）、`docs.ts`、`teleop.ts`。类型在 `api/types/*.ts`。
 
 ### 6.4 页面与组件对照
 
@@ -280,7 +358,6 @@ POST /api/launch
 | `CameraTestDialog.vue` | Record / Inference | 扫描→单帧测试→命名/分辨率→绑定/解绑 |
 | `ConfigTree.vue` / `YamlEditor.vue` / `FileTabs.vue` | Config | 参数树定位行号、YAML 编辑、多文件标签 |
 | `JobList.vue` / `JobDetail.vue` / `LogPanel.vue` / `MetricChart.vue` / `QualityPanel.vue` | Jobs / Inspect | 列表、详情、日志分段、任意数值指标、质量报告 |
-| `TerminalPanel.vue` | Environment | xterm + fit addon，连 `WS /api/terminal/ws` |
 
 ## 7. 核心流程
 
@@ -331,7 +408,7 @@ POST /api/launch
 
 真机门禁（三道，缺一不可）：页面勾选「现场安全确认且是真实机械臂」→ 前端置 `inference.execute=true` 且 `inference.confirm_execute=true` → 后端 `remote_inference._effective_config` 校验 `remote.url` 非空，`rollout()` 再校验 `execute and confirm`。`execute=false` 是 dry-run，只记录动作。
 
-### 7.6 遥操作 *(v1.5.0)*
+### 7.6 遥操作
 
 | 动作 | 接口 | 行为 |
 |---|---|---|
@@ -345,11 +422,11 @@ POST /api/launch
 ### 7.7 运行记录删除、文档阅读编辑
 
 - 删除：`/jobs` 勾选 → `POST /api/jobs/delete {ids}` → `JobService.delete`：先整体校验 id（`[A-Za-z0-9._-]+`、解析后必须直接位于 `var/jobs` 下），运行中的跳过（`reason: running`）、记录缺失的跳过（`reason: missing`），其余 `shutil.rmtree`。**删除整个 `var/jobs/<id>`，不可恢复。**
-- 文档 *(v1.5.0)*：`/setup` 文档面板 → `GET /api/docs`（列出 `docs/*.md`，跳过符号链接）→ `GET /api/docs/{name}` 读取 → `POST /api/docs/{name} {content}` 保存（先备份到 `var/docs-backups/<name>.<时间戳>`，再临时文件 + `os.replace`，>512KB 拒绝）。前端有「未保存切文档/重新加载」确认。
+- 文档：`/setup` 文档面板 → `GET /api/docs`（列出 `docs/*.md`，跳过符号链接）→ `GET /api/docs/{name}` 读取 → `POST /api/docs/{name} {content}` 保存（先备份到 `var/docs-backups/<name>.<时间戳>`，再临时文件 + `os.replace`，>512KB 拒绝）。前端有「未保存切文档/重新加载」确认。
 
 ## 8. 安全模型
 
-- **会动真机的操作只有**：`ilbench teleop`、`ilbench reset`、`ilbench record`（驱动从臂）、`ilbench gripper`、`ilbench calibration`、远程推理 `execute=true`、*(v1.5.0)* `POST /api/teleop/start` 且 `execute=true`。全部必须显式触发，不允许藏在 import、测试或服务启动里。
+- **会动真机的操作只有**：`ilbench teleop`、`ilbench reset`、`ilbench record`（驱动从臂）、`ilbench gripper`、`ilbench calibration`、远程推理 `execute=true`、`POST /api/teleop/start` 且 `execute=true`。全部必须显式触发，不允许藏在 import、测试或服务启动里。
 - 网页里：采集要勾选现场安全确认 + `confirm: true`；遥操作 `confirm` 必填、`execute` 默认 false（演练）；真机推理要 `execute=true` **且** `confirm_execute=true`。
 - 限位：`configs/safety/dm_arm.yaml` 的 `lower/upper/max_delta`（7 维）由从臂驱动强制执行；`runtime/safety.py` 还会拒绝超限/超步长动作。改限位前必须对照实际机械臂行程。
 - 断连：`TeleopSession.stop`、`teleop.teardown`、`rollout` 的 `finally` 都会尽力断开设备；`Runner.shutdown` 在服务退出时收尾子进程。
@@ -360,11 +437,11 @@ POST /api/launch
 ## 9. 测试与质量门禁
 
 ```bash
-PYTHONPATH=src pytest -q          # 本仓库当前 265 passed（v1.5.0 的遥操作/文档接口各再加 12 个用例）
+PYTHONPATH=src pytest -q          # 本仓库当前 289 passed
 cd web && npm run build           # vue-tsc --noEmit && vite build
 ```
 
-- 结构：`tests/` 放库级测试（config 校验、BC 训练、质量、结果、rollout、stream…）；`tests/server/` 放服务端测试（17 个文件：api、cameras、config_editor、dataset_quality、hardware_preflight、job_flow、job_logs、job_result、jobs_delete、jobs、lifecycle、models、remote_inference、runtime、stream_ingest、terminal_auth、version）；*(v1.5.0)* 加 `test_teleop.py`、`test_docs.py`。
+- 结构：`tests/` 放库级测试（config 校验、BC 训练、质量、结果、rollout、stream…）；`tests/server/` 放服务端测试（19 个文件：api、cameras、config_editor、dataset_quality、hardware_preflight、job_flow、job_logs、job_result、jobs_delete、jobs、lifecycle、models、remote_inference、runtime、stream_ingest、terminal_auth、version、teleop、docs）。
 - **`TestClient` 必须带 `base_url='http://127.0.0.1'`**，否则 `TrustedHostMiddleware` 会以 400 拒绝 `testserver`。
 - 注入假服务：`TestClient(create_app(JobService(store=JobStore(tmp_path/'jobs'), runner=Runner())), base_url=...)`；文件系统一律用 `tmp_path`，`monkeypatch` 改环境变量（`STUDIO_TOKEN`/`STUDIO_PORT`/`STUDIO_CORS_ORIGINS`）。
 - fake 设备：不能开真实串口/相机/电机；缺可选依赖时 `pytest.importorskip`（`lerobot`、`torch`、`cv2`、`serial`、`dynamixel_sdk`）。
@@ -388,8 +465,7 @@ cd web && npm run build           # vue-tsc --noEmit && vite build
 - SemVer：新增功能升 minor，修复升 patch，破坏性变更升 major。版本号三处同步（见第 1 节）。
 - 流程：`<type>/<short-topic>` 分支开发 → 自测 → 推送分支 → 评审 → 合并进 `release/vX.Y.Z` → 验证后合 `main`。**禁止直接 `git push origin main`，禁止 force-push。**
 - commit / PR 标题：`<type>(<scope>): vX.Y.Z <摘要>`（例：`feat(teleop): v1.5.0 主臂/键盘遥操作会话接口`）。正文写：改动内容、影响范围、验证命令与结果。
-- v1.5.0 现状：`feat/teleop-api`（`routes_teleop.py`、`runtime/teleop_session.py`、`configs/teleop/default.yaml`）、`feat/docs-editor-api`（`routes_docs.py`、`services/docs_service.py`）、`feat/env-docs-teleop-ui`（`/setup` 页两个面板）三条分支。**合并 `teleop-api` 与 `docs-editor-api` 时会在 `src/ilbench/server/app.py`（新增 router 的 import + include）和 `docs/API.md` 两处冲突**，需手工保留两边的 router。
-- 本文写作时三处版本号仍是 `1.4.0`；发 v1.5.0 时一起改成 `1.5.0` 再跑 `pytest`（`test_version` 会挡住漏改）。
+- v1.5.0 现状：`feat/teleop-api`、`feat/docs-editor-api`、`feat/env-docs-teleop-ui` 三条分支已合并进 `release/v1.5.0`，`chore(release)` 已完成三处版本号同步。后续功能分支从 `release/v1.5.0` 切出。
 - 推送前检查：`git status` 无 `var/`/`data/`/`models/`/`web/dist/`；无本机绝对路径；无 token；`PYTHONPATH=src pytest -q` 与 `cd web && npm run build` 都通过。
 
 ## 12. 已知限制与下一步
@@ -398,10 +474,9 @@ cd web && npm run build           # vue-tsc --noEmit && vite build
 |---|---|---|
 | 本地推理真机下发 | `src/ilbench/inference.py` 明确拒绝：`execute=true` 时报「请使用远程推理」 | 需要时把 `rollout()` 接到本地 plugin runtime |
 | 遥操作配置键 | `configs/teleop/default.yaml` 的 `step`、`execute` 当前**没有被后端读取**（session 只读 `mode`/`rate_hz`/`max_delta`），键盘步长由前端常量 `TELEOP_STEP = 0.02` 决定 | 要么让 session 读 `step` 作为默认增量，要么删掉这两个键避免误导 |
-| 终端 | `TerminalPanel.vue` 仍在使用（`/setup` 快捷命令），后端 `WS /api/terminal/ws` 与 `@xterm/xterm`、`@xterm/addon-fit` 依赖都保留 | 若移除要同时删组件、依赖、ws 路由与 `test_terminal_auth.py` |
-| 配置保存原子性 | 逐文件备份 + `os.replace`，第二个文件失败会留下半套配置；无进程内锁 | 全量预校验 + 先写全部临时文件再统一替换（TODO 2.3） |
-| `docs/TODO.md` 状态 | 多个条目（2.1、2.4、2.5、2.7、2.8、3.1、3.5、3.6、4.1、5.4 等）实际已完成但仍标 `[ ]` | 按代码复核后打勾，避免误导 |
-| `docs/DESIGN.md` | 仍写 Hydra（实际是 PyYAML loader），目录树也含早期预留目录 | 标注「设计参考」或按现状更新 |
+| 终端 | `TerminalPanel.vue` 已删除，`/setup` 改为快捷命令点击复制；后端 `WS /api/terminal/ws`、`POST /api/terminal` 与 `@xterm/xterm`、`@xterm/addon-fit` 依赖仍保留 | 若要彻底移除，需同时删 ws 路由、依赖与 `test_terminal_auth.py`，并更新 `docs/API.md` |
+| 配置保存 | 已加进程内锁与两阶段写入（失败回滚），仍无跨进程锁 | 多实例部署时才需要文件锁 |
+| `docs/TODO.md` 状态 | v1.5.0 已按代码逐条复核并勾选，部分完成的条目保留 `[ ]` 并注明「已落地 / 仍缺」 | 后续改动完成后同步勾选 |
 | 前端体积 | `ConfigView` 构建后偏大（CodeMirror） | 按需加载 / manualChunks |
 | 前端测试 | 只有 `npm run build`（含 `vue-tsc`），无 vitest/Playwright | 补 composables/stores 单测与主流程 smoke |
 
@@ -431,4 +506,4 @@ cd web && npm run build           # vue-tsc --noEmit && vite build
 | 新增一个策略 | ① `src/ilbench/policies/<name>.py` 实现 `PolicyPlugin`（train/runtime）→ ② `configs/policy/<name>.yaml` + `processor`/`train`/`inference`/`backend` 组 → ③ `models.EXPECTED_PRETRAINED` 视需要补默认目录 → ④ 测试覆盖 registry 与结果写入 |
 | 新增硬件插件 | 按 `robot.plugin`/`teleoperator.plugin` 现有方式接入（`configs/<组>/<名>.yaml` 的 `type`+`plugin`+`args`），不要绕开配置、CLI 和任务编排层 |
 | 改安全限位/速度 | 只改 `configs/safety/*.yaml` 或设备组；驱动内部固定机械限位集中在 `hardware/dm_arm/params.py` 并注明来源；改完跑 `pytest` |
-| 发布一个版本 | ① 合并到 `release/vX.Y.Z` → ② 三处版本号同步 → ③ `PYTHONPATH=src pytest -q` + `cd web && npm run build` → ④ 更新 `docs/` → ⑤ 推送分支，不直推 `main` |
+| 发布一个版本 | ① 合并到 `release/vX.Y.Z` → ② 三处版本号同步 → ③ `PYTHONPATH=src pytest -q` + `cd web && npm run build` → ④ 更新 `README.md`、`docs/`（含 `docs/TODO.md` 勾选与 `docs/HANDOFF.md` 的已知限制）→ ⑤ 推送分支，不直推 `main` |

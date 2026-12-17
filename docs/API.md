@@ -2,6 +2,8 @@
 
 服务默认监听 `http://127.0.0.1:8765`，所有业务接口位于 `/api`。OpenAPI 文档在 `/docs`，原始 schema 在 `/openapi.json`。
 
+当前共 **47 个 HTTP 接口 + 1 个 WebSocket**，按分组：配置、数据集、产物、任务、视频流、相机、模型检测、硬件预检、文档、遥操作、运行时与健康检查。
+
 错误统一返回：
 
 ```json
@@ -590,7 +592,11 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ## 遥操作
 
-环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）和 `keyboard`（键盘步进）两种模式，参数来自 `configs/teleop/default.yaml`（`mode`、`rate_hz`、`execute`、`step`、`max_delta`）。整个服务进程共用一个会话（`server/services/teleop_service.py`），同一时间只能有一个。
+环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）和 `keyboard`（键盘步进）两种模式，配置在 `configs/teleop/default.yaml`（`mode`、`rate_hz`、`max_delta`）。
+
+> 注意：后端只读取 `mode`、`rate_hz`、`max_delta`；`execute` 与 `step` 目前**不被会话读取**——是否真机执行由请求体 `execute` 决定，键盘步长由前端固定为 `0.02`。
+
+整个服务进程共用一个会话（`server/services/teleop_service.py`），同一时间只能有一个。
 
 任何 `start` 都必须带 `confirm: true`；`execute` 只是决定是否真的打开串口驱动电机。`execute: false` 是默认的演练模式，只维护会话状态并记录动作，不打开串口、不下发电机指令。
 
@@ -652,7 +658,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ### GET /api/version
 
-返回后端版本 `{"version": "1.2.1"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。
+返回后端版本 `{"version": "1.5.0"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。`pyproject.toml`、`__init__.py`、`web/package.json` 三处必须一致（`tests/server/test_version.py` 校验）。
 
 ### GET /api/runtime
 

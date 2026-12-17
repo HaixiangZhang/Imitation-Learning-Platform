@@ -204,43 +204,15 @@ cp -rL models/smolvla_base models/smolvla_base_real
 mv models/smolvla_base_real models/smolvla_base
 ```
 
-### 3.7 一键检查脚本
+### 3.7 检查下载结果
 
-仓库提供两个独立脚本，分别检查两条下载路线。脚本只做检查，不自动下载；全部通过时退出码为 `0`，存在 `[fail]` 时退出码为 `1`。
-
-| 脚本 | 检查内容 |
-|---|---|
-| `scripts/check_model_hf.sh` | Hugging Face CLI、仓库可访问性、本地模型文件、项目配置 |
-| `scripts/check_model_modelscope.sh` | ModelScope CLI、仓库可访问性、本地模型文件、项目配置 |
-
-默认检查 SmolVLA：
+仓库没有额外的下载检查脚本，用项目自带的模型检查即可（只读本地目录、不联网）：
 
 ```bash
-bash scripts/check_model_hf.sh
-bash scripts/check_model_modelscope.sh
+python -m ilbench.models policy=smolvla
 ```
 
-检查其他模型或自定义目录：
-
-```bash
-bash scripts/check_model_hf.sh \
-  --repo lerobot/pi05_base \
-  --model-dir models/pi05_base \
-  --policy pi05
-
-bash scripts/check_model_modelscope.sh \
-  --repo lerobot/pi05_base \
-  --model-dir models/pi05_base \
-  --policy pi05
-```
-
-输出使用三种前缀：
-
-- `[ok]`：检查通过；
-- `[warn]`：不影响本地文件，但需要留意，例如网络不可达、镜像滞后、缺少 `curl`；
-- `[fail]`：必须修正，例如模型目录缺失、`config.json` 或权重缺失、CLI 未安装、项目配置未指向该模型。
-
-脚本会调用 `python -m ilbench.models` 验证项目配置，因此建议先 `pip install -e .`，或在已安装 `PyYAML` 的环境中运行。
+输出以 `[ok]` / `[missing]` / `[incomplete]` 标注每个路径，全部通过时退出码为 `0`，否则为 `1`。工作台「模型训练」页右侧的「底模状态」用的是同一套检查（`GET /api/models/scan`）；「自动检测并保存」会调用 `POST /api/models/apply` 把路径写回 `configs/policy/<policy>.yaml`。
 
 ## 4. 在配置中引用本地模型
 
@@ -304,7 +276,7 @@ hub.offline = True | hub.cache_dir = models
 ```bash
 conda activate lerobot
 pip install -e '.[robot,test,server]'
-pytest -q
+PYTHONPATH=src pytest -q
 ```
 
 ### 步骤 1：下载底模并检查
@@ -391,7 +363,7 @@ python -m ilbench.inference policy=smolvla \
 
 推理结果写入 `logging.output` 下的 `predictions.json`，包含每条样本的 episode、动作预测、目标动作、MSE 和延迟；终端会打印平均 MSE 与平均延迟。
 
-默认 `inference.execute: false`。本版本不向真实硬件下发动作，真机执行不在当前离线推理流程内。
+默认 `inference.execute: false`。本地推理不向真实硬件下发动作；需要真机时用远程推理（把策略跑在有 GPU 的机器上），并显式打开 `inference.execute=true` 与 `inference.confirm_execute=true`，详见 [USAGE.md](USAGE.md) 第 6 节。
 
 ### 步骤 6：用 Web 工作台操作
 
@@ -401,10 +373,11 @@ ilbench-studio
 
 浏览器打开 <http://127.0.0.1:8765>：
 
-1. “模型训练”页选择策略、填写数据集和 `split.json`，先小步数训练。
-2. “模型推理”页填写 checkpoint 路径（BC 为 `bc.pt`，原生策略为 `pretrained_model` 目录），选择测试划分后运行。
-3. “运行记录”页查看状态、日志、指标和产物路径。
+1. “模型训练”页选择策略，右侧「底模状态」会扫描 `models/` 并把建议路径填进「底模路径」；点「自动检测并保存」写回 `configs/policy/<policy>.yaml`。然后填写数据集和 `split.json`，先小步数训练。
+2. “模型推理”页填写 checkpoint 路径（BC 为 `bc.pt`，原生策略为 `pretrained_model` 目录），选择测试划分后运行；需要真机下发时切到「远程推理」。
+3. “运行记录”页查看状态、日志、结果卡、指标和产物路径。
 4. “配置中心”页可直接把 `policy.pretrained`、`inference.checkpoint` 改成 `models/` 下的本地路径。
+5. 缺底模时「底模状态」面板提供「去环境准备下载底模」，跳到 `/setup` 的快捷命令（点击复制）。
 
 ### 步骤 7：复用训练结果
 
