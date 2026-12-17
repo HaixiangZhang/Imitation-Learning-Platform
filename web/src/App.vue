@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
 
 import { api } from './api/client'
 import SideNav from './components/SideNav.vue'
@@ -8,9 +7,6 @@ import ToastStack from './components/ToastStack.vue'
 import { useStudio } from './stores/studio'
 
 const studio = useStudio()
-const route = useRoute()
-const pageTitle = computed(() => (route.meta.title as string) || '工作台')
-
 /** 前端构建版本，来自 web/package.json，构建期注入。 */
 const appVersion = __APP_VERSION__
 const buildTime = __BUILD_TIME__
@@ -83,22 +79,18 @@ onUnmounted(() => studio.stopHealthPolling())
 
 <template>
   <div class="app-shell">
-    <SideNav />
+    <SideNav>
+      <div class="brand-status">
+        <span class="version" :data-mismatch="versionMismatch" :title="versionTitle">
+          v{{ appVersion }}
+        </span>
+        <span class="connection" :data-state="studio.health" :title="healthTitle">
+          <i class="dot" :data-ok="studio.health !== 'offline'"></i>
+          {{ healthLabel }}
+        </span>
+      </div>
+    </SideNav>
     <div class="main">
-      <header class="topbar">
-        <div class="topbar-path">
-          <span class="topbar-title">{{ pageTitle }}</span>
-        </div>
-        <div class="topbar-status">
-          <span class="version" :data-mismatch="versionMismatch" :title="versionTitle">
-            v{{ appVersion }}
-          </span>
-          <span class="connection" :data-state="studio.health" :title="healthTitle">
-            <i class="dot" :data-ok="studio.health !== 'offline'"></i>
-            {{ healthLabel }}
-          </span>
-        </div>
-      </header>
       <main class="content">
         <div v-if="showBanner" class="app-banner" role="alert">
           <div class="banner-text">
@@ -120,10 +112,11 @@ onUnmounted(() => studio.stopHealthPolling())
 </template>
 
 <style scoped>
-.topbar-status {
+.brand-status {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 13px;
+  margin: 10px 0 0 8px;
   flex: none;
 }
 

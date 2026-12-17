@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import type { JobSummary } from '../api/types'
 import AppIcon from './AppIcon.vue'
 
-defineProps<{ jobs: JobSummary[]; activeAction?: string }>()
+defineProps<{ activeAction?: string }>()
 
 const stages = [
   { key: 'record', label: '采集', to: '/record' },

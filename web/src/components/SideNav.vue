@@ -5,9 +5,6 @@ import AppIcon from './AppIcon.vue'
 
 const route = useRoute()
 
-/** 前端构建版本，来自 web/package.json，构建期注入。 */
-const version = `v${__APP_VERSION__}`
-
 const groups = [
   {
     label: '实验',
@@ -41,6 +38,8 @@ function active(to: string) {
       <span class="brand-name">WorkStation</span>
     </RouterLink>
 
+    <slot />
+
     <nav class="nav" aria-label="主导航">
       <div v-for="group in groups" :key="group.label" class="nav-group">
         <div class="nav-group-label">{{ group.label }}</div>
@@ -60,7 +59,7 @@ function active(to: string) {
     <div class="sidebar-footer">
       <span class="connection"><i class="dot"></i>仅本机访问</span>
       <span class="mono">var/jobs</span>
-      <span>LeRobot · ilbench {{ version }}</span>
+      <span>LeRobot · ilbench</span>
     </div>
   </aside>
 </template>

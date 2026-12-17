@@ -102,7 +102,7 @@
 
 ### [x] 3.6 全局错误、连接状态和请求超时
 
-- 已落地：`api/client.ts` 默认 15s 超时并支持 `AbortController`（`timeoutMs: 0` 不限时），错误统一成 `ApiError` 且 4 秒内不重复弹 toast；`App.vue` 顶栏显示服务连接状态，`studio.error`/离线时出现全局 banner 并可「重新连接」；健康检查 10s 轮询且仅在页面可见时执行。
+- 已落地：`api/client.ts` 默认 15s 超时并支持 `AbortController`（`timeoutMs: 0` 不限时），错误统一成 `ApiError` 且 4 秒内不重复弹 toast；`App.vue` 侧栏显示服务连接状态，`studio.error`/离线时出现全局 banner 并可「重新连接」；健康检查 10s 轮询且仅在页面可见时执行。
 - 依据：`web/src/api/client.ts`、`web/src/stores/studio.ts`、`web/src/App.vue`。
 
 ## 4. P1：配置中心体验

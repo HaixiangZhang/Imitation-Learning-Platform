@@ -15,6 +15,7 @@ async function mockStudio(page: Page) {
       '/api/version': {},
       '/api/policies': ['bc'],
       '/api/config': {},
+      '/api/artifacts': { dataset: {}, weights: {}, jobs: {}, configs: {} },
       '/api/jobs': url.search ? { items: jobs, total: 2, limit: 20, offset: 0 } : jobs,
       '/api/detail': {
         job: jobs.find((job) => job.id === url.searchParams.get('id')),
@@ -148,4 +149,24 @@ test('hybrid mode only maps gripper keys', async ({ page }) => {
   await expect(page.getByRole('button', { name: '张开一步' })).toBeEnabled()
   await page.keyboard.press('o')
   await expect.poll(() => steps).toEqual([{ '6': 0.02 }, { '6': -0.02 }])
+})
+
+test('sidebar owns status and completed evaluation never stays selected', async ({ page }) => {
+  await mockStudio(page)
+  let status = 'completed'
+  await page.route('**/api/jobs', route => route.fulfill({ json: [{ ...jobs[0], action: 'evaluate', status }] }))
+  await page.goto('/')
+  await expect(page.locator('.sidebar .connection').first()).toHaveText('服务正常')
+  await expect(page.locator('.sidebar .version')).toBeVisible()
+  await expect(page.locator('.brand')).toHaveCSS('text-decoration-line', 'none')
+  await expect(page.locator('.topbar')).toHaveCount(0)
+  await expect(page.locator('.ribbon-step')).toHaveCount(5)
+  await expect(page.locator('.ribbon-step.active')).toHaveCount(0)
+  status = 'running'
+  await page.reload()
+  await expect(page.locator('.ribbon-step.active')).toContainText('评估')
+  status = 'completed'
+  await page.setViewportSize({ width: 390, height: 840 })
+  await expect(page.locator('.sidebar .version')).toBeVisible()
+  await expect(page.locator('.ribbon-step.active')).toHaveCount(0, { timeout: 15000 })
 })

@@ -29,7 +29,7 @@ cd web
 npm run build
 ```
 
-`ilbench-studio` 会优先托管 `web/dist`，并支持 Vue Router 的 history fallback。未构建前端时 API 仍可用，但浏览器没有界面。**`web/dist` 是静态产物，服务启动时不会自动重建**：拉代码后必须 `npm ci && npm run build`，否则界面仍是旧版本（顶栏版本号标红即为该情况）。
+`ilbench-studio` 会优先托管 `web/dist`，并支持 Vue Router 的 history fallback。未构建前端时 API 仍可用，但浏览器没有界面。**`web/dist` 是静态产物，服务启动时不会自动重建**：拉代码后必须 `npm ci && npm run build`，否则界面仍是旧版本（侧栏版本号标红即为该情况）。
 
 ## 页面清单与职责
 
@@ -80,7 +80,7 @@ npm run build
 
 - 页面只做编排；API 调用在 `web/src/api/`，格式化在 `lib/format.ts`，字段表单在 `lib/config.ts` 的 `useConfigForm`，跨页状态在 `stores/studio.ts`。
 - `api/client.ts` 默认 15s 超时、支持 `AbortController`，错误统一为 `ApiError` 并弹 toast（`silent: true` 时由调用方就地展示）；同一条错误 4 秒内不重复弹。
-- 顶栏显示服务连接状态（10s 轮询，页面可见时才查）与前后端版本一致性；服务断开或页面级错误时出现全局 banner，可「重新连接」。
+- 侧栏显示服务连接状态（10s 轮询，页面可见时才查）与前后端版本一致性；服务断开或页面级错误时出现全局 banner，可「重新连接」。
 
 ## 接口
 

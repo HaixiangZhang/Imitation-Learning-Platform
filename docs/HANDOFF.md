@@ -7,7 +7,7 @@
 
 一句话：**本地机器人模仿学习工作台** —— 用 `configs/` 统一驱动「DM 从臂 + Dynamixel 主臂」采集 LeRobot 格式数据，做质量检查、数据划分、训练、推理、评估，并通过 FastAPI + Vue 3 在 `http://127.0.0.1:8765` 提供网页界面。
 
-- 当前版本：**v1.6.1**。版本号三处必须一致：`pyproject.toml` 的 `version`、`src/ilbench/__init__.py` 的 `__version__`、`web/package.json` 的 `version`；`tests/server/test_version.py::test_versions_stay_in_sync` 会校验。
+- 当前版本：**v1.6.2**。版本号三处必须一致：`pyproject.toml` 的 `version`、`src/ilbench/__init__.py` 的 `__version__`、`web/package.json` 的 `version`；`tests/server/test_version.py::test_versions_stay_in_sync` 会校验。
 - 适用硬件（默认组）：DM 单从臂（USB-CAN，`configs/robot/dm_follower.yaml`）+ Dynamixel 主臂（`configs/teleoperator/dm_leader.yaml`）+ OpenCV UVC 相机（`configs/camera/dm_arm.yaml`）。通用设备把默认组切成 `robot=default teleoperator=default camera=dual`。
 - 适用软件：Python ≥ 3.10（团队用 conda 环境 `lerobot`，实际 3.12）、`lerobot` / `torch`（采集、训练必需）、FastAPI + uvicorn、Vue 3 + TypeScript + Vite + Pinia。
 - 默认离线：`configs/hub/default.yaml` 的 `offline: true`，`src/ilbench/hub.py` 在 import `huggingface_hub` / `lerobot` 之前设置离线环境变量，不下载、不上传，采集固定 `--dataset.push_to_hub=false`。
@@ -47,7 +47,7 @@ cd web && npm ci && npm run build
 PYTHONPATH=src pytest -q
 ```
 
-- **`web/dist` 是静态产物，服务启动时不会自动重建。** 拉代码后不跑 `npm run build`，界面仍是上一次构建的版本。界面顶栏版本号来自 `web/package.json`（Vite 构建期注入），后端 `GET /api/version` 返回 `src/ilbench/__init__.py` 的版本，两者不一致时版本号标红。
+- **`web/dist` 是静态产物，服务启动时不会自动重建。** 拉代码后不跑 `npm run build`，界面仍是上一次构建的版本。界面侧栏版本号来自 `web/package.json`（Vite 构建期注入），后端 `GET /api/version` 返回 `src/ilbench/__init__.py` 的版本，两者不一致时版本号标红。
 - 根路径解析：`ILBENCH_HOME` > 向上查找 `pyproject.toml` + `configs/config.yaml`（`src/ilbench/paths.py`）。不依赖当前工作目录。
 - 常用环境变量（都属于部署参数，不是业务参数）：
 
@@ -455,7 +455,7 @@ cd web && npm run build           # vue-tsc --noEmit && vite build
 | `git ls-files src/ilbench/data` 为空，数据相关代码「消失」 | `.gitignore` 里写了 `data/`，把 `src/ilbench/data` 也匹配掉了 | 运行目录必须锚定根：`/data/`、`/var/`、`/models/`、`/outputs/` |
 | 换一台机器测试就红，断言相机名对不上 | 测试里写死了 `USB Camera` / `/dev/video6` | 用 `tests/conftest.py` 的 `camera_name()/camera_key()/camera_device()` 从 `configs/camera/dm_arm.yaml` 推导；确需固定名用 `monkeypatch` 造临时配置 |
 | 预检/校验里的相机或串口改了却不生效 | 前端提交的是点路径覆盖键（`camera.devices`），后端直接深合并，没展开 | `preflight_service._expand()` 先把点路径展开成嵌套映射再 `_merge`；同时接受已嵌套的映射 |
-| 改了前端界面刷新没变化 | 服务端只托管 `web/dist`，不会自动重建 | 拉代码后 `cd web && npm ci && npm run build`；顶栏版本号标红就是产物落后 |
+| 改了前端界面刷新没变化 | 服务端只托管 `web/dist`，不会自动重建 | 拉代码后 `cd web && npm ci && npm run build`；侧栏版本号标红就是产物落后 |
 | 绑定相机后数据集 feature 名不可用 | 相机默认名曾用带分辨率和中文的 `label`（如 `video8 640×480@30`），拼成 `observation.images.*` 后带空格/中文 | 用设备节点命名：`/dev/video8` → `video8`（纯数字补 `camera` 前缀），只允许 `[A-Za-z0-9._-]` |
 | 采集时 `camera.devices` 形状判断出错 | 早期把映射当列表遍历 | 现在统一 `camera_devices()` 只接受 `{名称: 设备}` 映射，形状不符直接报清晰错误 |
 | 日志超过 60KB 后前端重复/乱码 | 曾用 `tail()` 长度当 SSE `offset`，且整块 `decode` | `detail` 返回真实 `log_size` 作为 offset；`LogReader` 用增量 UTF-8 解码器 |

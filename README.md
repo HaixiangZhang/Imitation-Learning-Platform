@@ -1,6 +1,6 @@
 # Robot Learning Studio
 
-本地机器人模仿学习工作台。基于 LeRobot 数据集与策略后端，提供 BC、ACT、SmolVLA、π0.5、GR00T N1.5 插件入口，以及 FastAPI 服务和 Vue 前端。当前版本 **v1.6.1**。
+本地机器人模仿学习工作台。基于 LeRobot 数据集与策略后端，提供 BC、ACT、SmolVLA、π0.5、GR00T N1.5 插件入口，以及 FastAPI 服务和 Vue 前端。当前版本 **v1.6.2**。
 
 ## 能力概览
 
