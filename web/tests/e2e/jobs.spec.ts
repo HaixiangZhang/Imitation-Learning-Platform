@@ -136,13 +136,14 @@ test('hybrid mode only maps gripper keys', async ({ page }) => {
     const req = route.request()
     if (req.url().endsWith('/start')) active = req.postDataJSON().mode === 'hybrid'
     if (req.url().endsWith('/step')) steps.push(req.postDataJSON().joints)
-    return route.fulfill({ json: { active, mode: 'hybrid', step: 0.02, execute: false, message: '演练', action: [] } })
+    return route.fulfill({ json: { active, phase: active ? 'following' : 'idle', mode: 'hybrid', step: 0.02, execute: false, message: '演练', action: [] } })
   })
   await page.goto('/setup')
   await page.getByLabel('自定义（主臂 + 键盘夹爪）').check()
   await page.getByLabel('我已确认现场安全、急停可用').check()
   await page.getByRole('button', { name: '开始（演练）' }).click()
   await expect(page.locator('.joint-row')).toHaveCount(1)
+  await expect(page.getByRole('button', { name: '解除跟随并保持' })).toHaveCount(0)
   await page.keyboard.press('ArrowLeft')
   await page.keyboard.press('c')
   await expect.poll(() => steps.length).toBe(1)
@@ -169,4 +170,152 @@ test('sidebar owns status and completed evaluation never stays selected', async 
   await page.setViewportSize({ width: 390, height: 840 })
   await expect(page.locator('.sidebar .version')).toBeVisible()
   await expect(page.locator('.ribbon-step.active')).toHaveCount(0, { timeout: 15000 })
+})
+
+test('live hybrid detaches before a separately confirmed return, and stop interrupts it', async ({ page }) => {
+  await mockStudio(page)
+  const calls: string[] = []
+  const started = 1797498116.3550465
+  let phase = 'following'
+  await page.route('**/api/teleop/**', route => {
+    const req = route.request()
+    const action = req.url().split('/').pop()!
+    if (action !== 'status') calls.push(action)
+    if (action === 'hold') {
+      expect(req.method()).toBe('POST')
+      expect(req.postData()).toBeNull()
+      phase = 'holding'
+    }
+    if (action === 'return-zero') {
+      expect(req.postDataJSON()).toEqual({ confirm: true, started_at: started })
+      phase = 'returning'
+    }
+    if (action === 'stop') phase = 'idle'
+    return route.fulfill({ json: { phase, active: phase !== 'idle', started_at: started,
+      follow_metrics: { hz: 49.8, frames: 50, read_ms: 14, send_ms: 0.4, retries: 0,
+        step_clips: [2, 0, 1, 0, 0, 0], travel_clips: [0, 0, 0, 0, 0, 0],
+        peak_error_rad: [0.12, 0, 0.13, 0, 0, 0], peak_speed_rad_s: [1, 0, 2, 0, 0, 0] },
+      mode: 'hybrid', step: 0.02, execute: true, last_error: null, last_action: null } })
+  })
+  await page.goto('/setup')
+  await expect(page.getByRole('button', { name: '回零并失能' })).toHaveCount(0)
+  await page.getByText('跟随监测 · 49.8 Hz · 单步限幅 3 轴次').click()
+  await expect(page.locator('.follow-metrics tbody tr')).toHaveCount(6)
+  await page.getByRole('button', { name: '解除跟随并保持' }).click()
+  await expect(page.getByText('已解除跟随 · 从臂保持当前位置')).toBeVisible()
+  await expect(page.locator('.joint-row')).toHaveCount(0)
+  await page.keyboard.press('c')
+  await page.getByRole('button', { name: '回零并失能' }).click()
+  await page.getByRole('button', { name: '取消，继续保持' }).click()
+  expect(calls).toEqual(['hold'])
+  await page.getByRole('button', { name: '回零并失能' }).click()
+  await page.getByRole('button', { name: '确认路径安全，开始回零' }).click()
+  await expect(page.getByText('正在回零', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '回零并失能' })).toHaveCount(0)
+  await page.getByRole('button', { name: '立即停止并失能' }).click()
+  await expect(page.getByRole('button', { name: '开始（演练）' })).toBeVisible()
+  expect(calls).toEqual(['hold', 'return-zero', 'stop'])
+})
+
+test('lost leader never triggers return and stale confirmations cannot authorize another session', async ({ page }) => {
+  await mockStudio(page)
+  let session = 140.325
+  let offline = false
+  const writes: string[] = []
+  await page.route('**/api/teleop/**', route => {
+    const req = route.request()
+    if (req.method() !== 'GET') writes.push(req.url())
+    if (offline) return route.abort()
+    return route.fulfill({ json: { active: true, phase: 'holding', started_at: session, mode: 'hybrid',
+      step: 0.02, execute: true, last_error: '主臂位置读取超时', last_action: null } })
+  })
+  await page.goto('/setup')
+  const start = page.getByRole('button', { name: '回零并失能' })
+  const confirm = page.getByRole('button', { name: '确认路径安全，开始回零' })
+  await expect(page.getByText('主臂位置读取超时', { exact: true })).toBeVisible()
+  await start.click()
+  await expect(confirm).toBeVisible()
+  session += 1
+  await expect(confirm).toHaveCount(0)
+  await start.click()
+  await expect(confirm).toBeVisible()
+  offline = true
+  await expect(page.getByText(/无法确认设备状态/)).toBeVisible()
+  await expect(confirm).toHaveCount(0)
+  await expect(start).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '立即停止并失能' })).toBeEnabled()
+  offline = false
+  await expect(start).toBeVisible()
+  await expect(confirm).toHaveCount(0)
+  expect(writes).toEqual([])
+})
+
+test('stopping supersedes a return request still waiting for its response', async ({ page }) => {
+  await mockStudio(page)
+  let active = true
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  const status = { active: true, phase: 'holding', started_at: 456.03, mode: 'leader',
+    execute: true, step: 0.02, last_error: null, last_action: null }
+  await page.route('**/api/teleop/status', route => route.fulfill({ json: active
+    ? status : { ...status, phase: 'idle', active, started_at: null, mode: null, execute: false } }))
+  await page.route('**/api/teleop/return-zero', async route => {
+    await blocked
+    return route.fulfill({ json: { ...status, phase: 'returning' } })
+  })
+  await page.route('**/api/teleop/stop', route => {
+    active = false
+    return route.fulfill({ json: { active: false, ok: true } })
+  })
+  await page.goto('/setup')
+  await page.getByRole('button', { name: '回零并失能' }).click()
+  const response = page.waitForResponse('**/api/teleop/return-zero')
+  await page.getByRole('button', { name: '确认路径安全，开始回零' }).click()
+  await expect(page.getByText(/已请求回零/)).toBeVisible()
+  await page.getByRole('button', { name: '立即停止并失能' }).click()
+  const idle = page.getByRole('button', { name: '开始（演练）' })
+  await expect(idle).toBeVisible()
+  release()
+  await (await response).finished()
+  await expect(idle).toBeVisible()
+  await expect(page.getByRole('button', { name: '立即停止并失能' })).toHaveCount(0)
+})
+
+test('idle teleop edits speed without changing follow frequency and resets confirmation', async ({ page }) => {
+  await mockStudio(page)
+  await page.route('**/api/teleop/status', route => route.fulfill({ json: { active: false, step: 0.02 } }))
+  const values = {
+    'teleoperator.freq': 50, 'teleop.step': 0.02, 'teleop.max_delta': 0.05,
+    'teleop.startup_max_error_rad': 0.2, 'safety.follow_max_lead_rad': 0.30,
+    'teleop.leader_read_retries': 2, 'teleop.leader_timeout_s': 0.12,
+    'teleop.hold_feedback_timeout_s': 0.12, 'teleop.hold_gripper_tolerance': 0.002,
+    'teleop.return_speed_rad_s': 0.2, 'teleop.return_tolerance_rad': 0.02,
+    'teleop.return_settle_speed_rad_s': 0.05, 'teleop.return_settle_frames': 3,
+    'teleop.return_stall_s': 2, 'teleop.return_timeout_s': 30,
+  }
+  let saved = false
+  await page.route('**/api/teleop/settings', route => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ revision: 'a'.repeat(64), changes: { 'teleop.return_speed_rad_s': 0.3 } })
+      values['teleop.return_speed_rad_s'] = 0.3
+      saved = true
+    }
+    return route.fulfill({ json: { revision: (saved ? 'b' : 'a').repeat(64), values } })
+  })
+  await page.goto('/setup')
+  const confirm = page.getByLabel('我已确认现场安全、急停可用')
+  await confirm.check()
+  await page.getByText('遥操作参数', { exact: true }).click()
+  const speed = page.getByLabel('回零速度上限')
+  await expect(page.getByLabel('六轴最大目标距离')).toHaveValue('0.3')
+  await expect(page.getByLabel(/越界容差|下界容差/)).toHaveCount(0)
+  await expect(page.getByText(/六轴绝对跟随/)).toBeVisible()
+  await expect(speed).toHaveValue('0.2')
+  await speed.fill('0.3')
+  await expect(page.getByRole('button', { name: '开始（演练）' })).toBeDisabled()
+  await page.getByRole('button', { name: '保存参数' }).click()
+  await expect(page.getByText(/已写入配置/)).toBeVisible()
+  await expect(confirm).not.toBeChecked()
+  await expect(speed).toHaveValue('0.3')
+  await expect(page.getByLabel('跟随频率')).toHaveValue('50')
 })

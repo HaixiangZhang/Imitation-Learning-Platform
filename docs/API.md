@@ -2,7 +2,7 @@
 
 服务默认监听 `http://127.0.0.1:8765`，所有业务接口位于 `/api`。OpenAPI 文档在 `/docs`，原始 schema 在 `/openapi.json`。
 
-当前共 **48 个 HTTP 接口 + 1 个 WebSocket**，按分组：配置、数据集、产物、任务、视频流、相机、模型检测、硬件预检、文档、遥操作、运行时与健康检查。
+当前共 **52 个 HTTP 接口 + 1 个 WebSocket**，按分组：配置、数据集、产物、任务、视频流、相机、模型检测、硬件预检、文档、遥操作、运行时与健康检查。
 
 错误统一返回：
 
@@ -536,14 +536,14 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 以磁盘配置为基线，把请求体 `config` 合并后校验，不写盘、不下发动作。`config` 既可以用点路径覆盖键（与 `/api/validate`、CLI 一致，前端表单用的就是这种），也可以传嵌套映射：
 
 ```json
-{"config": {"robot.args": {"port": "/dev/com-8-tty"}, "camera.devices": {"USB Camera": {"index_or_path": "/dev/video6"}}}}
+{"config": {"robot.args": {"port": "/dev/com-7-tty"}, "camera.devices": {"USB Camera": {"index_or_path": "/dev/video6"}}}}
 ```
 
 ```json
 {
   "ok": false,
   "checks": [
-    {"name": "serial", "ok": true, "message": "串口可用：robot=/dev/com-8-tty, teleoperator=/dev/com-7-tty"},
+    {"name": "serial", "ok": true, "message": "串口可用：robot=/dev/com-7-tty, teleoperator=/dev/com-8-tty"},
     {"name": "cameras", "ok": false, "message": "以下相机节点不存在：USB Camera=/dev/video6", "missing": ["USB Camera=/dev/video6"]},
     {"name": "joints", "ok": false, "message": "无反馈关节：joint_3。请检查 24V 电源、CAN 线、串口和电机 ID", "missing": ["joint_3"]}
   ]
@@ -599,7 +599,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ## 遥操作
 
-环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）、`hybrid`（六轴跟随加键盘夹爪）和 `keyboard`（键盘步进）三种模式，配置在 `configs/teleop/default.yaml`（`mode`、`rate_hz`、`max_delta`）。
+环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）、`hybrid`（六轴跟随加键盘夹爪）和 `keyboard`（键盘步进）三种模式，配置在 `configs/teleop/default.yaml`（`mode`、`step`、`max_delta`）。
 
 > `mode`、`execute` 都可省略：`mode` 取 `teleop.mode`，`execute` 取 `teleop.execute`（默认 `false`，即演练）。键盘单步增量由 `teleop.step` 决定，通过 `start` 与 `status` 返回的 `step` 字段下发给前端，前端不再硬编码。
 
@@ -607,9 +607,19 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 任何 `start` 都必须带 `confirm: true`；`execute` 只是决定是否真的打开串口驱动电机。`execute: false` 是默认的演练模式，只维护会话状态并记录动作，不打开串口、不下发电机指令。
 
+### GET /api/teleop/settings
+
+返回 `{revision, values}`。数值参数使用完整路径，包括 `teleoperator.freq`、`safety.follow_max_lead_rad` 和遥操作面板中的 13 项 `teleop` 参数。六轴启动越界容差仅在配置中心编辑。读取不打开设备。
+
+### POST /api/teleop/settings
+
+提交 `{"revision":"读取时返回的完整摘要","changes":{"teleop.return_speed_rad_s":0.3}}`，只发送修改项。仅空闲时可写，校验后通过配置中心备份并更新 YAML，返回新摘要与参数。会话占用或文件冲突返回 409，请重新读取。保存不启动设备，下次启动时生效。
+
 ### POST /api/teleop/check?mode=leader
 
 仅在用户主动点击时探测。返回 `{ok, checks: [{ok, message}]}`。主臂模式依次查询从臂参数、主臂位置，`mode=keyboard` 仅查询从臂。不使能、不回零、不写寄存器。与遥操作、采集和远程推理冲突时返回 409。
+
+主臂和自定义模式在通信检查通过后，追加六轴映射检查。返回最大角差、对应关节及所有越界或角差过大的关节。映射使用主臂方向与软件偏移，排除夹爪。主从角差检查使用 `teleop.startup_max_error_rad`。从臂偏出边界不超过 `teleop.startup_tolerance_rad`（六轴上下界共用，默认 0.03 rad）和该轴单步上限时返回提示，允许启动，首个目标仍限制在行程内。真机启动独立重查，夹爪回零后、首次跟随前再复核。任一检查失败均拒绝跟随。
 
 ### POST /api/teleop/start
 
@@ -623,6 +633,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
   "ok": true,
   "active": true,
   "mode": "keyboard",
+  "phase": "keyboard",
   "started_at": 1797498116.3550465,
   "execute": false,
   "step": 0.02,
@@ -630,7 +641,17 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 }
 ```
 
-`started_at` 是 Unix 时间戳（秒）。`confirm` 不是 `true` 时返回 400，错误信息会说明该操作会驱动真实机械臂。`execute: true` 时先做 `preflight_ports` 串口预检，再按模式打开设备：`keyboard` 仅连接从臂，`leader` 先核对主臂所有关节读数，再连接从臂并启动 `rate_hz` 频率的后台跟随线程，把主臂动作按 `safety` 限位和 `teleop.max_delta` 裁剪后下发从臂。串口预检或设备连接失败返回 400/500，会话会先 `stop` 再抛错，尽力失能已连接的电机。
+`started_at` 是 Unix 时间戳（秒）。`confirm` 不是 `true` 时返回 400，错误信息会说明该操作会驱动真实机械臂。`execute: true` 时先做 `preflight_ports` 串口预检，再按模式打开设备：`keyboard` 仅连接从臂，`leader` 和 `hybrid` 先核对主臂，再连接从臂。夹爪回零后再次核对双臂角差，按 `teleoperator.freq` 的目标频率（默认 50 Hz）跟随主臂六轴校准后的绝对角度。即使主臂静止，从臂也会主动对齐。相邻指令受 `safety.max_delta` 限制，六轴同向运动时目标与反馈的允许距离逐步增至 `safety.follow_max_lead_rad`，不扩大行程。运行中主臂通信失败最多额外重试 `teleop.leader_read_retries` 次，共用 `teleop.leader_timeout_s` 时限。主臂读取超时或次数耗尽时解除映射，从臂反馈正常则进入位置保持，原因见 `GET /api/teleop/status` 的 `last_error`。串口预检或设备连接失败返回 400/500，会话会先 `stop` 再抛错，尽力失能已连接的电机。
+
+### POST /api/teleop/hold
+
+仅用于正在真机跟随的 `leader` 和 `hybrid` 会话，无需请求体。控制线程解除主臂映射，以从臂新鲜反馈锁定六轴和夹爪目标。成功后返回 `status` 对象，`phase` 为 `holding`。主臂通信重试耗尽或超时也会进入同样的保持流程。此时电机仍有力，主臂恢复不会自动恢复映射。
+
+### POST /api/teleop/return-zero
+
+仅接受真机保持状态。操作者确认回程安全后，传入布尔值 `confirm: true` 和本次 `status.started_at` 的原始数值，不得取整或复用上次会话的值。确认缺失、会话过期或重复操作均不能启动回零。
+
+请求成功返回 `phase: "returning"` 的状态对象。请继续查询状态。六轴按限速返回机械零位，期间保持夹爪开度。默认要求六轴各自位置误差不超过 0.02 rad、实测角速度绝对值不超过 0.05 rad/s，连续满足 3 帧后退出并尝试失能。回零不会重新连接或重标定电机。停止命令可中断保持和回零；反馈异常、停滞或超时会停止并尝试失能。
 
 ### POST /api/teleop/stop
 
@@ -643,14 +664,18 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### GET /api/teleop/status
 
 ```json
-{"active": false, "mode": null, "started_at": null, "execute": false, "step": 0.02, "last_action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "last_error": null}
+{"active": false, "phase": "idle", "mode": null, "started_at": null, "execute": false, "step": 0.02, "last_action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "last_error": null}
 ```
+
+`follow_metrics` 为最近一个完整跟随窗口的统计，约每秒更新，初始为 null。停止后保留上次结果，下次启动清空。`hz` 和 `frames` 是控制频率和帧数，`read_ms`、`send_ms` 分别是平均双臂读取、计算及发送耗时，`retries` 是本窗口主臂重试次数。按 J1–J6 排列的数组包括单步限幅次数 `step_clips`、行程限幅次数 `travel_clips`、行程内目标与实测位置的最大绝对误差 `peak_error_rad` 及实测角速度绝对峰值 `peak_speed_rad_s`。同一窗口的 `position_mean_speed_rad_s` 用相邻位置差绝对值之和除以采样时长，`feedback_mean_speed_rad_s` 为反馈角速度绝对值的时间加权均值。无有效时间间隔时两者为 null。
+
+`phase` 可取 `idle`、`following`、`keyboard`、`holding`、`returning`。保持和回零期间 `active` 仍为真，拒绝键盘步进和其他硬件任务。
 
 `step` 是键盘单步增量（来自 `teleop.step`），`last_action` 是最近一次成功下发的 7 维动作（`joint_1..6` + `gripper`），`last_error` 是最近一次跟随或断开的错误。服务进程退出时会自动 `stop` 当前会话。
 
 ### POST /api/teleop/step
 
-只在 `keyboard` 模式且会话 `active` 时可用，其他情况返回 400。
+键盘模式可步进七轴，自定义跟随只允许夹爪索引 6。未启动、保持或回零时返回 400。
 
 ```json
 {"joints": {"0": 0.02, "6": -0.1}}

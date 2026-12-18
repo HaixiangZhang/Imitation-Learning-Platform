@@ -1,8 +1,8 @@
 /**
- * 遥操作会话接口：启动、停止、状态轮询与键盘步进。
+ * 遥操作会话接口：启动、保持、回零、停止、状态轮询与键盘步进。
  *
- * 启动必须带 `confirm=true`；`execute=false` 只演练。`step` 仅在 keyboard 模式、
- * 会话已启动时有效。业务错误（未确认、未启动、模式不符）由页面就地展示，这里 silent。
+ * 启动必须带 `confirm=true`；`execute=false` 只演练。`step` 仅用于键盘步进或自定义夹爪。
+ * 业务错误（未确认、未启动、模式不符）由页面就地展示，这里 silent。
  */
 
 import { api } from './client'
@@ -25,8 +25,16 @@ export function startTeleop(payload: TeleopStartRequest) {
   return api.post<TeleopStartResult>('/teleop/start', payload, { silent: true, timeoutMs: 0 })
 }
 
+export function holdTeleop() {
+  return api.post<TeleopStatus>('/teleop/hold', undefined, { silent: true })
+}
+
+export function returnTeleopToZero(startedAt: number) {
+  return api.post<TeleopStatus>('/teleop/return-zero', { confirm: true, started_at: startedAt }, { silent: true })
+}
+
 export function stopTeleop() {
-  return api.post<TeleopStopResult>('/teleop/stop', {}, { silent: true, timeoutMs: 0 })
+  return api.post<TeleopStopResult>('/teleop/stop', {}, { silent: true })
 }
 
 export function fetchTeleopStatus() {
@@ -35,4 +43,17 @@ export function fetchTeleopStatus() {
 
 export function stepTeleop(joints: Record<string, number>) {
   return api.post<TeleopStepResult>('/teleop/step', { joints }, { silent: true })
+}
+
+export interface TeleopSettings {
+  revision: string
+  values: Record<string, number>
+}
+
+export function fetchTeleopSettings() {
+  return api.get<TeleopSettings>('/teleop/settings', { silent: true })
+}
+
+export function saveTeleopSettings(revision: string, changes: Record<string, number>) {
+  return api.post<TeleopSettings>('/teleop/settings', { revision, changes }, { silent: true })
 }

@@ -11,6 +11,8 @@ from lerobot.teleoperators import Teleoperator
 from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 
 from .config import DMLeaderConfig
+from .feedback import LeaderReader
+from .units import leader_angles
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +73,7 @@ class DMLeader(Teleoperator):
     def calibrate(self) -> None:
         pass
 
-    def connect(self, calibrate: bool = False) -> None:
+    def connect(self, calibrate: bool = False, *, reader: LeaderReader | None = None) -> None:
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} already connected")
         self._verified = False
@@ -79,7 +81,10 @@ class DMLeader(Teleoperator):
             self.bus.connect(handshake=False)
             self.bus.set_baudrate(self.config.baudrate)
             # 错接串口或任一电机离线时，连失能寄存器也不能写入。
-            self._read_positions()
+            if reader is None:
+                self._read_positions()
+            else:
+                reader.read(self._read_positions)
             self._verified = True
             self.configure()
             if self.config.keyboard_gripper:
@@ -139,19 +144,11 @@ class DMLeader(Teleoperator):
             raise DeviceNotConnectedError(f"{self} is not connected")
         start = time.perf_counter()
         raw = self._read_positions()
-        action = {
-            f"{name}.pos": (
-                value / 4096 * 2 * np.pi - np.pi if name != "gripper" else value
-            )
-            for name, value in raw.items()
-        }
-        for index in range(6):
-            key = f"joint_{index + 1}.pos"
-            action[key] = action[key] * self.config.direction[index] + self.config.offset[index]
+        action = {f"joint_{i}.pos": q for i, q in enumerate(leader_angles(raw, self.config), 1)}
         if "gripper" in self.bus.motors:
             span = self.config.gripper_open_pos - self.config.gripper_closed_pos
             action["gripper.pos"] = 1 - (
-                action["gripper.pos"] - self.config.gripper_closed_pos
+                raw["gripper"] - self.config.gripper_closed_pos
             ) / span
         else:
             self._poll_gripper_command()

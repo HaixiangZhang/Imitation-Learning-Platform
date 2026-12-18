@@ -12,3 +12,14 @@ class TeleopStartRequest(BaseModel):
 
 class TeleopStepRequest(BaseModel):
     joints: dict[str, float] = Field(default_factory=dict)
+
+
+class TeleopReturnRequest(BaseModel):
+    confirm: StrictBool
+    started_at: float = Field(strict=True, gt=0, allow_inf_nan=False)
+
+
+class TeleopSettingsRequest(BaseModel):
+    revision: str = Field(min_length=64, max_length=64)
+    changes: dict[str, int | float] = Field(min_length=1)
+    model_config = {'strict': True, 'allow_inf_nan': False, 'extra': 'forbid'}

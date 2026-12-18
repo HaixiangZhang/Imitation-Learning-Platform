@@ -376,3 +376,41 @@ def test_workspace_hides_credentials_and_blocks_raw_execution_changes(client):
     item = files['configs/inference/bc.yaml']
     item['content'] = item['content'].replace('execute: false', 'execute: true')
     assert client.post('/api/config/save', json={'files': [item]}).status_code == 400
+
+
+def test_teleop_settings(client):
+    url = '/api/teleop/settings'
+    data = client.get(url).json()
+    assert len(data['values']) == 15
+    assert 'teleop.startup_tolerance_rad' not in data['values']
+    revision = data['revision']
+    for changes in ({'safety.follow_max_lead_rad': 0}, {'teleop.startup_tolerance_rad': 0.025},
+                    {'teleop.execute': 1}, {'teleop.return_settle_frames': 1},
+                    {'teleop.leader_read_retries': 1.5}, {'teleop.return_stall_s': 99},
+                    {'teleop.return_speed_rad_s': 0}, {'teleoperator.freq': -1}):
+        assert client.post(url, json={'revision': revision, 'changes': changes}).status_code == 400
+    assert client.get(url).json() == data
+    changes = {'teleop.return_speed_rad_s': 0.3, 'teleoperator.freq': 55, 'teleop.leader_read_retries': 0,
+               'safety.follow_max_lead_rad': 0.25}
+    body = {'revision': revision, 'changes': changes}
+    saved = client.post(url, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['values'] == {**data['values'], **changes}
+    assert client.get(url).json() == saved.json()
+    assert client.post(url, json=body).status_code == 409
+    assert 'offset:' in (config_editor_service.CONFIG_DIR / 'teleoperator/dm_leader.yaml').read_text()
+
+
+def test_shared_tolerance_in_config_center(client):
+    workspace = client.get('/api/config/workspace').json()
+    param = next(p for p in workspace['params'] if p['path'] == 'teleop.startup_tolerance_rad')
+    assert param['editable'] and param['value'] == 0.03
+    item = next(f for f in workspace['files'] if f['path'] == param['file'])
+    original = item['content']
+    for value, status in [(-0.1, 400), (0.025, 200)]:
+        item['content'] = original.replace('startup_tolerance_rad: 0.03', f'startup_tolerance_rad: {value}')
+        response = client.post('/api/config/save', json={'files': [item]})
+        assert response.status_code == status, response.text
+    group = client.get('/api/config/workspace').json()['config']['teleop']
+    assert group['startup_tolerance_rad'] == 0.025
+    assert group['hold_joint_tolerance_rad'] == 0.02

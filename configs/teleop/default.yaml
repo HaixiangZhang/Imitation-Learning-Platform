@@ -1,6 +1,19 @@
 # 遥操作会话
 mode: leader          # leader（主臂）| hybrid（主臂 + 键盘夹爪）| keyboard（键盘）默认值
-rate_hz: 20           # 主臂跟随频率
 execute: false        # 默认只读演练，不驱动电机
-step: 0.02            # 键盘每次步进（关节单位）
-max_delta: 0.05       # 单次动作最大变化量
+step: 0.5            # 键盘每次步进（关节单位）
+max_delta: 3       # 键盘步进及自定义夹爪单次最大变化量
+startup_max_error_rad: 0.2  # 启动前主从六轴各自允许的最大角差，弧度
+startup_tolerance_rad: 0.03  # 六轴共用的启动越界容差（rad），上下界均适用，不扩大下发范围
+leader_read_retries: 2  # 单轮主臂位置读取失败后额外尝试的次数
+leader_timeout_s: 0.12  # 单轮读数含重试的总时限，超时停止跟随
+# 仅用于 Web 解除跟随后的位置保持和人工确认回零。
+hold_joint_tolerance_rad: 0.02  # 保持与回零时六轴允许的反馈越界量（rad）
+hold_feedback_timeout_s: 0.12  # 超过该时限的从臂反馈不得用于下发
+hold_gripper_tolerance: 0.002  # 夹爪归一化开度允许的边界偏差
+return_speed_rad_s: 1.0       # 六轴回零速度上限，同时受驱动速度及安全步长约束
+return_tolerance_rad: 0.02    # 各轴实测位置容差
+return_timeout_s: 30.0        # 整个回零过程的上限
+return_stall_s: 2.0           # 单轴长时间无进展时中止
+return_settle_frames: 3       # 连续到位反馈帧数
+return_settle_speed_rad_s: 0.05  # 六轴角速度均低于此值才累计到位帧

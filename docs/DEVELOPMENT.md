@@ -1,0 +1,101 @@
+# 开发约定协议
+
+本文件适用于所有参与本项目的开发者和编码代理。开始修改前先读本文件、`configs/config.yaml` 和对应配置组。有不确定的问题先提问再动手。
+
+## 1. 当前项目风格
+
+- Python 3.10+，`src/` 布局，包名 `ilbench`；后端 FastAPI，前端 Vue 3 + TypeScript。
+- 模块保持小而直接：纯逻辑用函数，有状态才用类；不做没有复用场景的抽象。
+- 公开接口写类型注解；内部实现不过度注解。错误使用 `ValueError` / `RuntimeError`，消息要能指导排查。
+- 命名使用 `snake_case`；常量用 `UPPER_SNAKE_CASE`。不强制引号风格，但同一文件保持一致。
+- 可选重依赖（`lerobot`、`torch`、`serial`、`dynamixel_sdk`）尽量延迟导入，保证无硬件环境也能加载配置和执行单元测试。
+- 业务库代码尽量不 `print`；CLI、标定和硬件交互提示可以输出到终端。敏感信息不上传、不写入配置快照。
+- 前端使用 `<script setup lang="ts">`；页面负责编排，API 调用、格式化、状态逻辑放到 `web/src/lib/`、`composables/`、`stores/`。
+- 修改行为时优先编辑现有文件，不新建平行实现；不保留无用的兼容分支。
+
+## 2. 统一参数管理
+
+### 2.1 参数只放在 `configs/`
+
+可变运行参数必须落在 `configs/` 的 YAML 组里，代码中只通过配置对象读取：
+
+- 串口、相机索引、分辨率、fps、速度缩放、夹爪零位、关节限位；
+- 数据集路径、输出路径、训练超参、随机种子、设备类型；
+- 硬件类型、插件路径、安全范围。
+
+禁止在代码里硬编码 `/dev/com-*`、相机编号、训练步数、输出目录等机器相关参数。CAN 帧格式、电机 ID、协议常量属于驱动内部常量，应集中定义，不散落。
+
+### 2.2 配置分组
+
+- `configs/config.yaml` 只放默认组选择和 `seed`。
+- 每个组只负责自己的参数：`robot`、`teleoperator`、`camera`、`safety`、`record`、`dataset`、`task`、`train`、`inference`、`backend` 等。
+- `policy=bc|act|smolvla|pi05|groot_n15` 通过 `policy/*.yaml` 的 `defaults` 联动选择 processor、train、inference、backend。
+- 第三方硬件使用 `type` + `plugin` + `args`，例如 `robot.plugin: ilbench.hardware.dm_arm`。
+- 不允许再引入 `arm.yaml`、`config_path` 这类与配置组重复的第二套参数源。
+
+### 2.3 覆盖与校验
+
+- CLI 使用点路径覆盖已有键：`train.steps=1000`；新增后端参数使用 `+train.extra.key=value`。
+- 新参数先加到对应 YAML 组，再在代码中读取；不要用环境变量承载普通可调参数。
+- 跨字段约束必须在加载或启动阶段校验并给出明确错误，例如：
+  - `camera.devices` 名称必须等于 `camera.keys` 去掉 `observation.images.` 后的名称；
+  - 相机 `fps` 必须等于 `record.fps`；
+  - 从臂和主臂串口不能相同；
+  - `safety` 限位长度必须与动作维度一致。
+- 最终配置必须能通过 `snapshot(c)` 落盘；新增配置不得破坏快照。
+
+### 2.4 路径与离线
+
+- 所有相对路径通过 `src/ilbench/paths.py` 或 `hub.local_path()` 解析，禁止依赖当前工作目录。
+- 默认离线：不自动从 Hugging Face Hub 下载，也不上传。
+- 采集固定 `push_to_hub=false`；新增数据/模型流程同样不得默认联网。
+
+## 3. 代码分层
+
+- `src/ilbench/config/`：配置加载、快照。
+- `src/ilbench/data/`：数据集读写、采集、检查。
+- `src/ilbench/policies/`：策略插件、训练、推理。
+- `src/ilbench/hardware/dm_arm/`：DM 从臂、Dynamixel 主臂、标定、遥操作、硬件检查。
+- `src/ilbench/runtime/`：安全门控与控制循环。
+- `src/ilbench/server/`：FastAPI 路由、服务、任务 runner、静态资源。
+- `web/`：Vue 前端。
+- `tests/`：pytest；服务端测试放 `tests/server/`。
+
+新增硬件或策略按现有插件方式接入，不绕开配置、CLI 和任务编排层。
+
+## 4. 安全与硬件
+
+- 任何会让真实机械臂运动的操作都必须显式触发，不能隐藏在导入、测试或服务启动中。
+- 推理默认 `execute=false`；真机执行必须显式 opt-in。
+- 硬件入口启动前做串口预检；断开时必须尽力失能电机。
+- 单元测试不得打开真实串口或驱动电机；使用 fake 设备，缺少可选依赖时 `pytest.importorskip`。
+- 可调安全限位、速度缩放、夹爪力矩等参数必须来自 `configs/safety/` 或对应设备组；驱动内部的固定机械限位必须集中为常量，并注明来源和适用范围。
+
+## 5. 修改流程与完成标准
+
+1. 先读 `configs/config.yaml`、相关配置组、最近似模块和测试。
+2. 先确定参数归属，再改代码；不要先写死再补配置。
+3. 保持改动范围最小，不重构无关代码。
+4. 新增/修改行为要补测试；涉及前端要跑前端构建。
+5. 配置组、CLI 或接口变化时同步更新 `README.md` 或 `docs/`。
+
+提交前至少执行：
+
+```bash
+PYTHONPATH=src pytest -q
+cd web && npm run build
+```
+
+完成标准：测试通过、前端可构建、配置快照完整、无真实硬件副作用、无密钥或本机绝对路径进入版本库。
+
+## 6. 自动审批、分支与发布
+
+1. 常规改动默认自动审批：代理完成修改后自行检查 diff、运行相关测试和前端构建，不再逐步等待人工确认；涉及真实机械臂运动、删除数据、修改受保护配置、推送 `main` 等高风险操作仍需显式确认。
+2. 每次改动完成后推送到 GitHub 分支，不直接推送到 `main`。分支名使用 `<type>/<short-topic>`，例如 `feat/job-result`、`fix/sse-log-offset`、`docs/todo`。
+3. **按发布批次统一升版**。日常开发、调试、参数调整、修复、补测试和文档更新均沿用当前版本。提交、推送分支、创建 PR 或测试通过均不自动触发升版。
+   - 仅在用户明确要求升版或确认发布时，由项目负责人汇总本批次改动并统一更新一次。子 Agent 不自行升版。同一批次的后续修正沿用已确定的版本号。
+   - 以最近正式发布版本为基准，按整批改动中影响最大的变更应用 SemVer。破坏性变更升 major，兼容的功能新增升 minor，仅修复升 patch。纯文档和内部维护默认不单独发版。
+   - 升版时同步更新 `pyproject.toml`、`src/ilbench/__init__.py`、`web/package.json`、`web/package-lock.json` 的项目版本及 README 版本说明，执行版本一致性测试和第 5 节的验证。
+   - 日常 commit / PR 标题使用 `<type>(<scope>): <摘要>`，发布时使用 `<type>(<scope>): vX.Y.Z <摘要>`。正文列出改动内容、影响范围、验证命令与结果。
+4. `main` 只接受已验证分支的合并，禁止直接 `git push origin main`。初始基线可由用户明确指定后直接建立 `main`。
+5. 推送前确认无密钥、无本机绝对路径、无 `var/`、`data/`、`models/`、`web/dist/` 等运行时产物。

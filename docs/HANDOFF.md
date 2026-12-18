@@ -3,6 +3,70 @@
 > 面向第一次接手本仓库的 AI agent / 开发者。先读本文，再按第 13 节的清单读代码。
 > v1.5.1 已补充遥操作只读检查、远程执行门禁和任务追溯，详见 [API.md](API.md) 与 [STUDIO.md](STUDIO.md)。原交接基线为 **v1.5.0**（2026-12-17）的 `release/v1.5.0` 分支；v1.4/v1.5 的功能分支已全部合并，文中不再标注来源分支。
 
+## 当前状态 · 2026-12-18 · v1.8.2
+
+主从臂已恢复同时读取，现场已确认快速跟随滞后解决。J3 完成单姿态静态校准，仍需在行程内复核第二个姿态。详见[本轮修复与待验项](TODO.md#teleop-182)。此前的真机授权已结束，后续运动需另行确认。
+
+## 历史排查 · 2026-12-17 主从臂双 USB 通信
+
+**目标是恢复自定义遥操作（主臂 1–6 轴跟随，O/C 控制从臂夹爪）。双 USB 同接时主臂失联，根因待定位。** 最后一次检测时从臂 USB 已拔掉，主臂未动。用户尚未确认已换另一组 USB 接口。
+
+### 接手边界
+
+- 先读 `AGENTS.md`、`docs/DEVELOPMENT.md`、`configs/config.yaml` 和设备组。当前本地分支 `fix/studio-header-status`，HEAD 为 `1c463cc`（v1.6.2）。两个设备 YAML 和 `docs/API.md` 的串口对调尚未提交，保留工作区改动。用户明确要求暂不推送 GitHub。
+- 只做只读诊断。此前一次键盘真机使能授权已用完，当时从臂 7 个电机均确认使能后失能。再次使能、回零、运动须另获明确授权。不要用真机 start 或 DMLeader.connect 做探测，初始化会写寄存器。主臂 7 号夹爪电机烧坏且已断开，保持 `has_gripper: false`。
+- 主臂 `configs/teleoperator/dm_leader.yaml` 用 `/dev/com-8-tty`，从臂 `configs/robot/dm_follower.yaml` 用 `/dev/com-7-tty`，均为 115200。同一块板引出两路 USB。别名跟随物理插口，换插口后需重新核对，不能只凭 ttyUSB 编号判断设备。
+
+### 已复现的现象
+
+| 依次进行的实验 | 主臂六轴同步读取 | 其他证据 |
+|---|---|---|
+| 仅接主臂 | 200/200 | 六轴均为 XL330-M077，型号编号 1190，Protocol 2.0 |
+| 保持主臂，接入从臂 | 0/200 | 从臂 7 个控制模式均可读，键盘预检通过，自定义预检 3 次均失败 |
+| 只拔从臂 USB | 200/200 | 主臂电压 4.8–4.9 V，六个硬件错误寄存器均为 0 |
+
+双线时即使不打开从臂串口，直接对主臂 ID 1 发 Ping 也只收到 `00`、`00 c0 ff` 等短包，SDK 报 `-3002 Incorrect status packet`。故障可在应用层之外复现。尚不能区分转接板、供电、接地、USB 路径或线缆问题。更早一次曾有 0x80 告警和寄存器 70 值 0x01，后续单线未复现，双线失联时无法读取电压。不要据此断定欠压或电机损坏。
+
+### 故障复现时的只读实验
+
+1. 确认 Wizard 已断开、没有其他程序占用串口。保持主臂和供电不变，由现场人员将从臂接到另一组 USB 接口。用 `lsusb -t` 确认拓扑是否改变。先只读主臂，再打开从臂做预检，分别记录结果。若别名改变，通过 CLI 覆盖实际路径，先确认设备归属。
+2. 在仓库根目录的 lerobot 环境运行下列命令。最后一条仅在双臂路径均核对后执行。循环沿用同一个连接，避免把重复开关串口计入误码。
+
+```bash
+export PYTHONPATH=src
+ls -l /dev/com-*-tty /dev/serial/by-path/*
+fuser -v /dev/ttyUSB*
+python -m ilbench.hardware.dm_arm.check --side leader
+python - <<'PY'
+from collections import Counter
+from ilbench.config import load
+from ilbench.hardware.dm_arm.params import preflight_ports
+from ilbench.hardware.dm_arm.teleoperator import DynamixelMotorsBus, leader_motors
+c = load([])
+preflight_ports(c, sides=("teleoperator",))
+a = c.teleoperator.args
+bus = DynamixelMotorsBus(port=a.port, motors=leader_motors(False))
+counts = Counter()
+try:
+    bus.connect(handshake=False)
+    bus.set_baudrate(a.baudrate)
+    for _ in range(200):
+        try:
+            values = bus.sync_read("Present_Position", normalize=False)
+            counts["ok" if all(values.get(k) is not None for k in bus.motors) else "missing"] += 1
+        except ConnectionError as exc:
+            counts[str(exc)] += 1
+    print(counts)
+finally:
+    if bus.is_connected:
+        bus.disconnect(disable_torque=False)
+PY
+python -c 'from ilbench.server.services.teleop_service import diagnose; print(diagnose("hybrid"))'
+```
+
+3. 验收目标为双线同接时六轴稳定 200/200、无硬件告警、从臂七电机均反馈、自定义预检连续通过。同步读取成功不能证明无告警，另查每个 ID 的 Ping 状态和寄存器 70、144。若仍失败，保留单线对照和原始回包，先定位电气或链路问题，勿用无限重试或忽略告警绕过。
+4. 独立待核对项为 `src/ilbench/hardware/dm_arm/teleoperator.py` 中前四轴声明 M288，现场六轴均为 M077。两者位置寄存器相同，尚无证据说明该差异导致双线故障。最近一次配置调整后 pytest 327 通过，前端构建通过，前端单测 3 通过。自定义真机联动仍未验收。
+
 ## 1. 这是什么
 
 一句话：**本地机器人模仿学习工作台** —— 用 `configs/` 统一驱动「DM 从臂 + Dynamixel 主臂」采集 LeRobot 格式数据，做质量检查、数据划分、训练、推理、评估，并通过 FastAPI + Vue 3 在 `http://127.0.0.1:8765` 提供网页界面。
@@ -65,7 +129,7 @@ PYTHONPATH=src pytest -q
 
 ```text
 RobotWorkStation/
-├── AGENTS.md                    # 开发约定（参数归属、分层、安全红线、发布规则）
+├── AGENTS.md                    # 项目负责人职责与总览流程
 ├── README.md
 ├── pyproject.toml               # 包元数据与版本号（三处一致之一）
 ├── configs/                     # 全部可变参数
@@ -73,7 +137,7 @@ RobotWorkStation/
 │   ├── robot/                   #   dm_follower.yaml（type/plugin/args）
 │   ├── teleoperator/            #   dm_leader.yaml（串口、freq、夹爪、方向）
 │   ├── camera/                  #   dm_arm.yaml（keys + devices）
-│   ├── teleop/                  #   default.yaml（Web 遥操作 mode/rate_hz/max_delta）
+│   ├── teleop/                  #   default.yaml（Web 遥操作 mode/step/max_delta）
 │   ├── safety/                  #   dm_arm.yaml（lower/upper/max_delta 7 维）
 │   ├── task/ record/ dataset/ evaluation/ logging/ hub/ stream/ remote/
 │   └── policy/ processor/ train/ inference/ backend/   # 由 policy defaults 联动
@@ -180,7 +244,7 @@ RobotWorkStation/
 | `stream` | `stream/default.yaml` | `mode`(local/push)、`fps`、`quality`、`max_width`、`ingest_token`、`remote` |
 | `remote` | `remote/default.yaml` | 远程推理 `url`/`token`/`timeout_s`/`image_keys` |
 | `policy` + `processor` + `train` + `inference` + `backend` | 同名目录 | 由 `policy/*.yaml` 的 `defaults` 联动 |
-| `teleop` | `teleop/default.yaml` | `mode`(leader/keyboard)、`rate_hz`、`execute`、`step`、`max_delta`（`execute`/`step` 未被后端读取，见第 12 节） |
+| `teleop` | `teleop/default.yaml` | `mode`(leader/hybrid/keyboard)、`execute`、`step`、`max_delta` |
 
 ### 4.2 联动与覆盖
 
@@ -412,12 +476,14 @@ POST /api/launch
 
 | 动作 | 接口 | 行为 |
 |---|---|---|
-| 启动 | `POST /api/teleop/start` | 必须 `confirm: true`；`mode` 缺省取 `configs/teleop/default.yaml` 的 `mode`；`execute=false` 只演练（不开串口、不发指令），`true` 才连从臂，`leader` 模式再连主臂并起后台跟随线程（`rate_hz`） |
-| 状态 | `GET /api/teleop/status` | `active`/`mode`/`started_at`/`execute`/`last_action`/`last_error` |
-| 键盘步进 | `POST /api/teleop/step` | 仅 `keyboard` 模式且会话 active；`joints` 是 `{关节索引: 增量}`（0..6，字符串键会被转 int） |
+| 启动 | `POST /api/teleop/start` | 必须 `confirm: true`；`mode` 缺省取 `configs/teleop/default.yaml` 的 `mode`；`execute=false` 只演练（不开串口、不发指令），`true` 才连从臂，`leader` 和 `hybrid` 模式还会连接主臂并起后台跟随线程（`teleoperator.freq`） |
+| 状态 | `GET /api/teleop/status` | `active`/`phase`/`mode`/`started_at`/`execute`/`last_action`/`last_error` |
+| 解除跟随 | `POST /api/teleop/hold` | 从臂反馈正常时通电保持实测位置。主臂通信超时或重试耗尽也进入此流程，不自动回零 |
+| 回零并失能 | `POST /api/teleop/return-zero` | 仅真机保持时接受本次 `started_at` 和 `confirm: true`。六轴限速回零，夹爪保持开度，位置与速度连续达标后尝试失能 |
+| 键盘步进 | `POST /api/teleop/step` | `keyboard` 可步进七轴，`hybrid` 仅可步进夹爪。保持和回零时禁止步进。`joints` 是 `{关节索引: 增量}`（0..6，字符串键会被转 int） |
 | 停止 | `POST /api/teleop/stop` | 置停事件、join 线程、尽力断开主从臂，清空状态 |
 
-安全裁剪在 `runtime/teleop_session.py::_clip`：单步增量先按 `min(teleop.max_delta, safety.max_delta[i])` 截断，再夹到 `safety.lower/upper`。主臂跟随与键盘步进走同一套裁剪。CLI 侧 `ilbench teleop`（主从直连，不进服务）另有 `runtime/safety.py` 校验和「拒绝不安全动作、保持上一目标」的行为。
+安全裁剪在 `runtime/teleop_session.py::_clip`：单步增量先按 `min(teleop.max_delta, safety.max_delta[i])` 截断，再夹到 `safety.lower/upper`。Web 和 CLI 的主臂绝对跟随共用 `hardware/dm_arm/teleop.py`。解除跟随并保持、人工确认回零仅适用于 Web 真机跟随会话。
 
 ### 7.7 运行记录删除、文档阅读编辑
 
@@ -426,7 +492,7 @@ POST /api/launch
 
 ## 8. 安全模型
 
-- **会动真机的操作只有**：`ilbench teleop`、`ilbench reset`、`ilbench record`（驱动从臂）、`ilbench gripper`、`ilbench calibration`、远程推理 `execute=true`、`POST /api/teleop/start` 且 `execute=true`。全部必须显式触发，不允许藏在 import、测试或服务启动里。
+- **会动真机的操作只有**：`ilbench teleop`、`ilbench reset`、`ilbench record`（驱动从臂）、`ilbench gripper`、`ilbench calibration`、远程推理 `execute=true`、Web 真机遥操作的启动、步进、保持和回零。全部必须显式触发，不允许藏在 import、测试或服务启动里。
 - 网页里：采集要勾选现场安全确认 + `confirm: true`；遥操作 `confirm` 必填、`execute` 默认 false（演练）；真机推理要 `execute_remote=true` **且** `confirm=true`。
 - 限位：`configs/safety/dm_arm.yaml` 的 `lower/upper/max_delta`（7 维）由从臂驱动强制执行；`runtime/safety.py` 还会拒绝超限/超步长动作。改限位前必须对照实际机械臂行程。
 - 断连：`TeleopSession.stop`、`teleop.teardown`、`rollout` 的 `finally` 都会尽力断开设备；`Runner.shutdown` 在服务退出时收尾子进程。
@@ -462,9 +528,9 @@ cd web && npm run build           # vue-tsc --noEmit && vite build
 
 ## 11. 分支与发布
 
-- SemVer：新增功能升 minor，修复升 patch，破坏性变更升 major。版本号三处同步（见第 1 节）。
+- 按 [开发约定](DEVELOPMENT.md) 第 6 节管理版本。日常迭代沿用当前版本，用户明确要求升版或确认发布后，由负责人按整批改动统一升版一次。
 - 流程：`<type>/<short-topic>` 分支开发 → 自测 → 推送分支 → 评审 → 合并进 `release/vX.Y.Z` → 验证后合 `main`。**禁止直接 `git push origin main`，禁止 force-push。**
-- commit / PR 标题：`<type>(<scope>): vX.Y.Z <摘要>`（例：`feat(teleop): v1.5.0 主臂/键盘遥操作会话接口`）。正文写：改动内容、影响范围、验证命令与结果。
+- 日常 commit / PR 标题使用 `<type>(<scope>): <摘要>`，发布时使用 `<type>(<scope>): vX.Y.Z <摘要>`。正文写：改动内容、影响范围、验证命令与结果。
 - v1.5.0 现状：`feat/teleop-api`、`feat/docs-editor-api`、`feat/env-docs-teleop-ui` 三条分支已合并进 `release/v1.5.0`，`chore(release)` 已完成三处版本号同步。后续功能分支从 `release/v1.5.0` 切出。
 - 推送前检查：`git status` 无 `var/`/`data/`/`models/`/`web/dist/`；无本机绝对路径；无 token；`PYTHONPATH=src pytest -q` 与 `cd web && npm run build` 都通过。
 
@@ -484,7 +550,7 @@ cd web && npm run build           # vue-tsc --noEmit && vite build
 
 **第一天必读 5 个文件**
 
-1. `AGENTS.md` —— 约定、参数归属、安全红线、发布规则。
+1. `AGENTS.md` —— 项目负责人职责与总览流程。开发约定见 [DEVELOPMENT.md](DEVELOPMENT.md)。
 2. `configs/config.yaml` + `configs/policy/bc.yaml` —— 配置如何分组联动。
 3. `src/ilbench/server/app.py` —— 中间件、异常映射、静态托管、路由注册。
 4. `src/ilbench/server/services/job_service.py` —— 任务怎么被拼出来、跑起来、收尾。
@@ -506,4 +572,4 @@ cd web && npm run build           # vue-tsc --noEmit && vite build
 | 新增一个策略 | ① `src/ilbench/policies/<name>.py` 实现 `PolicyPlugin`（train/runtime）→ ② `configs/policy/<name>.yaml` + `processor`/`train`/`inference`/`backend` 组 → ③ `models.EXPECTED_PRETRAINED` 视需要补默认目录 → ④ 测试覆盖 registry 与结果写入 |
 | 新增硬件插件 | 按 `robot.plugin`/`teleoperator.plugin` 现有方式接入（`configs/<组>/<名>.yaml` 的 `type`+`plugin`+`args`），不要绕开配置、CLI 和任务编排层 |
 | 改安全限位/速度 | 只改 `configs/safety/*.yaml` 或设备组；驱动内部固定机械限位集中在 `hardware/dm_arm/params.py` 并注明来源；改完跑 `pytest` |
-| 发布一个版本 | ① 合并到 `release/vX.Y.Z` → ② 三处版本号同步 → ③ `PYTHONPATH=src pytest -q` + `cd web && npm run build` → ④ 更新 `README.md`、`docs/`（含 `docs/TODO.md` 勾选与 `docs/HANDOFF.md` 的已知限制）→ ⑤ 推送分支，不直推 `main` |
+| 发布一个版本 | ① 合并到 `release/vX.Y.Z` → ② 按协议同步项目版本、锁文件与 README → ③ `PYTHONPATH=src pytest -q` + `cd web && npm run build` → ④ 更新 `README.md`、`docs/`（含 `docs/TODO.md` 勾选与 `docs/HANDOFF.md` 的已知限制）→ ⑤ 推送分支，不直推 `main` |

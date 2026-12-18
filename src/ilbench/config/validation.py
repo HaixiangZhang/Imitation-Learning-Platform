@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import math
+
 from ..hardware.dm_arm.params import ACTION_DIM, DEFAULT_PLUGIN, DM_ROBOT_TYPES, DM_TELEOP_TYPES
 
 IMAGE_PREFIX = 'observation.images.'
@@ -36,7 +38,7 @@ def is_dm(config) -> bool:
 def collect_errors(config) -> list[dict]:
     """收集所有跨字段错误，不抛异常；供需要结构化 errors 的接口使用。"""
     errors: list[dict] = []
-    for check in (_policy, _plugins, _camera, _ports, _safety):
+    for check in (_policy, _plugins, _camera, _ports, _safety, _teleop_tolerances):
         errors.extend(check(config))
     return errors
 
@@ -193,4 +195,19 @@ def _safety(config) -> list[dict]:
                     f"safety.{key} has {size} values, expected {expected_text}",
                 )
             )
+    return errors
+
+
+def _teleop_tolerances(config) -> list[dict]:
+    if not is_dm(config) or 'teleop' not in config:
+        return []
+    group = config['teleop']
+    errors = []
+    for key in ('startup_tolerance_rad', 'hold_joint_tolerance_rad'):
+        value = group.get(key) if isinstance(group, dict) else None
+        if isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value):
+            if value > 0 or (key == 'startup_tolerance_rad' and value == 0):
+                continue
+        expected = '非负有限数' if key == 'startup_tolerance_rad' else '有限正数'
+        errors.append(_issue(f'teleop.{key}', repr(value), expected, f'teleop.{key} 必须是{expected}（rad）'))
     return errors

@@ -5,11 +5,11 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from ..deps import get_jobs, hardware_lock, require_idle_hardware
-from ..services import teleop_service
-from .schemas_teleop import TeleopStartRequest, TeleopStepRequest
+from ..services import config_editor_service, teleop_service
+from .schemas_teleop import TeleopReturnRequest, TeleopSettingsRequest, TeleopStartRequest, TeleopStepRequest
 
 router = APIRouter(tags=['teleop'])
 
@@ -33,6 +33,7 @@ def start(body: TeleopStartRequest, jobs=Depends(get_jobs)):
     return {
         'ok': True,
         'active': status['active'],
+        'phase': status['phase'],
         'mode': status['mode'],
         'started_at': status['started_at'],
         'execute': status['execute'],
@@ -46,6 +47,16 @@ def check(mode: Literal['leader', 'keyboard', 'hybrid'], jobs=Depends(get_jobs))
     with hardware_lock:
         require_idle_hardware(jobs)
         return teleop_service.diagnose(mode)
+
+
+@router.post('/teleop/hold')
+def hold() -> dict:
+    return teleop_service.get_session().hold()
+
+
+@router.post('/teleop/return-zero')
+def return_zero(body: TeleopReturnRequest) -> dict:
+    return teleop_service.get_session().return_zero(body.confirm, body.started_at)
 
 
 @router.post('/teleop/stop')
@@ -68,3 +79,18 @@ def step(body: TeleopStepRequest):
         return {'ok': True, 'action': action, 'message': '已更新夹爪目标'}
     label = '已下发' if session.execute else '演练已计算'
     return {'ok': True, 'action': action, 'message': f'{label} {len(action)} 维动作'}
+
+
+@router.get('/teleop/settings')
+def settings() -> dict:
+    return teleop_service.settings()
+
+
+@router.post('/teleop/settings')
+def save_settings(body: TeleopSettingsRequest, jobs=Depends(get_jobs)) -> dict:
+    with hardware_lock:
+        require_idle_hardware(jobs)
+        try:
+            return teleop_service.settings(body.revision, body.changes)
+        except config_editor_service.ConfigConflict as exc:
+            raise HTTPException(409, '配置已变化，请重新加载参数后再修改') from exc

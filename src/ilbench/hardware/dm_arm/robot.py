@@ -1,4 +1,5 @@
 from functools import cached_property
+from types import SimpleNamespace
 import logging
 import time
 from typing import Any
@@ -53,13 +54,18 @@ class DMFollower(Robot):
     DM4310_SPEED = 200 / 60 * 2 * np.pi
     DM4340_SPEED = 52.5 / 60 * 2 * np.pi
 
-    def __init__(self, config: DMFollowerConfig):
+    def __init__(self, config: DMFollowerConfig, *, follow_limits: list[float] | None = None):
         super().__init__(config)
         self.config = config
         self.motors = follower_motors()
         self.bus: MotorBus | None = None
         self._read_only = False
         self.safety = Safety(config) if config.lower is not None else None
+        self.follow_safety = None
+        if follow_limits is not None:
+            self.follow_safety = Safety(SimpleNamespace(
+                lower=config.lower, upper=config.upper, max_delta=follow_limits,
+            ))
         self._current: np.ndarray | None = None
         self.cameras = make_cameras_from_configs(config.cameras or {})
 
@@ -107,6 +113,11 @@ class DMFollower(Robot):
             self.bus.connect()
             for motor in self.motors.values():
                 self.bus.add_motor(motor)
+            for name, motor in self.motors.items():
+                vmax = self.bus.read_motor_param(motor, MotorParam.VMAX)
+                if vmax is None or not np.isfinite(vmax) or vmax <= 0:
+                    raise RuntimeError(f"{name} 速度反馈量程 VMAX 无效，取消连接，请检查从臂通信")
+                motor.feedback_vmax = float(vmax)
             for camera in self.cameras.values():
                 camera.connect()
             if not read_only:
@@ -134,15 +145,17 @@ class DMFollower(Robot):
         for name, motor in self.motors.items():
             if not self.bus.switch_control_mode(motor, ControlMode.POS_VEL):
                 raise RuntimeError(f"{name} 无法切换位置速度模式，请检查 CAN 通信")
-            self.bus.enable(motor)
 
+        # 保持原有整定值，所有模式和参数确认成功后才开始使能。
         for name in ("joint_1", "joint_2", "joint_3"):
-            motor = self.motors[name]
-            self.bus.change_motor_param(motor, MotorParam.ACC, 10.0)
-            self.bus.change_motor_param(motor, MotorParam.DEC, -10.0)
-            self.bus.change_motor_param(motor, MotorParam.KP_APR, 200)
-            self.bus.change_motor_param(motor, MotorParam.KI_APR, 10)
-        self.bus.change_motor_param(self.motors["gripper"], MotorParam.KP_APR, 100)
+            for param, value in ((MotorParam.ACC, 10.0), (MotorParam.DEC, -10.0),
+                                 (MotorParam.KP_APR, 200), (MotorParam.KI_APR, 10)):
+                if not self.bus.change_motor_param(self.motors[name], param, value):
+                    raise RuntimeError(f"{name} {param.name} 未确认生效（目标 {value}），请检查驱动参数与通信")
+        if not self.bus.change_motor_param(self.motors["gripper"], MotorParam.KP_APR, 100):
+            raise RuntimeError("夹爪 KP_APR 未确认生效，请检查驱动参数与通信")
+        for motor in self.motors.values():
+            self.bus.enable(motor)
         self._home_gripper()
         self.bus.refresh_positions(self.motors)
         inactive = [f"{name}={m.status_code}" for name, m in self.motors.items() if not m.enabled]
@@ -209,11 +222,17 @@ class DMFollower(Robot):
             self._current = np.asarray(values, dtype=float)
         return self._current
 
-    def send_action(self, action: dict[str, Any]) -> dict[str, Any]:
+    def send_action(self, action: dict[str, Any], *, velocity_limit: float | None = None,
+                    follow_previous: list[float] | None = None) -> dict[str, Any]:
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected")
         if self._read_only:
             raise RuntimeError("只读连接禁止下发动作")
+        velocity = self.config.joint_velocity_scaling * self.DM4340_SPEED
+        if velocity_limit is not None:
+            if not np.isfinite(velocity_limit) or velocity_limit <= 0:
+                raise ValueError("从臂速度上限必须为有限正数")
+            velocity = min(velocity, velocity_limit)
         goals = {
             key.removesuffix(".pos"): value
             for key, value in action.items()
@@ -225,7 +244,16 @@ class DMFollower(Robot):
 
         if self.safety is not None:
             target = np.asarray([goals[name] for name in JOINT_NAMES], dtype=float)
-            self.safety.check(target, self._current_state())
+            current = self._current_state()
+            if follow_previous is None:
+                self.safety.check(target, current)
+            else:
+                if self.follow_safety is None or velocity_limit is not None:
+                    raise ValueError("当前控制模式不允许扩大跟随目标距离")
+                # 两道独立校验：上一指令到本帧的步长、实测位置到目标的距离。
+                # 夹爪始终相对实测开度限幅，不参与六轴追赶。
+                self.safety.check(target, [*follow_previous[:6], current[6]])
+                self.follow_safety.check(target, current)
             goals = dict(zip(JOINT_NAMES, target.tolist()))
         self._current = np.asarray([goals[name] for name in JOINT_NAMES], dtype=float)
 
@@ -233,7 +261,6 @@ class DMFollower(Robot):
             target = goals[name]
             if name == "gripper":
                 target = float(np.clip(target, 0.0, 1.0))
-                self.bus.refresh_motor_status(motor)
                 self.bus.control_pos_force(
                     motor,
                     unit_to_gripper(target, self.config.gripper_open_pos, self.config.gripper_closed_pos),
@@ -247,7 +274,7 @@ class DMFollower(Robot):
                 self.bus.control_pos_vel(
                     motor,
                     target,
-                    self.config.joint_velocity_scaling * self.DM4340_SPEED,
+                    velocity,
                 )
         return {f"{name}.pos": value for name, value in goals.items()}
 

@@ -87,6 +87,20 @@ def safety_limits(config) -> dict[str, list[float]]:
     return {key: [float(x) for x in value] for key, value in limits.items()}
 
 
+def follow_lead_limits(config) -> list[float]:
+    """额外目标距离仅对跟随六轴有效，单帧撤回量不得超过原步长。"""
+    limits = safety_limits(config)
+    if not limits:
+        raise ValueError('遥操作需要完整的 DM safety 限位')
+    steps = limits['max_delta']
+    lead = config.safety.get('follow_max_lead_rad')
+    if lead is None:
+        return steps
+    if type(lead) not in (int, float) or not math.isfinite(lead) or lead <= 0:
+        raise ValueError('safety.follow_max_lead_rad 必须是有限正数')
+    return [min(lead, 3 * step) for step in steps[:6]] + [steps[6]]
+
+
 def gripper_command_path(config) -> Path | None:
     value = config.record.get("gripper_command_file")
     return resolve_path(value) if value else None

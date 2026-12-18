@@ -1,8 +1,8 @@
 type: ilbench_dm_leader
 plugin: ilbench.hardware.dm_arm
-freq: 200.0
+freq: 50.0
 args:
-  port: /dev/com-7-tty
+  port: /dev/com-8-tty
   baudrate: 115200
   gripper_open_pos: 2280
   gripper_closed_pos: 1670
@@ -11,4 +11,4 @@ args:
   # `ilbench record` 会强制改为文件夹爪，避免与 lerobot-record 的 stdin 监听冲突。
   keyboard_gripper: true
   direction: [1, 1, 1, 1, 1, 1]
-  offset: [0.0, 0.0, 1.634, 0.0, 0.0, 0.0]
+  offset: [-1.613, -1.514, 1.601423, 0.0, 0.0, 0.0]

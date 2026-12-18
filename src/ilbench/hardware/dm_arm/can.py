@@ -6,6 +6,8 @@ snake_case；协议帧格式与原厂 DM_CAN 保持一致。
 
 from __future__ import annotations
 
+import os
+import select
 import struct
 import time
 from enum import IntEnum
@@ -93,6 +95,7 @@ class Motor:
         self.feedback_count = 0
         self.position = 0.0
         self.velocity = 0.0
+        self.feedback_vmax: float | None = None
         self.torque = 0.0
         self.status_code: int | None = None
         self.mode = ControlMode.MIT
@@ -223,22 +226,24 @@ class MotorBus:
         return self.read_motor_param(motor, MotorParam.CTRL_MODE) == int(mode)
 
     def change_motor_param(self, motor: Motor, param: MotorParam, value: float) -> bool:
-        motor.params.pop(int(param), None)
+        # 同值写入有些固件不应答。写回显也不能证明参数已生效，单独查询确认。
+        current = self.read_motor_param(motor, param)
+        if current is None:
+            return False
+        if abs(current - value) < 0.1:
+            return True
         self._write_param(motor, param, value)
-        for _ in range(20):
-            self.receive_param()
-            current = motor.params.get(int(param))
-            if current is not None:
-                return abs(current - value) < 0.1
-            time.sleep(0.05)
-        return False
+        time.sleep(0.05)
+        self.receive_param()
+        current = self.read_motor_param(motor, param)
+        return current is not None and abs(current - value) < 0.1
 
     def read_motor_param(self, motor: Motor, param: MotorParam):
         motor.params.pop(int(param), None)
         self._read_param(motor, param)
         for _ in range(20):
             time.sleep(0.05)
-            self.receive_param()
+            self.receive_param(read_only=True)
             if int(param) in motor.params:
                 return motor.params[int(param)]
         return None
@@ -250,6 +255,8 @@ class MotorBus:
 
     def refresh_positions(self, motors: dict[str, Motor]) -> None:
         """等到本轮各电机均有反馈，避免把默认零值或过期位置当作实测值。"""
+        # 上轮控制命令也会产生反馈。先消化已排队的回包，不能让它们满足本轮查询。
+        self.receive()
         previous = {name: motor.feedback_count for name, motor in motors.items()}
         for motor in motors.values():
             self.refresh_motor_status(motor)
@@ -257,7 +264,11 @@ class MotorBus:
         while missing := [name for name, m in motors.items() if m.feedback_count == previous[name]]:
             if time.monotonic() >= deadline:
                 raise RuntimeError("DM 关节位置反馈超时，请检查供电和 CAN 接线：" + ", ".join(missing))
-            time.sleep(0.001)
+            if os.name == "posix" and hasattr(self._serial, "fileno"):
+                # 串口可读时立即处理，避免固定轮询间隔增加每帧延迟。
+                select.select([self._serial], [], [], max(0.0, deadline - time.monotonic()))
+            else:
+                time.sleep(0.001)
             self.receive()
 
     def receive(self) -> None:
@@ -268,13 +279,15 @@ class MotorBus:
             can_id = (packet[6] << 24) | (packet[5] << 16) | (packet[4] << 8) | packet[3]
             self._process_packet(payload, can_id, packet[1])
 
-    def receive_param(self) -> None:
+    def receive_param(self, *, read_only: bool = False) -> None:
         data = self._buffer + self._read_available()
         packets = self._extract_packets(data)
         for packet in packets:
             payload = packet[7:15]
             can_id = (packet[6] << 24) | (packet[5] << 16) | (packet[4] << 8) | packet[3]
-            self._process_param_packet(payload, can_id, packet[1])
+            # 延迟到达的写应答 (0x55) 不得充当参数查询 (0x33) 的实测值。
+            if not read_only or payload[2] == 0x33:
+                self._process_param_packet(payload, can_id, packet[1])
 
     def _read_available(self) -> bytes:
         if self._serial is None:
@@ -319,6 +332,9 @@ class MotorBus:
         dq_raw = (payload[3] << 4) | (payload[4] >> 4)
         tau_raw = ((payload[4] & 0x0F) << 8) | payload[5]
         q_max, dq_max, tau_max = self.LIMITS[motor.motor_type]
+        # 通用 DM_CAN 表是型号默认值，同型号不同固件的 VMAX 可能不同。
+        if motor.feedback_vmax is not None:
+            dq_max = motor.feedback_vmax
         motor.update_state(
             _uint_to_float(q_raw, -q_max, q_max, 16),
             _uint_to_float(dq_raw, -dq_max, dq_max, 12),
@@ -330,7 +346,7 @@ class MotorBus:
             return
         slave_id = (payload[1] << 8) | payload[0]
         motor = self.motors.get(can_id) or self.motors.get(slave_id)
-        if motor is None:
+        if motor is None or motor.slave_id != slave_id:
             return
         param = payload[3]
         raw = payload[4:8]
