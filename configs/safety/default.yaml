@@ -1,3 +1,6 @@
 lower: []
 upper: []
 max_delta: []
+
+# 从采样开始到允许下发的最长时间，超过时停止推理。
+max_action_age_s: 0.5

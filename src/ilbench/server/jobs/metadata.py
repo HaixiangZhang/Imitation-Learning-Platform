@@ -36,7 +36,7 @@ def _input_fingerprint(action: str, args: list[str], config: dict) -> str | None
                 for chunk in iter(lambda: stream.read(1 << 20), b''):
                     digest.update(chunk)
             return digest.hexdigest()
-        if action == 'remote':
+        if action == 'remote' or (action == 'inference' and config['inference'].get('live')):
             return None
         root = record_root(config) if action == 'record' else config['dataset']['root']
         if root:

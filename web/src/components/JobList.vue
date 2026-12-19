@@ -97,7 +97,7 @@ function goPage(next: number) {
         <span class="job-main">
           <span class="job-title">
             {{ actionLabels[job.action] || job.action }}
-            <span class="mono muted">{{ job.policy }}</span>
+            <span v-if="job.action !== 'record'" class="mono muted">{{ job.policy }}</span>
           </span>
           <span class="job-meta">{{ job.id }} · {{ formatTime(job.created) }}</span>
         </span>

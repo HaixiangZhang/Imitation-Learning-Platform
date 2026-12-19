@@ -1,3 +1,4 @@
+import { panelSize } from './lib/layout'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 
@@ -9,4 +10,4 @@ import router from './router'
 import './styles/tokens.css'
 import './styles/base.css'
 
-createApp(App).use(createPinia()).use(router).mount('#app')
+createApp(App).directive('panel-size', panelSize).use(createPinia()).use(router).mount('#app')

@@ -26,6 +26,9 @@ class Runner:
                 raise ValueError('Another job is running; stop or wait first')
             env = dict(os.environ)
             env.pop('ILBENCH_REMOTE_TOKEN', None)
+            env.pop('ILBENCH_RECORD_JOB', None)
+            if job.get('record_control'):
+                env['ILBENCH_RECORD_JOB'] = str(folder.resolve())
             if remote_token is not None:
                 env['ILBENCH_REMOTE_TOKEN'] = remote_token
             env['PYTHONPATH'] = str(PROJECT_ROOT / 'src') + os.pathsep + env.get('PYTHONPATH', '')

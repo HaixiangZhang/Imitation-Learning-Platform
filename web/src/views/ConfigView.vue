@@ -202,7 +202,7 @@ onBeforeUnmount(() => {
     <p v-for="(message, name) in policyErrors" :key="name">{{ name }} · {{ message }}</p>
   </details>
   <div class="config-layout">
-    <section class="panel tree-panel">
+    <section v-panel-size data-layout-id="tree" class="panel tree-panel">
       <header class="panel-head">
         <span class="panel-title">参数</span>
         <span class="tree-meta">
@@ -225,7 +225,7 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <section class="panel editor-panel">
+    <section v-panel-size data-layout-id="editor" class="panel editor-panel">
       <FileTabs
         :files="tabFiles"
         :active="activePath"

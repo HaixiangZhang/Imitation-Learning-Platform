@@ -414,3 +414,17 @@ def test_shared_tolerance_in_config_center(client):
     group = client.get('/api/config/workspace').json()['config']['teleop']
     assert group['startup_tolerance_rad'] == 0.025
     assert group['hold_joint_tolerance_rad'] == 0.02
+
+
+def test_homing_settings_are_shared_and_revision_checked(client):
+    url = '/api/arm/homing/settings'
+    data = client.get(url).json()
+    assert all(k.startswith(('teleop.hold_', 'teleop.return_')) for k in data['values'])
+    body = {'revision': data['revision'], 'changes': {'teleop.step': 0.04}}
+    assert client.post(url, json=body).status_code == 400
+    body['changes'] = {'teleop.return_speed_rad_s': 0.34}
+    saved = client.post(url, json=body)
+    assert saved.status_code == 200, saved.text
+    assert 'return_speed_rad_s: 0.34' in (config_editor_service.CONFIG_DIR / 'homing/default.yaml').read_text()
+    assert client.get('/api/teleop/settings').json()['values']['teleop.return_speed_rad_s'] == 0.34
+    assert client.post(url, json=body).status_code == 409

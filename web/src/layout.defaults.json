@@ -1,0 +1,51 @@
+{
+  "start": "/jobs",
+  "width": 168,
+  "collapsed": false,
+  "pages": {
+    "/train": {
+      "split": 280,
+      "tuningWidth": 385,
+      "panels": {}
+    },
+    "/record": {
+      "split": 493,
+      "panels": {}
+    },
+    "/inspect": {
+      "split": 446,
+      "panels": {}
+    },
+    "/jobs": {
+      "split": 522,
+      "panels": {}
+    },
+    "/evaluate": {
+      "panels": {}
+    },
+    "/inference": {
+      "split": 474,
+      "panels": {}
+    },
+    "/setup": {
+      "split": 638,
+      "panels": {}
+    },
+    "/": {
+      "split": 503,
+      "panels": {
+        "outputs": {
+          "width": 573,
+          "height": 376
+        },
+        "recent": {
+          "width": 516,
+          "height": 373
+        }
+      }
+    },
+    "/config": {
+      "panels": {}
+    }
+  }
+}

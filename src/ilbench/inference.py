@@ -4,13 +4,24 @@ from . import result
 from .config import load,snapshot
 from .hub import disable
 from .models import require
+from .runtime.rollout import run_live
 from .policies.registry import load_plugin
 from .data.dataset import dataset,split
 from .data.quality import fingerprint
 
 def run(c):
     disable(c); require(c,'infer')
-    if c.inference.execute: raise ValueError('本地推理不支持真机下发，请使用远程推理（python -m ilbench.remote_inference）')
+    if type(c.inference.live) is not bool:
+        raise ValueError('inference.live 必须是布尔值')
+    if c.inference.live:
+        if not c.inference.checkpoint:
+            raise ValueError('本地设备推理需要 inference.checkpoint')
+        predict = load_plugin(c).runtime(c)
+        if hasattr(predict, 'reset'):
+            predict.reset()
+        return run_live(predict, c, local=True)
+    if c.inference.execute:
+        raise ValueError('离线回放禁止下发动作，请显式选择本地设备推理并确认执行')
     ds=dataset(c); ids=set(split(ds,c)[c.inference.split]); predict=load_plugin(c).runtime(c)
     rows=[]; previous=None
     for i,e in enumerate(ds.hf_dataset['episode_index']):

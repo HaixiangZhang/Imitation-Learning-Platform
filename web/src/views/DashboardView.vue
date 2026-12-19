@@ -90,7 +90,7 @@ onMounted(() => {
   </div>
 
   <div class="dashboard-grid">
-    <section class="panel">
+    <section v-panel-size data-layout-id="recent" class="panel">
       <header class="panel-head">
         <span class="panel-title">最近运行</span>
         <RouterLink to="/jobs" class="quiet-link">全部记录</RouterLink>
@@ -100,7 +100,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="panel">
+    <section v-panel-size data-layout-id="outputs" class="panel">
       <header class="panel-head">
         <span class="panel-title">产物</span>
         <span class="mono muted">local artifacts</span>

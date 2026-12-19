@@ -464,13 +464,13 @@ POST /api/launch
 
 | 模式 | 入口 | 接口 | 后端 | 说明 |
 |---|---|---|---|---|
-| 本地 | `/inference`「本地推理」 | `POST /api/launch` (`action: inference`) | `ilbench.inference` | 在测试集帧上算 MSE/延迟，写 `predictions.json`；`inference.execute=true` 会**直接报错**：本地推理不支持真机下发 |
+| 本地 | `/inference`「本地推理」 | `POST /api/launch` (`action: inference`) | `ilbench.inference` | 默认回放测试集。顶层 `local_mode=preview` 只读采样，`local_mode=execute` 且 `confirm=true` 时调用共用控制循环下发 |
 | 远程连通性 | 页面按钮 | `POST /api/inference/remote/ping` / `predict` | `policies/remote_client.py` | 请求体缺省回落 `configs/remote/default.yaml`；`ping` 打 `<url>/health`（url 以 `/predict` 结尾时替换末段） |
 | 远程任务 | 页面「开始远程推理」 | `POST /api/launch` (`action: remote`) | `ilbench.remote_inference` | 读观测 → `RemoteClient.predict` → `runtime/rollout.py` 裁剪 → 可选下发 |
 
 远程协议：`POST <url>` 收 `{"observations": {"state": [...], "images": {"observation.images.*": "<base64 jpeg>"}}}`，返回 `{"action": [...]}`（长度 = 7，有限数值）。
 
-真机门禁（三道，缺一不可）：页面勾选「现场安全确认且是真实机械臂」→ 前端传顶层 `execute_remote=true` 和 `confirm=true`，服务端生成对应的 CLI 参数 → 后端 `remote_inference._effective_config` 校验 `remote.url` 非空，`rollout()` 再校验 `execute and confirm`。`execute=false` 是 dry-run，只记录动作。
+远程真机门禁（三道，缺一不可）：页面勾选「现场安全确认且是真实机械臂」→ 前端传顶层 `execute_remote=true` 和 `confirm=true`，服务端生成对应的 CLI 参数 → 后端 `remote_inference._effective_config` 校验 `remote.url` 非空，`rollout()` 再校验 `execute and confirm`。`execute=false` 是 dry-run，只记录动作。
 
 ### 7.6 遥操作
 
@@ -492,7 +492,7 @@ POST /api/launch
 
 ## 8. 安全模型
 
-- **会动真机的操作只有**：`ilbench teleop`、`ilbench reset`、`ilbench record`（驱动从臂）、`ilbench gripper`、`ilbench calibration`、远程推理 `execute=true`、Web 真机遥操作的启动、步进、保持和回零。全部必须显式触发，不允许藏在 import、测试或服务启动里。
+- **会动真机的操作只有**：`ilbench teleop`、`ilbench reset`、`ilbench record`（驱动从臂）、`ilbench gripper`、`ilbench calibration`、本地设备或远程推理 `execute=true`、Web 真机遥操作的启动、步进、保持和回零。全部必须显式触发，不允许藏在 import、测试或服务启动里。
 - 网页里：采集要勾选现场安全确认 + `confirm: true`；遥操作 `confirm` 必填、`execute` 默认 false（演练）；真机推理要 `execute_remote=true` **且** `confirm=true`。
 - 限位：`configs/safety/dm_arm.yaml` 的 `lower/upper/max_delta`（7 维）由从臂驱动强制执行；`runtime/safety.py` 还会拒绝超限/超步长动作。改限位前必须对照实际机械臂行程。
 - 断连：`TeleopSession.stop`、`teleop.teardown`、`rollout` 的 `finally` 都会尽力断开设备；`Runner.shutdown` 在服务退出时收尾子进程。
@@ -538,7 +538,7 @@ cd web && npm run build           # vue-tsc --noEmit && vite build
 
 | 项 | 现状 | 下一步 |
 |---|---|---|
-| 本地推理真机下发 | `src/ilbench/inference.py` 明确拒绝：`execute=true` 时报「请使用远程推理」 | 需要时把 `rollout()` 接到本地 plugin runtime |
+| 本地及远程真机验收 | 已接入共用控制循环，模拟设备不代表现场通过 | 另获授权后验证模型、视角、动作和停止行为 |
 | 遥操作键盘模式 | 键盘是「一次按键一次 `/api/teleop/step`」的步进，不是连续流控；长按不会自动连发，连续跟随请用主臂模式 | 若要连续控制，需要在前端加按键保持循环或改成 WebSocket 推流 |
 | 终端 | `TerminalPanel.vue` 与 `@xterm/xterm`、`@xterm/addon-fit` 依赖均已删除，`/setup` 改为快捷命令点击复制；后端 `WS /api/terminal/ws`、`POST /api/terminal` 保留 | 若要彻底移除，需同时删 ws 路由与 `test_terminal_auth.py`，并更新 `docs/API.md` |
 | 配置保存 | 已加进程内锁与两阶段写入（失败回滚），仍无跨进程锁 | 多实例部署时才需要文件锁 |

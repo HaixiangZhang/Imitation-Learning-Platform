@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import hashlib
+import subprocess
+import sys
 from pathlib import Path
 
 from ...config import source
-from ...models import inspect, scan as scan_models
-from ...paths import CONFIG_DIR, PROJECT_ROOT
+from ...models import checkpoints as scan_checkpoints, inspect_pretrained, scan as scan_models
+from ...paths import CONFIG_DIR, PROJECT_ROOT, VAR_DIR
 from ..api.schemas import ConfigSaveFile
 from . import config_editor_service
 
@@ -50,7 +52,26 @@ def _pretrained(policy: str) -> str:
 
 def scan(policy: str) -> dict:
     policy = _policy(policy)
-    return scan_models(policy, _pretrained(policy), PROJECT_ROOT)
+    return {**scan_models(policy, _pretrained(policy), PROJECT_ROOT),
+            'models_dir': str(PROJECT_ROOT / 'models')}
+
+
+def open_models_folder() -> dict:
+    """只打开项目固定目录，不接受客户端路径或命令。"""
+    folder = PROJECT_ROOT / 'models'
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError('请先在项目根目录创建普通目录 models/，不能使用符号链接')
+    opener = 'open' if sys.platform == 'darwin' else 'xdg-open'
+    try:
+        subprocess.run([opener, str(folder)], check=True, timeout=5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError('无法启动桌面文件管理器，请在运行 Studio 的电脑上手动打开项目的 models/ 目录') from exc
+    return {'ok': True}
+
+
+def checkpoints(policy: str) -> dict:
+    return scan_checkpoints(_policy(policy), PROJECT_ROOT, VAR_DIR)
 
 
 def apply(policy: str, path: str | None = None, save: bool = True) -> dict:
@@ -64,7 +85,7 @@ def apply(policy: str, path: str | None = None, save: bool = True) -> dict:
             f'{report["policy"]}_base），或显式传入 path'
         )
 
-    item = inspect('policy.pretrained', value, ('models',))
+    item = inspect_pretrained(policy, value, PROJECT_ROOT)
     result = {
         'ok': item['status'] == 'ok',
         'policy': policy,
@@ -75,7 +96,7 @@ def apply(policy: str, path: str | None = None, save: bool = True) -> dict:
         'file': None,
         'backup': None,
     }
-    if not save:
+    if not save or not result['ok']:
         return result
 
     rel = _file(policy)
@@ -93,3 +114,47 @@ def apply(policy: str, path: str | None = None, save: bool = True) -> dict:
     )
     result.update({'saved': True, 'file': 'configs/' + rel, 'backup': saved['backup']})
     return result
+
+
+def _model_directory(value: str) -> Path:
+    root = PROJECT_ROOT / 'models'
+    path = PROJECT_ROOT / value.strip()
+    if (not value.strip() or '..' in path.parts or root.is_symlink() or path.is_symlink()
+            or path.parent != root or not path.is_dir()):
+        raise ValueError('请选择项目 models/ 下的一级模型目录，不能使用符号链接')
+    return path
+
+
+def save_dependency(base: str, dependency: str) -> dict:
+    """仅更新选中 SmolVLA 的两个本地引用，沿用配置中心的备份和回滚。"""
+    import json
+    from ...model_scan import dependency_warning, is_smolvlm, model_size
+
+    with config_editor_service.SAVE_LOCK:
+        folder = _model_directory(base)
+        vision = _model_directory(dependency)
+        model_size(folder, 'smolvla')
+        if not is_smolvlm(vision):
+            raise ValueError('配套目录需要 SmolVLM 视觉模型')
+        model_size(vision)
+        files = ('config.json', 'policy_preprocessor.json')
+        if any((folder / name).is_symlink() or not (folder / name).is_file() for name in files):
+            raise ValueError('需要普通文件 config.json 和 policy_preprocessor.json')
+        originals = {name: (folder / name).read_text(encoding='utf-8') for name in files}
+        config, processor = (json.loads(originals[name]) for name in files)
+        steps = processor['steps']
+        tokens = [step.get('config') for step in steps if step.get('registry_name') == 'tokenizer_processor']
+        if len(tokens) != 1 or not isinstance(tokens[0], dict) or 'vlm_model_name' not in config:
+            raise ValueError('无法定位 SmolVLA 视觉模型或唯一的分词器配置')
+        config['vlm_model_name'] = tokens[0]['tokenizer_name'] = str(vision)
+        warning = dependency_warning(folder, PROJECT_ROOT / 'models', config=config, processor_steps=steps)
+        if warning:
+            raise ValueError(warning)
+        entries = [(name, json.dumps(data, ensure_ascii=False, indent=2) + '\n')
+                   for name, data in zip(files, (config, processor), strict=True)
+                   if json.loads(originals[name]) != data]
+        backup = None
+        if entries:
+            backup = config_editor_service.commit_files(
+                entries, originals, folder, VAR_DIR / 'model-backups' / folder.name)
+        return {'path': str(vision), 'backup': str(backup) if backup else None}

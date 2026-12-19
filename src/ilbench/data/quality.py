@@ -11,6 +11,8 @@ import numpy as np
 
 from ..config import snapshot
 from ..hub import local_path
+from .dataset import camera_keys
+from .video import video_backend
 
 
 def fingerprint(root) -> str:
@@ -84,7 +86,7 @@ def _check_decoding(ds, episodes: dict[int, int], warnings: list[str]) -> None:
     for key in keys:
         try:
             path = Path(ds.root) / ds.meta.get_video_file_path(index, key)
-            frames = decode_video_frames(path, [0.0], tolerance_s=1e-4)
+            frames = decode_video_frames(path, [0.0], tolerance_s=1e-4, backend=video_backend())
         except Exception as exc:
             warnings.append(f'{key} 第 1 帧解码失败：{exc}')
             continue
@@ -101,11 +103,9 @@ def report(c, ds) -> dict:
     if fps != record_fps:
         errors.append(f'数据集 fps={fps} 与 record.fps={record_fps} 不一致')
 
-    features = {str(key) for key in ds.features}
-    camera_keys = list(c.camera['keys'] or [])
-    missing = [key for key in camera_keys if key not in features]
-    if missing:
-        errors.append('缺少相机 feature: ' + ', '.join(missing))
+    keys = camera_keys(ds)
+    if not keys and c.camera['keys']:
+        errors.append('缺少相机 feature：数据集没有 image 或 video 字段')
 
     episodes = _episode_lengths(ds)
     min_frames = int(c.record.quality.min_episode_frames)
@@ -155,12 +155,13 @@ def report(c, ds) -> dict:
         'ok': not errors,
         'checked_at': time.time(),
         'root': str(local_path(c.dataset.root)) if c.dataset.root else None,
+        'camera_keys': keys,
         'fps': {
             'dataset': fps,
             'record': record_fps,
             'cameras': {
-                name: int(device.get('fps', 0))
-                for name, device in (c.camera.get('devices') or {}).items()
+                key.removeprefix('observation.images.'): (ds.features[key].get('info') or {}).get('video.fps', fps)
+                for key in keys
             },
         },
         'episodes': {
@@ -188,6 +189,7 @@ def manifest(c, quality: dict, extra: dict | None = None) -> dict:
             'root': str(local_path(c.dataset.root)) if c.dataset.root else None,
             'fingerprint': quality.get('fingerprint'),
             'episodes': quality.get('episodes', {}).get('count'),
+            'camera_keys': quality.get('camera_keys', []),
         },
         'task': {'instruction': c.task.instruction},
         'record': {

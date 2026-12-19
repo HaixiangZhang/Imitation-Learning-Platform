@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import ArmReturnControls from '../components/ArmReturnControls.vue'
+import AppIcon from '../components/AppIcon.vue'
 import TeleopSettings from '../components/TeleopSettings.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { listDocs, readDoc, saveDoc } from '../api/docs'
@@ -10,6 +12,7 @@ import type { TeleopMode } from '../api/types/teleop'
 import { useTeleopSession } from '../composables/useTeleopSession'
 import { useToast } from '../composables/useToast'
 import { errorMessage } from '../lib/format'
+import { KEY_JOINTS } from '../lib/teleopKeys'
 import { useStudio } from '../stores/studio'
 
 const toast = useToast()
@@ -352,23 +355,6 @@ const JOINT_ROWS = [
   { index: 5, label: '关节 6', keys: 'Z / X' },
   { index: 6, label: '夹爪', keys: '[ / ]' },
 ]
-const KEY_JOINTS: Record<string, [number, 1 | -1]> = {
-  arrowleft: [0, -1],
-  arrowright: [0, 1],
-  arrowup: [1, 1],
-  arrowdown: [1, -1],
-  a: [2, -1],
-  d: [2, 1],
-  w: [3, 1],
-  s: [3, -1],
-  q: [4, -1],
-  e: [4, 1],
-  z: [5, -1],
-  x: [5, 1],
-  '[': [6, -1],
-  ']': [6, 1],
-}
-
 const teleopPanelEl = ref<HTMLElement | null>(null)
 const teleopMode = ref<TeleopMode>('leader')
 const teleopConfirmed = ref(false)
@@ -559,32 +545,16 @@ onBeforeUnmount(() => {
     </template>
   </PageHeader>
 
-  <section class="panel runtime-panel">
+  <section v-panel-size data-layout-id="runtime" class="panel runtime-panel">
     <header class="panel-head">
       <span class="panel-title">运行时 / 硬件信息</span>
       <div class="runtime-head-actions">
         <button
-          class="btn ghost collapse-toggle"
-          type="button"
-          :aria-expanded="runtimeOpen"
+          class="icon-btn fold-toggle" type="button" :aria-expanded="runtimeOpen"
+          :aria-label="runtimeOpen ? '收起硬件信息' : '展开硬件信息'"
           @click="runtimeOpen = !runtimeOpen"
         >
-          <svg
-            class="chevron"
-            :class="{ folded: !runtimeOpen }"
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-          {{ runtimeOpen ? '收起' : '展开' }}
+          <AppIcon name="chevron" />
         </button>
         <span class="mono muted">GET /api/runtime</span>
         <button
@@ -684,7 +654,7 @@ onBeforeUnmount(() => {
   </section>
 
   <div class="setup-layout">
-    <section class="panel doc-panel">
+    <section v-panel-size data-layout-id="docs" class="panel doc-panel">
       <header class="panel-head">
         <span class="panel-title">文档</span>
         <span class="mono muted">
@@ -774,7 +744,7 @@ onBeforeUnmount(() => {
     </section>
 
     <aside class="wide-aside">
-      <section ref="teleopPanelEl" class="panel teleop-panel" tabindex="0">
+      <section ref="teleopPanelEl" v-panel-size data-layout-id="teleop" class="panel teleop-panel" tabindex="0">
         <header class="panel-head">
           <span class="panel-title">遥操作</span>
           <div class="teleop-head-tags">
@@ -843,6 +813,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-else-if="pending" class="teleop-facts" role="status">
             <strong v-if="pending === 'return'">已请求回零，从臂可能正在移动。请远离回程路径。</strong>
+            <strong v-else-if="pending === 'cancel'">等待从臂重新保持，请远离回程路径。</strong>
             <strong v-else-if="pending === 'hold'">等待从臂确认位置保持，请勿移动主臂。</strong>
             <strong v-else>正在停止，请现场确认从臂状态。</strong>
           </div>
@@ -856,6 +827,8 @@ onBeforeUnmount(() => {
             <button v-if="canHold" class="btn" type="button" :disabled="!!pending" @click="command('hold')">
               {{ pending === 'hold' ? '正在解除跟随…' : '解除跟随并保持' }}
             </button>
+            <button v-if="returning && !unavailable" class="btn" type="button"
+              :disabled="!!pending" @click="command('cancel')">取消回零</button>
             <button v-if="canReturn && confirmSession === null" class="btn" type="button"
               :disabled="!!pending" @click="confirmSession = teleopStatus?.started_at ?? null">
               {{ pending === 'return' ? '正在请求回零…' : '回零并失能' }}
@@ -886,15 +859,8 @@ onBeforeUnmount(() => {
             <span class="form-message">{{ teleopMessage }}</span>
           </div>
 
-          <div v-if="canReturn && confirmSession !== null" class="inline-confirm" role="group" aria-label="确认回零">
-            <span>从臂将移动到六轴 0 rad，夹爪开度保持到失能。请确认回程无人、无障碍，失能后手臂和负载有支撑。</span>
-            <div class="inline-actions">
-              <button type="button" class="btn ghost" @click="confirmSession = null">取消，继续保持</button>
-              <button type="button" class="btn danger" :disabled="!!pending" @click="command('return')">
-                确认路径安全，开始回零
-              </button>
-            </div>
-          </div>
+          <ArmReturnControls v-if="canReturn && confirmSession !== null" :disabled="!!pending"
+            @cancel="confirmSession = null" @confirm="command('return')" />
           <p v-if="teleopActive && teleopStatus?.execute" class="note">
             立即停止会跳过回零并尝试失能，机械臂可能下坠。遇险请使用硬件急停。
           </p>
@@ -962,7 +928,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section class="panel">
+      <section v-panel-size data-layout-id="commands" class="panel">
         <header class="panel-head">
           <span class="panel-title">快捷命令</span>
           <span class="mono muted">点击复制</span>
@@ -1011,14 +977,6 @@ onBeforeUnmount(() => {
   min-height: 28px;
   padding: 5px 10px;
   font-size: 11.5px;
-}
-
-.collapse-toggle .chevron {
-  transition: transform 160ms ease;
-}
-
-.collapse-toggle .chevron.folded {
-  transform: rotate(-90deg);
 }
 
 .runtime-body {

@@ -1,6 +1,8 @@
 import json
 
-from . import quality
+from pathlib import Path
+
+from . import history, quality
 from .dataset import dataset, split
 from .. import result
 from ..config import load
@@ -54,6 +56,8 @@ def inspect_dataset(c, ds=None, extra: dict | None = None, with_split: bool = Tr
         ),
     )
 
+    if with_split and c.dataset.root:
+        history.record({Path(ds.root): bool(report['ok'] and parts)}, 'quality', c.dataset)
     return {
         'quality': report,
         'split': parts,
@@ -72,6 +76,7 @@ def main(argv=None):
         f"episodes={report['episodes']['count']} fps={report['fps']['dataset']} "
         f"fingerprint={report['fingerprint'][:12] or '-'}"
     )
+    print('dataset cameras:', report['camera_keys'])
     for item in report['errors']:
         print(f'[error] {item}')
     for item in report['warnings']:

@@ -13,7 +13,9 @@ const stateLabels: Record<string, string> = {
   error: '异常',
 }
 
-const emit = defineEmits<{ (event: 'availability', count: number): void }>()
+const props = defineProps<{ resume?: boolean; excluded?: ReadonlySet<string>; paused?: boolean }>()
+const emit = defineEmits<{ availability: [count: number]; preview: [name: string, enabled: boolean] }>()
+let pendingResume = props.resume
 
 const info = ref<StreamInfo | null>(null)
 const live = reactive<Record<string, boolean>>({})
@@ -43,6 +45,12 @@ async function refresh() {
     const next = await api.get<StreamInfo>('/stream')
     info.value = next
     message.value = next.remote.error || ''
+    if (pendingResume && !props.paused && next.enabled && !next.occupied && views.value.length) {
+      pendingResume = false
+      for (const camera of views.value) {
+        if (!props.excluded?.has(camera.name) && !live[camera.name]) start(camera.name)
+      }
+    }
   } catch (cause) {
     message.value = errorMessage(cause)
     emit('availability', 0)
@@ -50,10 +58,12 @@ async function refresh() {
 }
 
 function toggle(name: string) {
-  if (live[name]) {
-    live[name] = false
-    return
-  }
+  emit('preview', name, !live[name])
+  if (live[name]) live[name] = false
+  else start(name)
+}
+
+function start(name: string) {
   message.value = ''
   sessions[name] = (sessions[name] ?? 0) + 1
   live[name] = true
@@ -70,6 +80,7 @@ function onLoad() {
 
 /** 停止所有预览：相机测试或开始采集前需要释放设备。 */
 function stopAll() {
+  pendingResume = false
   for (const name of Object.keys(live)) live[name] = false
 }
 
@@ -103,7 +114,7 @@ defineExpose({ stopAll, refresh })
           <button
             class="btn ghost"
             type="button"
-            :disabled="!info?.enabled"
+            :disabled="paused || !info?.enabled || info?.occupied"
             @click="toggle(item.name)"
           >
             {{ isLive(item.name) ? '停止' : '预览' }}
@@ -120,10 +131,14 @@ defineExpose({ stopAll, refresh })
             @load="onLoad"
           />
           <div v-else class="stream-placeholder">
-            <span>{{ info?.enabled ? '预览已关闭' : '视频流已禁用' }}</span>
+            <span v-if="info?.occupied">相机正在被任务使用</span>
+            <span v-else>{{ info?.enabled ? '预览已关闭' : '视频流已禁用' }}</span>
           </div>
         </div>
 
+        <p v-if="item.state === 'error' && item.message" class="error-text stream-message">
+          {{ item.message }}
+        </p>
         <div class="stream-footer">
           <span>{{ stateLabels[item.state] ?? item.state }}</span>
           <span class="mono">{{ item.frames }} 帧</span>
@@ -144,7 +159,7 @@ defineExpose({ stopAll, refresh })
 
 .stream-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
   gap: 12px;
 }
 

@@ -2,7 +2,7 @@
 
 服务默认监听 `http://127.0.0.1:8765`，所有业务接口位于 `/api`。OpenAPI 文档在 `/docs`，原始 schema 在 `/openapi.json`。
 
-当前共 **52 个 HTTP 接口 + 1 个 WebSocket**，按分组：配置、数据集、产物、任务、视频流、相机、模型检测、硬件预检、文档、遥操作、运行时与健康检查。
+接口清单以当前服务的 OpenAPI 为准。主要分组包括配置、数据集、产物、任务、视频流、相机、模型检测、硬件预检、文档、遥操作、运行时与健康检查。
 
 错误统一返回：
 
@@ -49,6 +49,8 @@
   "display": "ilbench train policy=bc train.steps=1234"
 }
 ```
+
+训练请求还会返回 `multiline`，以 Bash 续行符连接逐项转义的参数，供训练页预览和复制。
 
 ### POST /api/terminal
 
@@ -143,6 +145,14 @@
 
 ## 数据集
 
+### GET /api/dataset/available
+
+返回 `paths` 数组和按路径索引的 `entries`。每项含字符串版本号 `revision` 和 `settings`。成功的质量检查会保存 repo_id、train_fraction、val_fraction 和 split_file，仅检查完整性时设置可能为空。读取 `var/dataset-history.json`，同一路径去重、最近检查在前。项目内使用相对路径，外部导入保留绝对路径。完整性检查和带划分的质量检查写入各自结果，任一已知失败、目录缺失或文件签名变化都会隐藏该项。普通扫描和预览不写入日志。
+
+### POST /api/dataset/history/delete
+
+提交 `{"path":"data/recordings/example","revision":"从 entries 原样取得","confirm":true}`。版本过期需刷新后重试。仅删除路径日志，不删除数据集目录。repo_id 下拉历史独立保存在浏览器。
+
 ### POST /api/dataset/preview
 
 ```json
@@ -224,6 +234,8 @@
 
 ### POST /api/launch
 
+本地 `action=inference` 使用顶层 `local_mode`。默认 `offline` 回放数据集，`preview` 只读采样，`execute` 还要求布尔值 `confirm=true`。设备模式需提供 `inference.checkpoint`，与采集、遥操作和远程推理互斥。普通 overrides 不允许设置 `inference.live`、执行确认标志或 `safety.max_action_age_s`。远程沿用 `action=remote` 和 `execute_remote`。
+
 ```json
 {
   "action": "train",
@@ -263,7 +275,7 @@
 
 - `git_commit` 是启动时的 Git HEAD，无法读取时为 `null`。未提交的改动不包含在提交号中。
 - `config_hash` 是按最终命令参数解析并脱敏后的配置快照 SHA-256，包含任务专属的输出路径。
-- `dataset_fingerprint` 是启动时数据集 `meta/` 的指纹。评估任务记录 trials 文件的 SHA-256。远程推理或输入不可用时为 `null`。采集完成后的数据指纹见 `result.json` 的 `dataset.fingerprint`。
+- `dataset_fingerprint` 是启动时数据集 `meta/` 的指纹。评估任务记录 trials 文件的 SHA-256。本地设备推理、远程推理或输入不可用时为 `null`。采集完成后的数据指纹见 `result.json` 的 `dataset.fingerprint`。
 
 任务详情示例
 
@@ -302,6 +314,20 @@ event: end
 data: {"status": "completed"}
 ```
 
+### GET /api/record/settings 与 POST /api/record/settings
+
+GET 返回 `{revision, values, history: {instructions, dataset_names}}`。POST 传 `{revision, changes}`，其中 changes 是采集表单相对共享配置的完整点路径差异，例如 `{"teleop.mode":"keyboard","task.instruction":"抓取方块"}`。返回更新后的同结构数据。历史各保留最近 50 条。版本冲突返回 409，非法参数返回 400。启动任务仍需提交 overrides 并单独确认。
+
+### GET/POST /api/jobs/{id}/record 和 GET /api/jobs/{id}/frame
+
+DM 采集状态包含 `phase`、阶段标识 `token`、`cameras` 和可选的 `error`。启动后进入 active，POST 传 `{"action":"hold","token":"当前阶段标识"}`。收到 holding 后使用新标识并显式提交 `action=return`、`confirm=true`。回零途中可提交 `{"action":"cancel","token":"returning 阶段标识"}`，等待 holding 和新 token 才表示已重新保持。确认前取消无需请求。disable 无需标识，优先于其他动作。写入成功不代表设备已经完成动作，继续读取状态。disabled 表示已执行驱动失能流程，需现场核实。
+
+`frame?camera=名称` 返回录制进程最新 JPEG，不会打开相机。无匹配画面或帧已过期时返回 404。
+
+### POST /api/jobs/{id}/step
+
+仅限正在运行的 `teleop_mode=keyboard` 采集任务。请求体示例 `{"joint":0,"direction":-1}`，关节索引 0–6，方向为 ±1。命令经任务独立文件传递，超过 0.5 秒失效，成功仅表示已写入。混合模式通过下方夹爪接口步进。
+
 ### POST /api/jobs/{id}/gripper
 
 向正在运行的采集任务发送夹爪命令。服务端把命令写入该任务的 `gripper.txt`，驱动在下一帧读取，不影响 `lerobot-record` 的录制按键。
@@ -325,6 +351,14 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 ```
 
 返回 `{"ok": true, "deleted": ["..."], "skipped": [{"id": "...", "reason": "running"}]}`。运行中的任务会被跳过（`reason=running`），不存在的 id 记为 `reason=missing`；空列表返回 400，id 只允许 `[A-Za-z0-9._-]` 且解析后必须位于 `var/jobs` 内。
+
+### 独立策略服务
+
+[GPU 端部署](USAGE.md#6-远程推理)使用独立端口，以下两个接口均要求 `Authorization: Bearer <ILBENCH_REMOTE_TOKEN>`。
+
+- `GET /health` 返回 ok、policy、device、camera_keys。
+- `POST /predict` 接收 `{"observations":{"state":[0,0,0,0,0,0,0],"images":{"observation.images.front":"<base64 JPEG>"}}}`，返回 `{"action":[0,0,0,0,0,0,0]}`。状态和动作均为七个有限数值。
+- 连续任务由客户端携带 `X-Ilbench-Session` 与从 0 递增的 `X-Ilbench-Step`，第 0 帧重置策略。不传头部按独立单帧处理。服务只保留一个连续会话，过期或乱序帧返回 409。
 
 ### POST /api/inference/remote/ping
 
@@ -478,7 +512,25 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 `src/ilbench/models.py` 的 `inspect()` 给出 `ok` / `incomplete` / `missing` 三态；扫描只读项目根 `models/` 下的本地目录，不联网、不下载。
 
+### POST /api/models/open-folder
+
+仅接受 JSON 空对象 `{}`，在运行 Studio 的电脑上打开项目固定的 `models/` 目录，成功返回 `{"ok": true}`。不接受路径或查询参数。目录缺失、为符号链接或桌面文件管理器启动失败时返回 400，不创建目录、不修改模型。
+
+### POST /api/models/dependency
+
+提交 `{"base":"models/smolvla_base","dependency":"models/SmolVLM2-500M-Video-Instruct"}`，校验两个本地目录，同步更新视觉模型与分词器引用。返回规范化的绝对路径 `path` 和备份目录 `backup`，无需改动时后者为 null。详见 [模型设置](MODELS.md#32-让-smolvla-从本地加载依赖)。
+
+### POST /api/models/recommend
+
+请求示例 `{"policy":"smolvla","pretrained":"models/smolvla_base","root":"data/recordings/demo","train_fraction":0.8}`。可选的 train_fraction 仅用于估算。返回 `values`（train.* 点路径）、`summary`、`reasons` 和 `warnings`。根据当前设备可用容量、权重大小、底模学习率、策略、图像和帧数估算。不会启动训练。缺少硬件或元数据时给出降级提示。
+
+### GET /api/models/checkpoints?policy=bc
+
+返回 `{policy, candidates}`，按修改时间从新到旧排列。候选项含 name、path、status、detail 和 size_bytes。BC 使用 .pt，原生策略使用 pretrained_model/train_config.json。未通过快检的候选保留原因，不能直接选择。
+
 ### GET /api/models/scan?policy=smolvla
+
+返回的 `models_dir` 是 Studio 所在电脑上项目模型目录的绝对路径。检查结果包括权重大小 `size_bytes`。若本地权重结构正确但缺少外部视觉模型缓存，会另附 `warning`。
 
 ```json
 {
@@ -512,7 +564,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 {"policy": "smolvla", "path": "models/smolvla_base", "save": true}
 ```
 
-`path` 缺省或空串时用 `/api/models/scan` 的 `suggested`；都没有返回 400 并提示把模型放到 `models/` 下。`save=false` 只检查不写盘；`save=true` 用配置中心的 `patch()` 生成保留注释的新文本，再由 `save()` 落盘（备份到 `var/config-backups/` 并做整体校验）。`path` 可以是相对项目根的路径，也可以是绝对路径。
+`path` 缺省或空串时用 `/api/models/scan` 的 `suggested`；都没有返回 400 并提示把模型放到 `models/` 下。`save=false` 只检查不写盘；`save=true` 用配置中心的 `patch()` 生成保留注释的新文本，再由 `save()` 落盘（备份到 `var/config-backups/` 并做整体校验）。底模路径必须位于项目 models/ 下。快检未通过时不会保存。
 
 ```json
 {
@@ -607,6 +659,10 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 任何 `start` 都必须带 `confirm: true`；`execute` 只是决定是否真的打开串口驱动电机。`execute: false` 是默认的演练模式，只维护会话状态并记录动作，不打开串口、不下发电机指令。
 
+### GET/POST /api/arm/homing/settings
+
+读取保持和回零的可调参数及版本。保存传入 `{revision, changes}`，键名沿用 `teleop.*`，仅允许保持和回零白名单。与遥操作设置共用版本、空闲检查及配置校验，版本变化返回 409。参数写入 `configs/homing/default.yaml`，下次启动生效。
+
 ### GET /api/teleop/settings
 
 返回 `{revision, values}`。数值参数使用完整路径，包括 `teleoperator.freq`、`safety.follow_max_lead_rad` 和遥操作面板中的 13 项 `teleop` 参数。六轴启动越界容差仅在配置中心编辑。读取不打开设备。
@@ -647,7 +703,13 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 仅用于正在真机跟随的 `leader` 和 `hybrid` 会话，无需请求体。控制线程解除主臂映射，以从臂新鲜反馈锁定六轴和夹爪目标。成功后返回 `status` 对象，`phase` 为 `holding`。主臂通信重试耗尽或超时也会进入同样的保持流程。此时电机仍有力，主臂恢复不会自动恢复映射。
 
+### POST /api/teleop/cancel-return
+
+传入 `{started_at, generation}`，取自当前状态的 `started_at` 和 `return_generation`。只接受正在回零的同一会话及轮次。控制线程从实时反馈捕获保持位置后返回 holding，轮次递增。未确认保持时请核对状态，必要时立即失能。
+
 ### POST /api/teleop/return-zero
+
+同时传入 `generation=status.return_generation`，首轮为 0，可省略。取消后须按新轮次重新确认。
 
 仅接受真机保持状态。操作者确认回程安全后，传入布尔值 `confirm: true` 和本次 `status.started_at` 的原始数值，不得取整或复用上次会话的值。确认缺失、会话过期或重复操作均不能启动回零。
 
@@ -655,7 +717,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ### POST /api/teleop/stop
 
-停止跟随线程、尽力失能电机并断开主从臂串口，幂等。
+停止跟随线程、尽力失能电机并断开主从臂串口，幂等。设备仍在退出或从臂失能核验失败时返回 409。请读取状态中的 `disable_error` 并现场确认安全，`active=false` 仅代表软件会话结束。
 
 ```json
 {"ok": true, "active": false}
@@ -664,7 +726,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### GET /api/teleop/status
 
 ```json
-{"active": false, "phase": "idle", "mode": null, "started_at": null, "execute": false, "step": 0.02, "last_action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "last_error": null}
+{"active": false, "phase": "idle", "return_generation": 0, "disable_error": null, "mode": null, "started_at": null, "execute": false, "step": 0.02, "last_action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "last_error": null}
 ```
 
 `follow_metrics` 为最近一个完整跟随窗口的统计，约每秒更新，初始为 null。停止后保留上次结果，下次启动清空。`hz` 和 `frames` 是控制频率和帧数，`read_ms`、`send_ms` 分别是平均双臂读取、计算及发送耗时，`retries` 是本窗口主臂重试次数。按 J1–J6 排列的数组包括单步限幅次数 `step_clips`、行程限幅次数 `travel_clips`、行程内目标与实测位置的最大绝对误差 `peak_error_rad` 及实测角速度绝对峰值 `peak_speed_rad_s`。同一窗口的 `position_mean_speed_rad_s` 用相邻位置差绝对值之和除以采样时长，`feedback_mean_speed_rad_s` 为反馈角速度绝对值的时间加权均值。无有效时间间隔时两者为 null。
@@ -697,6 +759,10 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 返回后端版本 `{"version": "1.5.0"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。`pyproject.toml`、`__init__.py`、`web/package.json` 三处必须一致（`tests/server/test_version.py` 校验）。
 
+### POST /api/gpu/preview 和 /api/gpu/terminate
+
+仅限回环连接。向 preview 提交 `{}`，返回 `threshold`（MiB）、`processes`（pid、name、mib）与一次性 `ticket`。核对列表并明确确认后向 terminate 提交 `{"ticket":"上次预览返回的值","confirm":true}`。预览 60 秒后过期，新预览令旧凭据失效。后端重新核对进程身份和显存，返回已发送 SIGTERM 的 `sent` 和跳过的 `skipped` 两组 PID，不接受指定 PID。
+
 ### GET /api/runtime
 
 返回服务端解释器、Python 版本、项目根、离线状态、关键包、GPU、串口和相机配置。只做只读探测，不打开设备；`torch`/`lerobot` 缺失时对应字段为 `null`。
@@ -704,3 +770,17 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### 自定义遥操作（v1.6.0）
 
 `/api/teleop/check?mode=hybrid` 和启动请求中的 `mode: "hybrid"` 强制跳过主臂 7 号电机，不修改持久配置。`POST /api/teleop/step` 仅接受夹爪增量，例如 `{"joints":{"6":0.02}}`。正值闭合，负值张开。返回目标值，真机由跟随线程按安全限位统一下发。
+
+### 本地删除接口
+
+- `POST /api/dataset/delete` 传扫描结果中的 `path`、以 `delete_revision` 为值的 `revision` 和 `confirm: true`。仅删除项目 data 内已扫描的数据集目录及其内容。作业运行中、目录版本已变化或目标不在扫描结果时返回 409。
+- `POST /api/record/history/delete` 传 `revision`、`field`（task.instruction 或 record.dataset_name）、`value` 和 `confirm: true`。返回新的采集设置和历史。删除当前保存的名称时同时关闭续录，不删除数据集目录，不修改共享 YAML。
+
+### 布局与数据集完整性
+
+- `GET /api/layout` 读取 `web/src/layout.defaults.json`，`POST /api/layout` 提交 `{page,width,collapsed,layout:{split,tuningWidth,folded,panels:{卡片标识:{width,height}}},changes:{其他页面:布局}}`。单位为像素，分栏和卡片尺寸可省略。训练页的 tuningWidth 保存中间调参栏宽度，folded 表示调参栏是否收至顶部。仅接受已知页面和受限尺寸，合并调整过的页面，记录启动页 start 并原子替换固定文件。源码缺失、链接或不可写时返回 409。
+- `POST /api/dataset/integrity` 接受空对象，返回 `{items:[{root,status,reasons,cleanable,operation}],revision}`。状态为 complete、incomplete 或 unknown。只读检查本地 LeRobot v3 数据，不下载。
+- `POST /api/dataset/cleanup` 需要 `{revision,confirm:true}`。服务端重新核对候选集、目录身份与运行状态，变化或占用返回 409。成功返回 `{deleted:[相对路径],quarantined:{原路径:隔离路径}}`。不接受客户端指定删除路径。
+- `GET /api/stream` 的 `occupied` 表示采集或远程任务正在占用本机设备。录制期间使用作业帧接口，禁止另开本机预览。
+
+采集作业的 `GET /api/jobs/{id}/record` 在 active 时附带可选的 `progress`，包括数据集序号 episode、本次 index 与 total、stage、原生监听标志 native 和本阶段 token。序号从 1 开始。stage 为 recording、reset_pending、reset、retry_reset、retry 或 saving。向同一路径 POST next、retry、finish 时使用 progress.token，仅在可交互的录制与恢复阶段有效。控制指令 hold、return、cancel、disable 仍使用原控制协议，独立于逐条进度。

@@ -8,8 +8,8 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..deps import get_jobs, hardware_lock, require_idle_hardware
-from ..services import config_editor_service, teleop_service
-from .schemas_teleop import TeleopReturnRequest, TeleopSettingsRequest, TeleopStartRequest, TeleopStepRequest
+from ..services import arm_settings, config_editor_service, teleop_service
+from .schemas_teleop import TeleopReturnRequest, TeleopReturnSession, TeleopSettingsRequest, TeleopStartRequest, TeleopStepRequest
 
 router = APIRouter(tags=['teleop'])
 
@@ -56,14 +56,23 @@ def hold() -> dict:
 
 @router.post('/teleop/return-zero')
 def return_zero(body: TeleopReturnRequest) -> dict:
-    return teleop_service.get_session().return_zero(body.confirm, body.started_at)
+    return teleop_service.get_session().return_zero(body.confirm, body.started_at, body.generation)
+
+
+@router.post('/teleop/cancel-return')
+def cancel_return(body: TeleopReturnSession) -> dict:
+    return teleop_service.get_session().cancel_return(body.started_at, body.generation)
 
 
 @router.post('/teleop/stop')
 def stop():
     session = teleop_service.get_session()
-    session.stop()
-    return {'ok': True, 'active': session.status()['active']}
+    result = session.stop()
+    if result.get('disable_error'):
+        raise HTTPException(409, result['disable_error'])
+    if result['active']:
+        raise HTTPException(409, '设备仍在退出，请核实从臂状态')
+    return {'ok': True, 'active': False}
 
 
 @router.get('/teleop/status')
@@ -88,9 +97,23 @@ def settings() -> dict:
 
 @router.post('/teleop/settings')
 def save_settings(body: TeleopSettingsRequest, jobs=Depends(get_jobs)) -> dict:
+    return _save(body, jobs, teleop_service.settings)
+
+
+@router.get('/arm/homing/settings')
+def homing_settings() -> dict:
+    return arm_settings.homing_settings()
+
+
+@router.post('/arm/homing/settings')
+def save_homing_settings(body: TeleopSettingsRequest, jobs=Depends(get_jobs)) -> dict:
+    return _save(body, jobs, arm_settings.homing_settings)
+
+
+def _save(body, jobs, save):
     with hardware_lock:
         require_idle_hardware(jobs)
         try:
-            return teleop_service.settings(body.revision, body.changes)
+            return save(body.revision, body.changes)
         except config_editor_service.ConfigConflict as exc:
             raise HTTPException(409, '配置已变化，请重新加载参数后再修改') from exc

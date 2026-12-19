@@ -225,3 +225,12 @@ def test_record_aborts_before_subprocess_when_joint_missing(monkeypatch):
 
     assert '24V' in str(excinfo.value)
     assert runs == []
+
+
+def test_keyboard_record_preflight_skips_leader(monkeypatch):
+    checked = []
+    monkeypatch.setattr(preflight_service, 'preflight_ports', lambda config, *, sides: checked.append(sides))
+    monkeypatch.setattr(preflight_service, 'check_joint_feedback', lambda config: [])
+    result = preflight_service.preflight({'teleop.mode': 'keyboard'})
+    assert checked == [('robot',)]
+    assert 'teleoperator=' not in checks_of(result)['serial']['message']

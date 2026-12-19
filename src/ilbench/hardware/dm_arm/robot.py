@@ -12,8 +12,11 @@ from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnected
 
 from .can import ControlMode, Motor, MotorBus, MotorParam, MotorType
 from .config import DMFollowerConfig
+from .record_follow import active_follow
+from .record_keyboard import active_keyboard
 from .units import gripper_to_unit, unit_to_gripper
 from ...runtime.safety import Safety
+from ...runtime.record_session import current_session, recording_io
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,8 @@ class DMFollower(Robot):
     def __init__(self, config: DMFollowerConfig, *, follow_limits: list[float] | None = None):
         super().__init__(config)
         self.config = config
+        self.recording = current_session.get()
+        self.disable_failed = False
         self.motors = follower_motors()
         self.bus: MotorBus | None = None
         self._read_only = False
@@ -104,9 +109,11 @@ class DMFollower(Robot):
     def configure(self) -> None:
         pass
 
+    @recording_io
     def connect(self, *, read_only: bool = False) -> None:
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} already connected")
+        self.disable_failed = False
         self._read_only = read_only
         self.bus = MotorBus(self.config.port, self.config.baudrate)
         try:
@@ -155,7 +162,11 @@ class DMFollower(Robot):
         if not self.bus.change_motor_param(self.motors["gripper"], MotorParam.KP_APR, 100):
             raise RuntimeError("夹爪 KP_APR 未确认生效，请检查驱动参数与通信")
         for motor in self.motors.values():
+            if self.recording:
+                self.recording.check_start()
             self.bus.enable(motor)
+        if self.recording:
+            self.recording.check_start()
         self._home_gripper()
         self.bus.refresh_positions(self.motors)
         inactive = [f"{name}={m.status_code}" for name, m in self.motors.items() if not m.enabled]
@@ -169,12 +180,16 @@ class DMFollower(Robot):
         self.bus.control_vel(gripper, 10.0)
         deadline = time.monotonic() + 5.0
         while True:
+            if self.recording:
+                self.recording.check_start()
             self.bus.refresh_motor_status(gripper)
             if gripper.torque > 1.2:
                 self.bus.control_vel(gripper, 0.0)
                 self.bus.disable(gripper)
                 self.bus.set_zero_position(gripper)
                 time.sleep(0.2)
+                if self.recording:
+                    self.recording.check_start()
                 self.bus.enable(gripper)
                 break
             if time.monotonic() > deadline:
@@ -184,7 +199,16 @@ class DMFollower(Robot):
         if not self.bus.switch_control_mode(gripper, ControlMode.TORQUE_POS):
             raise RuntimeError("夹爪无法切换力位模式，请检查 CAN 通信")
 
+    @recording_io
     def get_observation(self) -> dict[str, Any]:
+        follow = active_follow.get()
+        if follow is not None:
+            follow.pending = None
+            follow.frame = None
+            follow.deadline = 0.0
+        keyboard = active_keyboard.get()
+        if keyboard is not None:
+            keyboard.frame = None
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected")
         observation: dict[str, Any] = {}
@@ -201,8 +225,18 @@ class DMFollower(Robot):
             observation[f"{name}.pos"] = position
             positions.append(position)
         self._current = np.asarray(positions, dtype=float)
-        for name, camera in self.cameras.items():
-            observation[name] = camera.async_read()
+        if keyboard is not None or follow is not None:
+            sampled = time.monotonic()
+        # 保持和回零只依赖关节反馈，不让相机延迟阻塞安全控制。
+        if not self.recording or not self.recording.control.busy:
+            for name, camera in self.cameras.items():
+                observation[name] = camera.async_read()
+                if self.recording and not hasattr(camera, 'read_latest'):
+                    self.recording.frames[name] = observation[name]
+        if keyboard is not None:
+            keyboard.frame = (sampled, self._current.copy(), self.safety)
+        if follow is not None:
+            follow.frame = (sampled, self, positions)
         return observation
 
     def _current_state(self) -> np.ndarray:
@@ -222,12 +256,21 @@ class DMFollower(Robot):
             self._current = np.asarray(values, dtype=float)
         return self._current
 
+    @recording_io
     def send_action(self, action: dict[str, Any], *, velocity_limit: float | None = None,
                     follow_previous: list[float] | None = None) -> dict[str, Any]:
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected")
         if self._read_only:
             raise RuntimeError("只读连接禁止下发动作")
+        follow = active_follow.get()
+        guard = self.follow_safety
+        sent_sample = None
+        if follow is not None and not (self.recording and self.recording.control.busy):
+            if time.monotonic() >= follow.deadline:
+                raise TimeoutError("主从反馈超时，已丢弃过期目标并停止跟随")
+            follow.deadline = 0.0
+            follow_previous, guard, sent_sample = follow.consume(self, action)
         velocity = self.config.joint_velocity_scaling * self.DM4340_SPEED
         if velocity_limit is not None:
             if not np.isfinite(velocity_limit) or velocity_limit <= 0:
@@ -248,12 +291,12 @@ class DMFollower(Robot):
             if follow_previous is None:
                 self.safety.check(target, current)
             else:
-                if self.follow_safety is None or velocity_limit is not None:
+                if guard is None or velocity_limit is not None:
                     raise ValueError("当前控制模式不允许扩大跟随目标距离")
                 # 两道独立校验：上一指令到本帧的步长、实测位置到目标的距离。
                 # 夹爪始终相对实测开度限幅，不参与六轴追赶。
                 self.safety.check(target, [*follow_previous[:6], current[6]])
-                self.follow_safety.check(target, current)
+                guard.check(target, current)
             goals = dict(zip(JOINT_NAMES, target.tolist()))
         self._current = np.asarray([goals[name] for name in JOINT_NAMES], dtype=float)
 
@@ -276,8 +319,11 @@ class DMFollower(Robot):
                     target,
                     velocity,
                 )
+        if sent_sample is not None:
+            follow.last_command, follow.last_sample = sent_sample
         return {f"{name}.pos": value for name, value in goals.items()}
 
+    @recording_io
     def disconnect(self) -> None:
         self._current = None
         if self.bus is not None:
@@ -286,6 +332,7 @@ class DMFollower(Robot):
                     try:
                         self.bus.disable(motor)
                     except Exception:
+                        self.disable_failed = True
                         logger.exception("failed to disable %s", motor.slave_id)
             self.bus.close()
             self.bus = None

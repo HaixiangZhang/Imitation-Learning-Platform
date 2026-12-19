@@ -44,9 +44,19 @@ def camera_devices(config) -> dict:
             f"devices={sorted(devices)}, keys={sorted(expected)}"
         )
     result = {}
+    bound = {}
     for name, device in devices.items():
         item = dict(device)
         item.setdefault("type", "opencv")
+        if item["type"] == "opencv" and item.get("index_or_path") is not None:
+            path = str(item["index_or_path"]).strip()
+            if path.isdecimal():
+                path = f"/dev/video{int(path)}"
+            if Path(path).is_absolute():
+                path = str(Path(path).resolve())
+            if path in bound:
+                raise ValueError(f"相机 {bound[path]} 和 {name} 重复绑定同一设备 {path}")
+            bound[path] = name
         for field in ("width", "height", "fps"):
             if field not in item:
                 raise ValueError(f"camera.devices.{name}.{field} is required")

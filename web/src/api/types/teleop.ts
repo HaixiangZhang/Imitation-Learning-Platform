@@ -27,6 +27,7 @@ export interface TeleopStopResult {
 }
 
 export interface TeleopStatus {
+  return_generation?: number
   active: boolean
   phase: TeleopPhase
   mode: TeleopMode | null

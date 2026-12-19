@@ -136,3 +136,121 @@ def test_clipped_boundary_passes_driver_safety_check(tmp_path):
     safety.check(clipped, current)
     with pytest.raises(ValueError, match='unsafe action'):
         safety.check(clipped + 1e-6, current)
+
+
+def test_local_bc_live_preview_and_execute(tmp_path, arm):
+    torch = pytest.importorskip('torch')
+    import numpy as np
+    from ilbench.inference import run
+    from ilbench.policies.bc.model import BC
+
+    dims = (7, 7, ['observation.images.training_camera'])
+    model = BC(*dims)
+    with torch.no_grad():
+        for p in model.parameters():
+            p.zero_()
+        model.head[-1].bias.fill_(0.04)
+    path = tmp_path / 'local.pt'
+    torch.save({'dims': dims, 'weights': model.state_dict()}, path)
+    config = config_for(tmp_path)
+    config.inference.update(checkpoint=str(path), live=True, max_steps=1)
+    frame = np.zeros((32, 32, 3), dtype=np.uint8)
+    frame[:, :, 0] = 255
+    raw = arm.get_observation()
+    arm.get_observation = lambda: {**raw, camera_name(): frame}
+    inputs = rollout_module.policy_inputs({'state': arm.state, 'images': {camera_key(): frame}}, config)
+    assert inputs[camera_key()][:, 0, 0].tolist() == [1., 0., 0.]
+    assert inputs['task'] == config.task.instruction
+    assert not run(config)['executed']
+    assert json.loads((tmp_path / 'predictions.json').read_text())['camera_aliases'] == {
+        camera_key(): 'observation.images.training_camera'}
+    assert not arm.sent and arm.disconnected
+    config.inference['execute'] = True
+    with pytest.raises(ValueError, match='confirm'):
+        run(config)
+    config.inference['confirm_execute'] = True
+    config.safety['max_action_age_s'] = 10
+    assert run(config)['executed']
+    assert arm.opened == [True, False]
+    assert list(arm.sent[0].values()) == pytest.approx([.04] * 7)
+
+
+def test_remote_loopback_protocol_and_bad_response(tmp_path, arm):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+    from ilbench.policies.remote_client import RemoteClient
+    from ilbench.remote_inference import run
+
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == '/health' else 404)
+            self.end_headers()
+
+        def do_POST(self):
+            requests.append((self.path, json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({'action': [.03] * (7 if len(requests) <= 2 else 6)}).encode())
+
+    config = config_for(tmp_path)
+    config.inference['max_steps'] = 1
+    with HTTPServer(('127.0.0.1', 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            config.remote["url"] = f'http://127.0.0.1:{server.server_port}/predict'
+            assert RemoteClient(config.remote.url).ping()['ok']
+            assert not run(config)['executed'] and not arm.sent
+            assert requests[0] == ('/predict', {'observations': {
+                'state': [0.] * 7, 'images': {camera_key(): base64.b64encode(FRAME).decode()},
+            }})
+            config.inference.update(execute=True, confirm_execute=True)
+            assert run(config)['executed']
+            with pytest.raises(ValueError, match='策略输出'):
+                run(config)
+            assert len(arm.sent) == 1 and arm.disconnected
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_discard_stale_action_and_release(tmp_path, arm, monkeypatch):
+    config = config_for(tmp_path)
+    ticks = iter([0., config.safety.max_action_age_s + 1])
+    monkeypatch.setattr(rollout_module.time, 'monotonic', lambda: next(ticks))
+    with pytest.raises(TimeoutError, match='过期'):
+        rollout(lambda obs: [.1] * 7, config, steps=1, execute=True, confirm=True)
+    assert arm.disconnected and not arm.sent
+
+
+def test_bad_feedback_never_reaches_policy(tmp_path, arm):
+    arm.state[0] = float('nan')
+    with pytest.raises(ValueError, match='非有限'):
+        rollout(lambda obs: pytest.fail('不应预测'), config_for(tmp_path), steps=1, execute=True, confirm=True)
+    assert arm.disconnected and not arm.sent
+
+
+def test_ambiguous_cameras_fail_before_connecting(tmp_path, arm):
+    def policy(obs):
+        pytest.fail('不应预测')
+    policy.camera_keys = ('observation.images.left', 'observation.images.right')
+    with pytest.raises(ValueError, match='相机键'):
+        rollout(policy, config_for(tmp_path), local=True, execute=True, confirm=True)
+    assert not arm.opened
+
+
+def test_termination_releases_arm(tmp_path, arm):
+    import signal
+    original = signal.getsignal(signal.SIGTERM)
+
+    def stop(obs):
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    config = config_for(tmp_path)
+    config.inference.update(execute=True, confirm_execute=True)
+    with pytest.raises(SystemExit) as exc:
+        rollout_module.run_live(stop, config, local=False)
+    assert exc.value.code == 143 and arm.disconnected and not arm.sent
+    assert signal.getsignal(signal.SIGTERM) == original

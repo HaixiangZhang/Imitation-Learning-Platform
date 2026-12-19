@@ -1,4 +1,5 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { loadDefaults } from './lib/layout'
+import { createRouter, createWebHistory, START_LOCATION } from 'vue-router'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -60,6 +61,15 @@ const router = createRouter({
   ],
   scrollBehavior: () => ({ top: 0 }),
 })
+
+router.beforeEach(async (to, from) => {
+  if (from !== START_LOCATION) return
+  const start = await initialLayout
+  if (to.fullPath === '/' && start && start !== '/' && router.resolve(start).matched.length) {
+    return { path: start, replace: true }
+  }
+})
+const initialLayout = loadDefaults()
 
 router.afterEach((to) => {
   document.title = `${to.meta.title ?? 'Studio'} · WorkStation`

@@ -19,7 +19,7 @@
 | 相机 | 扫描 `/dev/video*`、单帧测试、绑定/解绑写回 `configs/camera/<组>.yaml`（保留注释、备份、原子替换），绑定后预览即时刷新 |
 | 数据 | 质量报告 `quality.json`、划分 `split.json`、清单 `manifest.json`（含 fingerprint、操作者/场景/备注） |
 | 训练 | BC 独立训练器 + ACT/SmolVLA/π0.5/GR00T 原生后端；底模自动检测、「自动检测并保存」写回 `policy.pretrained` |
-| 推理 | 本地离线推理（MSE/延迟）；远程推理（HTTP 远端策略服务，ping/predict、`action=remote`），真机下发需二次确认 |
+| 推理 | 本地离线回放（MSE/延迟）、本地模型和远程 HTTP 模型实时推理，均支持只读演练与真机双重确认 |
 | 评估与记录 | 外部 trials JSON 成功率统计；五类任务统一 `result.json`；SSE 实时日志、指标图表、夹爪控制、批量删除运行记录 |
 | 环境准备 | 运行时诊断、文档阅读/编辑、快捷命令点击复制、主臂/键盘遥操作会话 |
 | 服务 | FastAPI 52 个 HTTP + 1 个 WebSocket 接口，Vue 3 前端 9 个页面 |
@@ -211,4 +211,4 @@ RobotWorkStation/
 
 ## 说明
 
-本工程默认离线运行：不自动从 Hugging Face Hub 下载模型或数据集，也不上传。默认硬件配置为 DM 单从臂 + Dynamixel 主臂，串口和相机在 `configs/robot/dm_follower.yaml`、`configs/teleoperator/dm_leader.yaml`、`configs/camera/dm_arm.yaml` 中统一管理；切回通用设备使用 `robot=default teleoperator=default camera=dual`。远程推理只把观测发给外部 HTTP 策略服务，`remote.url` 需显式填写，Web 真机下发要求 `execute_remote=true` 和 `confirm=true`，CLI 要求 `inference.execute=true` 与 `inference.confirm_execute=true`。原生模型兼容性、真实数据集和 GPU 仍需在目标环境验证。
+本工程默认离线运行：不自动从 Hugging Face Hub 下载模型或数据集，也不上传。默认硬件配置为 DM 单从臂 + Dynamixel 主臂，串口和相机在 `configs/robot/dm_follower.yaml`、`configs/teleoperator/dm_leader.yaml`、`configs/camera/dm_arm.yaml` 中统一管理；切回通用设备使用 `robot=default teleoperator=default camera=dual`。远程推理只把观测发给[独立 GPU 策略服务](docs/USAGE.md#6-远程推理)，`remote.url` 需显式填写，Web 真机下发要求 `confirm=true`，本地另需 `local_mode=execute`，远程另需 `execute_remote=true`，CLI 要求 `inference.execute=true` 与 `inference.confirm_execute=true`。原生模型兼容性、真实数据集和 GPU 仍需在目标环境验证。

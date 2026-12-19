@@ -8,6 +8,7 @@ import type { GripperCommand } from '../api/types'
 import type { JobDetailData, JobFilters, JobPage, JobResultEnvelope } from '../api/types/job'
 import { openJobStream } from '../api/stream'
 import AppIcon from '../components/AppIcon.vue'
+import DeleteButton from '../components/DeleteButton.vue'
 import JobDetail from '../components/JobDetail.vue'
 import JobList from '../components/JobList.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -39,7 +40,6 @@ const pageNumber = computed(() => pageIndex.value + 1)
 
 const checkedIds = ref<string[]>([])
 const deleting = ref(false)
-const confirmingDelete = ref(false)
 
 let closeStream: (() => void) | null = null
 let listVersion = 0
@@ -184,7 +184,6 @@ async function confirmDelete() {
     const skippedRunning = (result.skipped ?? []).some((item) => item.reason === 'running')
     if (deleted.length) toast.push('ok', `已删除 ${deleted.length} 条运行记录`)
     if (skippedRunning) toast.push('info', '运行中的任务已跳过')
-    confirmingDelete.value = false
     checkedIds.value = checkedIds.value.filter((id) => !deleted.includes(id))
     if (deleted.includes(selectedId.value)) {
       selectedId.value = ''
@@ -280,7 +279,7 @@ onUnmounted(() => {
   </PageHeader>
 
   <div class="jobs-layout">
-    <section class="panel jobs-side">
+    <section v-panel-size data-layout-id="side" class="panel jobs-side">
       <header class="panel-head">
         <span class="panel-title">任务</span>
         <span class="mono muted">{{ page.total }}</span>
@@ -302,31 +301,11 @@ onUnmounted(() => {
           @toggle-all="toggleAll"
         >
           <template #toolbar>
-            <button
-              class="btn danger delete-btn"
-              type="button"
-              :disabled="!checkedIds.length || deleting"
-              @click="confirmingDelete = true"
-            >
-              {{ deleting ? '正在删除…' : `删除选中（${checkedIds.length}）` }}
-            </button>
-            <div v-if="confirmingDelete && checkedIds.length" class="delete-confirm">
-              <span>
-                会删除 <code>var/jobs/&lt;id&gt;</code> 目录且不可恢复，确认删除
-                {{ checkedIds.length }} 条运行记录？
-              </span>
-              <button class="btn danger" type="button" :disabled="deleting" @click="confirmDelete">
-                确认删除
-              </button>
-              <button
-                class="btn ghost"
-                type="button"
-                :disabled="deleting"
-                @click="confirmingDelete = false"
-              >
-                取消
-              </button>
-            </div>
+            <DeleteButton
+              :label="`删除选中的 ${checkedIds.length} 条运行记录`"
+              :message="`永久删除选中的 ${checkedIds.length} 条运行记录及其作业目录？此操作无法撤销。`"
+              :disabled="!checkedIds.length || deleting" @confirm="confirmDelete"
+            />
           </template>
         </JobList>
       </div>
@@ -343,7 +322,7 @@ onUnmounted(() => {
       />
     </section>
 
-    <section v-else class="panel jobs-empty">
+    <section v-else v-panel-size data-layout-id="empty" class="panel jobs-empty">
       <div class="empty">
         <strong>{{ detailLoading ? '正在读取任务…' : '选择一个任务' }}</strong>
         <span>左侧列表中的运行记录会在这里展开日志、指标和输出文件。</span>
@@ -353,37 +332,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.delete-btn {
-  min-height: 28px;
-  padding: 5px 9px;
-  font-size: 11.5px;
-}
-
-.delete-confirm {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid #d9b9b0;
-  border-radius: 7px;
-  background: var(--danger-soft);
-  color: var(--danger);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-
-.delete-confirm code {
-  font-family: var(--font-mono);
-}
-
-.delete-confirm .btn {
-  min-height: 26px;
-  padding: 4px 9px;
-  font-size: 11.5px;
-}
-
 .jobs-layout {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);

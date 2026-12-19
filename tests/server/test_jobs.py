@@ -126,3 +126,31 @@ def test_metadata_without_git_and_with_trials(tmp_path, monkeypatch):
     assert data['dataset_fingerprint'] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert data['config_hash'] == metadata.launch_metadata('train', ['remote.token=placeholder'])['config_hash']
     assert data['config_hash'] != metadata.launch_metadata('train', ['train.steps=17'])['config_hash']
+
+
+def test_record_keyboard_commands_are_scoped_to_active_keyboard_jobs(tmp_path):
+    from unittest.mock import Mock
+
+    from ilbench.server.services.job_service import JobService
+
+    runner = Mock()
+    service = JobService(store=JobStore(tmp_path / 'jobs'), runner=runner)
+    for mode in ('leader', 'hybrid', 'keyboard'):
+        job = service.launch('record', overrides={'teleop.mode': mode}, confirm=True)
+        assert job['teleop_mode'] == mode
+        if mode != 'keyboard':
+            with pytest.raises(ValueError, match='仅键盘'):
+                service.keyboard_step(job['id'], 0, 1)
+    ident = job['id']
+    for joint, direction in [(7, 1), (0, 0), (True, -1)]:
+        with pytest.raises(ValueError):
+            service.keyboard_step(ident, joint, direction)
+    with pytest.raises(ValueError, match='禁止手动控制'):
+        service.keyboard_step(ident, 2, -1)
+    (service.store.folder(ident) / 'control_state.json').write_text('{"phase":"active","token":"active"}')
+    service.keyboard_step(ident, 2, -1)
+    command = json.loads((service.store.folder(ident) / 'gripper.txt').read_text())
+    assert command['joint'] == 2 and command['direction'] == -1 and command['time'] > 0
+    runner.is_active.return_value = False
+    with pytest.raises(ValueError, match='已结束'):
+        service.keyboard_step(ident, 2, 1)

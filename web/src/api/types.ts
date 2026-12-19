@@ -25,6 +25,7 @@ export interface LaunchPayload {
   overrides?: Record<string, unknown>
   trials?: string
   confirm?: boolean
+  local_mode?: 'offline' | 'preview' | 'execute'
   execute_remote?: boolean
   remote_token?: string
 }
@@ -38,6 +39,7 @@ export interface CommandPayload {
 
 export interface CommandResult {
   argv: string[]
+  multiline?: string
   display: string
 }
 
@@ -67,6 +69,7 @@ export interface DatasetPreview {
 }
 
 export interface DatasetScanEntry {
+  delete_revision?: string | null
   name: string
   path: string
   episodes: number | null
@@ -163,6 +166,7 @@ export interface StreamCamera {
 }
 
 export interface StreamInfo {
+  occupied?: boolean
   enabled: boolean
   mode: string
   transport: string

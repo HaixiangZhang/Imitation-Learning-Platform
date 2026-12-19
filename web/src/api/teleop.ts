@@ -29,8 +29,12 @@ export function holdTeleop() {
   return api.post<TeleopStatus>('/teleop/hold', undefined, { silent: true })
 }
 
-export function returnTeleopToZero(startedAt: number) {
-  return api.post<TeleopStatus>('/teleop/return-zero', { confirm: true, started_at: startedAt }, { silent: true })
+export function returnTeleopToZero(startedAt: number, generation = 0) {
+  return api.post<TeleopStatus>('/teleop/return-zero', { confirm: true, started_at: startedAt, ...(generation ? { generation } : {}) }, { silent: true })
+}
+
+export function cancelTeleopReturn(startedAt: number, generation = 0) {
+  return api.post<TeleopStatus>('/teleop/cancel-return', { started_at: startedAt, generation }, { silent: true })
 }
 
 export function stopTeleop() {

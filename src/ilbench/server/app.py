@@ -22,6 +22,7 @@ from .api import (
     routes_hardware,
     routes_inference,
     routes_jobs,
+    routes_layout,
     routes_models,
     routes_runtime,
     routes_stream,
@@ -111,6 +112,7 @@ def create_app(job_service: JobService | None = None) -> FastAPI:
     app.include_router(routes_config.router, prefix='/api')
     app.include_router(routes_data.router, prefix='/api')
     app.include_router(routes_jobs.router, prefix='/api')
+    app.include_router(routes_layout.router, prefix="/api")
     app.include_router(routes_runtime.router, prefix='/api')
     app.include_router(routes_stream.router, prefix='/api')
     app.include_router(routes_terminal.router, prefix='/api')

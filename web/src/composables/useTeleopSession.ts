@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-import { fetchTeleopStatus, holdTeleop, returnTeleopToZero, stopTeleop } from '../api/teleop'
+import { cancelTeleopReturn, fetchTeleopStatus, holdTeleop, returnTeleopToZero, stopTeleop } from '../api/teleop'
 import type { TeleopStatus } from '../api/types/teleop'
 import { errorMessage } from '../lib/format'
 
@@ -10,7 +10,7 @@ export function useTeleopSession() {
   const message = ref('')
   const unavailable = ref(false)
   const now = ref(Date.now())
-  const pending = ref<'hold' | 'return' | 'stop' | null>(null)
+  const pending = ref<'hold' | 'return' | 'cancel' | 'stop' | null>(null)
   const confirmSession = ref<number | null>(null)
   const active = computed(() => Boolean(status.value?.active))
   const holding = computed(() => active.value && status.value?.phase === 'holding')
@@ -32,7 +32,7 @@ export function useTeleopSession() {
 
   function accept(next: TeleopStatus) {
     if (disposed) return
-    if (next.phase !== 'holding' || next.started_at !== confirmSession.value) confirmSession.value = null
+    if (next.return_generation !== status.value?.return_generation || next.phase !== 'holding' || next.started_at !== confirmSession.value) confirmSession.value = null
     if (next.phase !== status.value?.phase || next.started_at !== status.value?.started_at) {
       message.value = active.value && status.value?.execute && !next.active
         ? '真机会话已结束，请现场确认从臂失能状态。'
@@ -67,8 +67,9 @@ export function useTeleopSession() {
     accept(next)
   }
 
-  async function command(action: 'hold' | 'return' | 'stop') {
+  async function command(action: 'hold' | 'return' | 'cancel' | 'stop') {
     if (!active.value || pending.value === 'stop' || (action !== 'stop' && pending.value)) return
+    if (action === 'cancel' && (!returning.value || !status.value?.started_at)) return
     if (action === 'hold' && !canHold.value) return
     const session = confirmSession.value
     if (action === 'return' && (!canReturn.value || session === null || session !== status.value?.started_at)) return
@@ -81,13 +82,16 @@ export function useTeleopSession() {
       if (action === 'stop') {
         await stopTeleop()
       } else {
-        const next = action === 'hold' ? await holdTeleop() : await returnTeleopToZero(session!)
+        const round = status.value?.return_generation
+        const next = action === 'hold' ? await holdTeleop()
+          : action === 'cancel' ? await cancelTeleopReturn(status.value!.started_at!, round)
+          : await returnTeleopToZero(session!, round)
         if (id === generation) accept(next)
       }
     } catch (cause) {
       if (id !== generation) return
       unavailable.value = true
-      error.value = ({ hold: '解除跟随失败', return: '回零请求失败', stop: '停止失败' })[action] + '：' + errorMessage(cause)
+      error.value = ({ hold: '解除跟随失败', return: '回零请求失败', cancel: '取消回零失败', stop: '停止失败' })[action] + '：' + errorMessage(cause)
     } finally {
       if (id === generation) {
         if (action === 'stop') {

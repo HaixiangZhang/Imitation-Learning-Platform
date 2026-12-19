@@ -1,18 +1,14 @@
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 from .config import load
 from .hub import local_path
-from .paths import PROJECT_ROOT
+from .model_scan import WEIGHTS as WEIGHT_FILES, dependency_warning, is_smolvlm, model_size, resume_size
+from .paths import PROJECT_ROOT, VAR_DIR
 
-WEIGHT_FILES = (
-    'model.safetensors',
-    'pytorch_model.bin',
-    'model.safetensors.index.json',
-    'pytorch_model.bin.index.json',
-)
 HUB_ID = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
 MODELS_DIR = 'models'
 # 微调需要本地底模的策略 -> 约定的默认目录；不需要底模的策略映射为 None。
@@ -24,7 +20,7 @@ EXPECTED_PRETRAINED = {
     'smolvla': 'models/smolvla_base',
 }
 # lerobot 会把缓存写在 models/lerobot，不是可用的模型目录。
-SKIP_DIRS = frozenset({'lerobot'})
+SKIP_DIRS = frozenset({'lerobot', 'hub'})
 
 
 def inspect(name, value, local_roots=()):
@@ -50,6 +46,52 @@ def inspect(name, value, local_roots=()):
     if missing:
         return {'name': name, 'path': str(path), 'status': 'incomplete', 'detail': '目录缺少: ' + ', '.join(missing)}
     return {'name': name, 'path': str(path), 'status': 'ok', 'detail': '本地模型目录包含 config.json 与权重'}
+
+
+def _checked(name, path, check):
+    item = {'name': name, 'path': str(path), 'size_bytes': 0}
+    try:
+        item['size_bytes'] = check()
+    except FileNotFoundError as exc:
+        return {**item, 'status': 'missing', 'detail': str(exc)}
+    except (ValueError, OSError, RuntimeError, OverflowError) as exc:
+        return {**item, 'status': 'incomplete', 'detail': str(exc)}
+    message = '检查点结构通过快检' if name == 'train.resume' else '本地模型目录包含 config.json 与权重'
+    return {**item, 'status': 'ok', 'detail': message}
+
+
+def inspect_pretrained(policy: str, value, root=None) -> dict:
+    base = Path(root) if root is not None else PROJECT_ROOT
+    folder = base / MODELS_DIR
+    path = _resolve(value, base)
+
+    def check():
+        if (not path.is_relative_to(folder) or folder.is_symlink()
+                or not path.resolve().is_relative_to(folder.resolve())):
+            raise ValueError('底模必须位于项目 models/ 目录中')
+        parts = path.relative_to(folder).parts
+        if not parts or any(_skip(part) or folder.joinpath(*parts[:i]).is_symlink()
+                            for i, part in enumerate(parts, 1)):
+            raise ValueError('请选择 models/ 下的模型子目录')
+        if not path.exists():
+            raise FileNotFoundError('本地路径不存在，请检查 models/ 下的底模目录')
+        return model_size(path, policy)
+
+    result = _checked('policy.pretrained', path, check)
+    if result['status'] == 'ok' and policy == 'smolvla':
+        try:
+            warning = dependency_warning(path, folder)
+        except (OSError, ValueError, RuntimeError):
+            warning = '无法核对视觉语言模型的离线缓存'
+        if warning:
+            result['warning'] = warning
+            result['detail'] += '。' + warning
+    return result
+
+
+def inspect_resume(policy: str, value, root=None) -> dict:
+    path = _resolve(value, root if root is not None else PROJECT_ROOT)
+    return _checked('train.resume', path, lambda: resume_size(path, policy))
 
 
 FIELDS = {
@@ -79,26 +121,29 @@ def _relative(path: Path, root) -> str:
         return str(path)
 
 
-def _candidates(root) -> list[dict]:
+def _candidates(root, policy) -> list[dict]:
     """列出 models/ 下可用的模型目录；目录不存在时返回空列表。"""
     folder = Path(root) / MODELS_DIR
-    if not folder.is_dir():
+    if folder.is_symlink() or not folder.is_dir():
         return []
     found = []
     for path in sorted(folder.iterdir(), key=lambda item: item.name):
         if not path.is_dir() or _skip(path.name):
             continue
-        item = inspect(path.name, path)
+        if policy == 'smolvla' and is_smolvlm(path):
+            # 配套视觉语言模型不参与策略底模选择。
+            continue
+        item = inspect_pretrained(policy, path, root)
         if item['status'] not in {'ok', 'incomplete'}:
             continue
-        found.append({**item, 'path': _relative(path, root)})
+        found.append({**item, 'name': path.name, 'path': _relative(path, root)})
     return found
 
 
-def _suggested(policy: str, pretrained: str, configured, expected, candidates, root) -> str | None:
+def _suggested(policy: str, pretrained: str, configured, expected, candidates) -> str | None:
     if configured is not None and configured['status'] == 'ok':
         return pretrained
-    if expected and inspect(expected, _resolve(expected, root))['status'] == 'ok':
+    if expected and any(item['path'] == expected and item['status'] == 'ok' for item in candidates):
         return expected
     matches = [item for item in candidates if item['status'] == 'ok' and policy.lower() in item['name'].lower()]
     if len(matches) == 1:
@@ -114,16 +159,52 @@ def scan(policy_name, pretrained=None, root=None) -> dict:
     base = Path(root) if root is not None else PROJECT_ROOT
     expected = EXPECTED_PRETRAINED[name]
     value = '' if pretrained is None else str(pretrained).strip()
-    configured = inspect('policy.pretrained', _resolve(value, base), (MODELS_DIR,)) if value else None
-    candidates = _candidates(base)
+    configured = inspect_pretrained(name, value, base) if value else None
+    candidates = _candidates(base, name)
     return {
         'policy': name,
         'expected': expected,
-        'suggested': _suggested(name, value, configured, expected, candidates, base),
+        'suggested': _suggested(name, value, configured, expected, candidates),
         'configured': configured,
         'candidates': candidates,
         'needs_pretrained': expected is not None,
     }
+
+
+def checkpoints(policy: str, root=None, var_dir=None) -> dict:
+    """仅查找训练输出与权重目录，不跟随 last 等链接，也不扫描数据集和标定缓存。"""
+    if policy not in EXPECTED_PRETRAINED:
+        raise ValueError(f'未知策略：{policy}')
+    base = Path(root) if root is not None else PROJECT_ROOT
+    var = base / 'var' if root is not None else VAR_DIR
+    if var_dir is not None:
+        var = Path(var_dir)
+    folders = [base / name for name in ('models', 'weights', 'checkpoints', 'outputs')]
+    if not var.is_symlink():
+        folders.extend(var / name for name in ('jobs', 'outputs', 'weights', 'checkpoints'))
+    found = []
+    for folder in folders:
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        for current, dirs, files in os.walk(folder):
+            here = Path(current)
+            dirs[:] = [name for name in dirs if not _skip(name) and not (here / name).is_symlink()]
+            if policy == 'bc':
+                targets = [here / name for name in files if name.endswith('.pt') and not name.startswith('.')]
+            elif here.name == 'pretrained_model':
+                targets = [here / 'train_config.json']
+            else:
+                continue
+            for path in targets:
+                item = inspect_resume(policy, path, base)
+                try:
+                    modified = path.lstat().st_mtime_ns
+                except OSError:
+                    modified = 0
+                label = path.name if policy == 'bc' else here.parent.name
+                found.append((modified, {**item, 'name': label, 'path': _relative(path, base)}))
+    found.sort(key=lambda row: (-row[0], row[1]['path']))
+    return {'policy': policy, 'candidates': [item for _, item in found]}
 
 
 def check(c, mode=None):
@@ -132,7 +213,14 @@ def check(c, mode=None):
     for group in (('train', 'infer') if mode is None else (mode,)):
         for name, get in FIELDS[group].items():
             value = get(c)
-            if value:
+            if not value:
+                continue
+            if name == 'policy.pretrained':
+                if not c.train.resume:
+                    checks.append(inspect_pretrained(c.policy.name, value))
+            elif name == 'train.resume':
+                checks.append(inspect_resume(c.policy.name, value))
+            else:
                 checks.append(inspect(name, value, roots))
     return {'ok': all(x['status'] == 'ok' for x in checks), 'checks': checks}
 

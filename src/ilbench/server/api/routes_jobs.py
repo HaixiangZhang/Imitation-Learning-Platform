@@ -1,15 +1,16 @@
 import asyncio
 import json
+import shlex
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
-from ..deps import get_jobs, get_stream, hardware_lock, require_idle_hardware
+from ..deps import dataset_lock, get_jobs, get_stream, hardware_lock, require_idle_hardware
 from ..jobs.logs import LogReader, file_size, metrics
 from ...paths import resolve_path
-from ..services.job_service import JobService, build_command, open_terminal
+from ..services.job_service import JobService, build_command, inference_flags, open_terminal
 from ...stream.service import StreamService
-from .schemas import CommandRequest, DeleteJobsRequest, GripperRequest, LaunchRequest, StopRequest
+from .schemas import CommandRequest, DeleteJobsRequest, GripperRequest, LaunchRequest, RecordControlRequest, RecordStepRequest, StopRequest
 from .schemas_jobs import JobDetailResponse, JobPage, JobResultResponse, JobSummary
 
 router = APIRouter(tags=['jobs'])
@@ -58,19 +59,19 @@ def launch(
     service: JobService = Depends(get_jobs),
     stream: StreamService = Depends(get_stream),
 ):
-    if body.execute_remote and (body.action != 'remote' or not body.confirm):
-        raise ValueError('远程真机执行需要 action=remote 和 confirm=true')
+    inference_flags(body.action, body.local_mode, body.execute_remote, body.confirm)
     if body.remote_token is not None and body.action != 'remote':
         raise ValueError('仅 remote 任务可传 remote_token')
     args = (body.action, body.policy, body.overrides, body.trials, body.confirm)
-    if body.action not in ('record', 'remote'):
-        return service.launch(*args)
-    with hardware_lock:
+    if body.action not in ('record', 'remote') and body.local_mode == 'offline':
+        with dataset_lock:
+            return service.launch(*args)
+    with dataset_lock, hardware_lock:
         service.check_launch(*args)
         require_idle_hardware(service)
         stream.stop()
         return service.launch(
-            *args, execute_remote=body.execute_remote,
+            *args, execute_remote=body.execute_remote, local_mode=body.local_mode,
             remote_token=body.remote_token.get_secret_value() if body.remote_token is not None else None,
         )
 
@@ -78,7 +79,11 @@ def launch(
 @router.post('/command')
 def command(body: CommandRequest):
     argv, display = build_command(body.action, body.policy, body.overrides, body.trials)
-    return {'argv': argv, 'display': display}
+    result = {'argv': argv, 'display': display}
+    if body.action == 'train':
+        continuation = ' ' + chr(92) + '\n  '
+        result['multiline'] = continuation.join(['ilbench train', *map(shlex.quote, argv[4:])])
+    return result
 
 
 @router.post('/terminal')
@@ -101,10 +106,43 @@ def stop_job(ident: str, service: JobService = Depends(get_jobs)):
     return stop(StopRequest(id=ident), service)
 
 
+@router.get('/jobs/{ident}/record')
+def record_state(ident: str, service: JobService = Depends(get_jobs)):
+    try:
+        return service.record_state(ident)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'job not found') from exc
+
+
+@router.post('/jobs/{ident}/record')
+def record_control(ident: str, body: RecordControlRequest, service: JobService = Depends(get_jobs)):
+    try:
+        return service.control_record(ident, body.action, body.token, body.confirm)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'job not found') from exc
+
+
+@router.get('/jobs/{ident}/frame')
+def record_frame(ident: str, camera: str, service: JobService = Depends(get_jobs)):
+    try:
+        data = service.record_frame(ident, camera)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, '暂无实时采集帧') from exc
+    return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
+
+
 @router.post('/jobs/{ident}/gripper')
 def gripper(ident: str, body: GripperRequest, service: JobService = Depends(get_jobs)):
     try:
         return service.set_gripper(ident, body.command)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'job not found') from exc
+
+
+@router.post('/jobs/{ident}/step')
+def record_step(ident: str, body: RecordStepRequest, service: JobService = Depends(get_jobs)):
+    try:
+        return service.keyboard_step(ident, body.joint, body.direction)
     except FileNotFoundError as exc:
         raise HTTPException(404, 'job not found') from exc
 

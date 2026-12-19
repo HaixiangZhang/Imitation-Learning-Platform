@@ -535,3 +535,9 @@ python -m ilbench.evaluate --policy act --checkpoint PATH --episodes 30 --execut
 - SmolVLA base checkpoint: https://huggingface.co/lerobot/smolvla_base
 - SmolVLA paper: https://arxiv.org/abs/2506.01844
 - ACT paper: https://arxiv.org/abs/2304.13705
+
+### DM 机械臂控制边界
+
+- `hardware/dm_arm/homing.py` 提供 `validate_hold_config`、`HoldControl.capture/step/cancel_return` 和 `disable/verify_disconnect`。保持、六轴回零、到位判定和失能核验由环境准备、采集和复位工具共用。参数源为 `configs/homing/default.yaml`，由 teleop 组合进原有命名空间。
+- `following.py` 实现绝对跟随和逐帧限幅，`motion_safety.py` 校验读数和主从映射，`diagnostics.py` 执行只读检查。采集适配器负责 LeRobot 帧序，遥操作会话负责控制线程。
+- `server/services/arm_settings.py` 统一参数版本和保存校验。HTTP 层只向当前设备持有者提交命令。采集使用阶段 token，遥操作使用会话时间和回零轮次。取消后重新读取反馈并保持，旧确认失效。失能优先，不能通过取消恢复跟随。

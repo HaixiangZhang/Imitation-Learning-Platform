@@ -11,6 +11,7 @@ async function mockStudio(page: Page) {
     const path = url.pathname
     calls.push(path + url.search)
     const data: Record<string, unknown> = {
+      '/api/layout': { start: '/', width: 232, collapsed: false, pages: {} },
       '/api/health': { ok: true },
       '/api/version': {},
       '/api/policies': ['bc'],
@@ -115,7 +116,9 @@ test('remote motion requires both confirmations and uses dedicated fields', asyn
   await mockStudio(page)
   await page.goto('/inference')
   await page.getByRole('button', { name: '远程推理', exact: true }).click()
-  await page.getByPlaceholder('http://192.168.1.20:9000/predict').fill('http://fake/predict')
+  await page.getByText('2 · 从工作站连接').click()
+  await page.getByRole('button', { name: '填入隧道地址' }).click()
+  await expect(page.getByPlaceholder('http://127.0.0.1:9000/predict')).toHaveValue('http://127.0.0.1:9000/predict')
   await page.locator('input[type=password]').fill('test-only')
   await page.getByLabel('真机推理（把动作下发给从臂）').check()
   await expect(page.getByRole('button', { name: /开始远程推理/ })).toBeDisabled()
@@ -176,6 +179,7 @@ test('live hybrid detaches before a separately confirmed return, and stop interr
   await mockStudio(page)
   const calls: string[] = []
   const started = 1797498116.3550465
+  let round = 0
   let phase = 'following'
   await page.route('**/api/teleop/**', route => {
     const req = route.request()
@@ -187,11 +191,16 @@ test('live hybrid detaches before a separately confirmed return, and stop interr
       phase = 'holding'
     }
     if (action === 'return-zero') {
-      expect(req.postDataJSON()).toEqual({ confirm: true, started_at: started })
+      expect(req.postDataJSON()).toEqual({ confirm: true, started_at: started, ...(round ? { generation: round } : {}) })
       phase = 'returning'
     }
+    if (action === 'cancel-return') {
+      expect(req.postDataJSON()).toEqual({ started_at: started, generation: round })
+      round++
+      phase = 'holding'
+    }
     if (action === 'stop') phase = 'idle'
-    return route.fulfill({ json: { phase, active: phase !== 'idle', started_at: started,
+    return route.fulfill({ json: { phase, return_generation: round, active: phase !== 'idle', started_at: started,
       follow_metrics: { hz: 49.8, frames: 50, read_ms: 14, send_ms: 0.4, retries: 0,
         step_clips: [2, 0, 1, 0, 0, 0], travel_clips: [0, 0, 0, 0, 0, 0],
         peak_error_rad: [0.12, 0, 0.13, 0, 0, 0], peak_speed_rad_s: [1, 0, 2, 0, 0, 0] },
@@ -212,9 +221,14 @@ test('live hybrid detaches before a separately confirmed return, and stop interr
   await page.getByRole('button', { name: '确认路径安全，开始回零' }).click()
   await expect(page.getByText('正在回零', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '回零并失能' })).toHaveCount(0)
+  await page.getByRole('button', { name: '取消回零' }).click()
+  await expect(page.getByText('已解除跟随 · 从臂保持当前位置')).toBeVisible()
+  await page.getByRole('button', { name: '回零并失能' }).click()
+  await page.getByRole('button', { name: '确认路径安全，开始回零' }).click()
+  await expect(page.getByText('正在回零', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '立即停止并失能' }).click()
   await expect(page.getByRole('button', { name: '开始（演练）' })).toBeVisible()
-  expect(calls).toEqual(['hold', 'return-zero', 'stop'])
+  expect(calls).toEqual(['hold', 'return-zero', 'cancel-return', 'return-zero', 'stop'])
 })
 
 test('lost leader never triggers return and stale confirmations cannot authorize another session', async ({ page }) => {
@@ -318,4 +332,52 @@ test('idle teleop edits speed without changing follow frequency and resets confi
   await expect(confirm).not.toBeChecked()
   await expect(speed).toHaveValue('0.3')
   await expect(page.getByLabel('跟随频率')).toHaveValue('50')
+})
+
+test('recording hides policy and only accepts focused keyboard steps', async ({ page }) => {
+  await mockStudio(page)
+  const job = { ...jobs[1], action: 'record', teleop_mode: 'keyboard', status: 'running', gripper: 'gripper.txt' }
+  await page.route('**/api/jobs?*', route => route.fulfill({ json: { items: [job], total: 1, limit: 20, offset: 0 } }))
+  await page.route('**/api/detail?id=latest', route => route.fulfill({ json: {
+    job, log: '', log_size: 0, metrics: [], artifacts: [],
+  } }))
+  await page.route('**/api/jobs/latest/record', route => route.fulfill({ json: {
+    phase: 'active', token: 'current', cameras: [],
+  } }))
+  const steps: unknown[] = []
+  await page.route('**/api/jobs/latest/step', route => {
+    steps.push(route.request().postDataJSON())
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/jobs?id=latest')
+  for (const selector of ['.job-title', '.detail-title']) {
+    await expect(page.locator(selector)).toHaveText('数据采集')
+  }
+  await page.keyboard.press('a')
+  await page.locator('.record-keys').click()
+  await page.keyboard.press('d')
+  await expect.poll(() => steps).toEqual([{ joint: 2, direction: 1 }])
+})
+
+test('本地设备推理默认只读，切换模式或更换模型清除确认', async ({ page }) => {
+  await mockStudio(page)
+  await page.goto('/inference')
+  await expect(page.getByText('开始离线回放')).toBeVisible()
+  await page.getByLabel(/接入从臂和相机/).check()
+  await expect(page.getByText('开始本地推理（只读）')).toBeVisible()
+  await page.getByLabel('真机推理（把动作下发给从臂）').check()
+  const confirm = page.getByLabel('我确认现场安全，允许驱动真实机械臂')
+  await confirm.check()
+  await page.getByLabel(/Checkpoint 路径/).fill('models/bc.pt')
+  await expect(confirm).not.toBeChecked()
+  await expect(page.getByRole('button', { name: /开始本地推理/ })).toBeDisabled()
+  await page.getByRole('button', { name: '远程推理', exact: true }).click()
+  await expect(page.getByText('远程推理使用说明')).toBeVisible()
+  await expect(page.getByLabel('真机推理（把动作下发给从臂）')).not.toBeChecked()
+  await page.getByRole('button', { name: '本地推理', exact: true }).click()
+  await page.getByLabel('真机推理（把动作下发给从臂）').check()
+  await confirm.check()
+  const start = page.waitForRequest('**/api/launch')
+  await page.getByRole('button', { name: '开始本地推理（真机）' }).click()
+  expect((await start).postDataJSON()).toMatchObject({ action: 'inference', confirm: true, local_mode: 'execute' })
 })

@@ -52,6 +52,7 @@ class FakeFollower:
         self.motors = {name: SimpleNamespace(enabled=True, status_code=1, velocity=0.0) for name in teleop_session.JOINT_NAMES}
         self.actions = []
         self.disconnected = False
+        self.is_connected = True
 
     def get_observation(self):
         return dict(self.observation)
@@ -63,6 +64,9 @@ class FakeFollower:
 
     def disconnect(self):
         self.disconnected = True
+        self.is_connected = False
+        for motor in self.motors.values():
+            motor.enabled = False
 
 
 def wait_actions(follower, count):
@@ -823,3 +827,33 @@ def test_shared_startup_tolerance(index, side, sign, distance, allowed):
     else:
         with pytest.raises(ValueError, match='超出安全范围'):
             teleop.check_alignment(mapped, current, c.safety, teleop.startup_limit(c))
+
+
+def test_cancel_return_requires_new_confirm_generation(client, session, live_fakes):
+    _, follower = live_fakes
+    session.start('hybrid', execute=True, confirm=True)
+    session.settings()['return_speed_rad_s'] = 0.01
+    session.hold()
+    body = {'started_at': session.started_at}
+    cancel = '/api/teleop/cancel-return'
+    assert client.post(cancel, json=body).status_code == 400
+    session.return_zero(True, session.started_at)
+    assert client.post(cancel, json={'started_at': session.started_at - 1}).status_code == 400
+    held = client.post(cancel, json=body).json()
+    assert held['phase'] == 'holding' and held['return_generation'] == 1
+    assert held['last_action'][0] > 0 and not follower.disconnected
+    with pytest.raises(ValueError):
+        session.return_zero(True, session.started_at)
+    session.return_zero(True, session.started_at, 1)
+    assert client.post(cancel, json=body).status_code == 400
+    assert client.post(cancel, json={**body, 'generation': 1}).json()['return_generation'] == 2
+
+
+def test_stop_does_not_claim_success_when_disable_unverified(client, session, live_fakes):
+    _, follower = live_fakes
+    session.start('hybrid', execute=True, confirm=True)
+    follower.disable_failed = True
+    response = client.post('/api/teleop/stop')
+    assert response.status_code == 409
+    assert '未确认失能' in session.status()['disable_error']
+    assert not session.active

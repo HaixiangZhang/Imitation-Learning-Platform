@@ -12,6 +12,8 @@ from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnected
 
 from .config import DMLeaderConfig
 from .feedback import LeaderReader
+from .record_follow import RecordFollow, active_follow
+from .record_keyboard import MAX_AGE_S, read_command
 from .units import leader_angles
 
 logger = logging.getLogger(__name__)
@@ -49,8 +51,9 @@ class DMLeader(Teleoperator):
         )
         self._verified = False
         self._gripper_cmd = 0.0
+        self._follow = None
         self._key_listener = None
-        self._gripper_file_state: tuple[int, int] | None = None
+        self._gripper_file_state: tuple[int, int, int] | None = None
 
     @property
     def action_features(self) -> dict[str, type]:
@@ -76,6 +79,11 @@ class DMLeader(Teleoperator):
     def connect(self, calibrate: bool = False, *, reader: LeaderReader | None = None) -> None:
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} already connected")
+        if self.config.record_caps is not None:
+            if active_follow.get() is not None:
+                raise DeviceAlreadyConnectedError("已有主臂采集会话")
+            self._follow = RecordFollow(self.config)
+            reader = self._follow.reader
         self._verified = False
         try:
             self.bus.connect(handshake=False)
@@ -87,6 +95,11 @@ class DMLeader(Teleoperator):
                 reader.read(self._read_positions)
             self._verified = True
             self.configure()
+            if self._follow is not None:
+                if not self.config.has_gripper and self.config.gripper_command_file:
+                    message = read_command(Path(self.config.gripper_command_file), None)
+                    self._gripper_file_state = message[0] if message else None
+                active_follow.set(self._follow)
             if self.config.keyboard_gripper:
                 self._start_keyboard_gripper()
         except BaseException as exc:
@@ -142,6 +155,11 @@ class DMLeader(Teleoperator):
     def get_action(self) -> dict[str, float]:
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected")
+        if self._follow is not None:
+            return self._follow.action(self)
+        return self._mapped_action()
+
+    def _mapped_action(self) -> dict[str, float]:
         start = time.perf_counter()
         raw = self._read_positions()
         action = {f"joint_{i}.pos": q for i, q in enumerate(leader_angles(raw, self.config), 1)}
@@ -160,6 +178,9 @@ class DMLeader(Teleoperator):
         raise NotImplementedError("DM leader does not support force feedback yet")
 
     def disconnect(self) -> None:
+        if self._follow is not None:
+            self._follow.close()
+            self._follow = None
         if self._key_listener is not None:
             try:
                 self._key_listener.stop()
@@ -211,19 +232,21 @@ class DMLeader(Teleoperator):
             return
         path = Path(value)
         try:
-            stat = path.stat()
-        except FileNotFoundError:
-            return
-        state = (stat.st_mtime_ns, stat.st_size)
-        if state == self._gripper_file_state:
-            return
-        self._gripper_file_state = state
-        try:
-            command = path.read_text().strip().lower()
+            message = read_command(path, self._gripper_file_state)
+            if message is None:
+                return
+            self._gripper_file_state, command, stamp = message
+            command = command.lower()
         except OSError as exc:
             logger.warning("Failed to read gripper command file %s: %s", path, exc)
             return
-        if command == "open":
+        step = self.config.gripper_step
+        if step is not None and command in ("open", "close", "toggle"):
+            if not 0 <= time.time() - stamp <= MAX_AGE_S:
+                return
+            opening = command == "open" or (command == "toggle" and self._gripper_cmd >= 0.5)
+            self._gripper_cmd = min(1.0, max(0.0, self._gripper_cmd + (-step if opening else step)))
+        elif command == "open":
             self._gripper_cmd = 0.0
         elif command == "close":
             self._gripper_cmd = 1.0

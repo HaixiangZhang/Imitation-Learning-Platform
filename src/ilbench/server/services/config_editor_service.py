@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ...config import source
-from ...config.loader import validate
+from ...config.loader import merge_fields, validate
 from ...config.snapshot import redact, secret_key
 from ...paths import CONFIG_DIR, VAR_DIR
 from .config_service import PROTECTED, PROTECTED_PREFIXES
@@ -123,15 +123,20 @@ def _compose(policy: str, drafts: dict[str, str]):
             if not isinstance(entry, dict):
                 continue
             for child, child_name in entry.items():
-                child_key = child.split('@')[0].strip('/')
+                child_key, _, package = child.strip('/').partition('@')
+                _check_group(child_key)
                 _check_group(child_name)
-                children.append((child_key, f'{child_key}/{child_name}.yaml'))
-        for child_key, child_rel in children:
-            child_data = _read(child_rel, drafts)
-            config[child_key] = _plain(child_data)
-            _put(entries, (child_key, child_rel, child_data, False))
+                children.append((child_key, f'{child_key}/{child_name}.yaml', package))
         config[key] = _plain(data)
         _put(entries, (key, rel, data, False))
+        for child_key, child_rel, package in children:
+            child_data = _read(child_rel, drafts)
+            if package == '_here_':
+                merge_fields(config[key], _plain(child_data))
+                entries.append((key, child_rel, child_data, False))
+                continue
+            config[child_key] = _plain(child_data)
+            _put(entries, (child_key, child_rel, child_data, False))
     return config, entries
 
 
@@ -140,6 +145,11 @@ def _plain(value):
         return {key: _plain(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_plain(item) for item in value]
+    # ruamel 的数值子类带有原始格式，运行时安全校验使用原生 Python 数值。
+    if isinstance(value, float):
+        return float(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return int(value)
     return value
 
 
@@ -313,23 +323,27 @@ def _locate(text: str, parts: list[str]) -> tuple[int, int]:
 
 
 def _backup(entries) -> Path:
+    return backup_files(entries, CONFIG_DIR, BACKUP_DIR)
+
+
+def backup_files(entries, root: Path, backup_dir: Path) -> Path:
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-    folder = BACKUP_DIR / stamp
+    folder = backup_dir / stamp
     suffix = 1
     while folder.exists():
-        folder = BACKUP_DIR / f'{stamp}-{suffix}'
+        folder = backup_dir / f'{stamp}-{suffix}'
         suffix += 1
     for rel, _ in entries:
         target = folder / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(CONFIG_DIR / rel, target)
+        shutil.copy2(root / rel, target)
     return folder
 
 
-def _stage(rel: str, content: str) -> Path:
+def _stage(root: Path, rel: str, content: str) -> Path:
     """把内容写入目标同目录的临时文件，沿用原文件权限，返回临时文件路径。"""
-    target = CONFIG_DIR / rel
-    handle, temp = tempfile.mkstemp(dir=target.parent, prefix='.config-', suffix='.yaml')
+    target = root / rel
+    handle, temp = tempfile.mkstemp(dir=target.parent, prefix='.config-', suffix=target.suffix)
     path = Path(temp)
     try:
         with os.fdopen(handle, 'w', encoding='utf-8') as stream:
@@ -378,29 +392,29 @@ def _prepare(policy: str, files) -> tuple[list[tuple[str, str]], dict[str, str],
     if conflicts:
         raise ConfigConflict(conflicts)
     config, _ = _compose(policy, dict(entries))
-    for key in ('execute', 'confirm_execute'):
+    for key in ('live', 'execute', 'confirm_execute'):
         if config['inference'].get(key) is not previous['inference'].get(key):
             raise ValueError('Protected field: inference.' + key)
     validate(config)
     return entries, originals, config
 
 
-def _commit(entries, originals) -> Path:
+def commit_files(entries, originals, root: Path, backup_dir: Path | None = None) -> Path:
     """两阶段写入：全部临时文件就绪并备份后逐个替换；失败时清理临时文件并回滚已替换文件。"""
     staged: list[tuple[Path, str]] = []
     replaced: list[str] = []
     try:
         for rel, content in entries:
-            staged.append((_stage(rel, content), rel))
-        backup = _backup(entries)
+            staged.append((_stage(root, rel, content), rel))
+        backup = _backup(entries) if backup_dir is None else backup_files(entries, root, backup_dir)
         for temp, rel in staged:
-            os.replace(temp, CONFIG_DIR / rel)
+            os.replace(temp, root / rel)
             replaced.append(rel)
     except BaseException:
         for temp, _ in staged:
             _discard(temp)
         for rel in reversed(replaced):
-            os.replace(_stage(rel, originals[rel]), CONFIG_DIR / rel)
+            os.replace(_stage(root, rel, originals[rel]), root / rel)
         raise
     return backup
 
@@ -410,7 +424,7 @@ def save(policy: str, files) -> dict:
         raise ValueError('没有需要保存的文件')
     with SAVE_LOCK:
         entries, originals, config = _prepare(policy, files)
-        backup = _commit(entries, originals)
+        backup = commit_files(entries, originals, CONFIG_DIR)
     return {
         'policy': policy,
         'config': config,

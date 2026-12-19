@@ -166,3 +166,34 @@ def test_remote_dry_run_and_protected_fields(tmp_path):
     job = client.post('/api/launch', json=body).json()
     assert 'inference.execute=false' in job['command']
     assert 'inference.confirm_execute=false' in job['command']
+
+
+def test_local_live_launch_and_hardware_lock(tmp_path):
+    from unittest.mock import Mock
+    from ilbench.config import load
+    from ilbench.server.deps import get_stream
+
+    runner = Mock()
+    runner.is_active.return_value = True
+    service = JobService(store=JobStore(tmp_path / 'jobs'), runner=runner)
+    app = create_app(service)
+    stream = Mock()
+    app.dependency_overrides[get_stream] = lambda: stream
+    client = TestClient(app, base_url=BASE_URL)
+    body = {'action': 'inference', 'local_mode': 'execute', 'overrides': {'inference.checkpoint': 'test.pt'}}
+    assert client.post('/api/launch', json=body).status_code == 400
+    assert client.post('/api/launch', json={**body, 'confirm': 'yes'}).status_code == 422
+    assert client.post('/api/launch', json={**body, 'action': 'remote', 'confirm': True}).status_code == 400
+    for key in ('inference.live', '+inference.execute', 'inference.confirm_execute'):
+        assert client.post('/api/launch', json={'action': 'inference', 'overrides': {key: True}}).status_code == 400
+    stream.stop.assert_not_called()
+    for mode in ('offline', 'preview', 'execute'):
+        job = client.post('/api/launch', json={**body, 'local_mode': mode, 'confirm': True}).json()
+        flags = load(job['command'][4:]).inference
+        assert flags.live == (mode != 'offline')
+        assert flags.execute == flags.confirm_execute == (mode == 'execute')
+        if flags.live:
+            assert client.post('/api/launch', json={**body, 'confirm': True}).status_code == 409
+        job['status'] = 'completed'
+        service.store.write(job)
+    assert stream.stop.call_count == 2

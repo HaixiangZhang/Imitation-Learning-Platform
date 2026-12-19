@@ -58,7 +58,7 @@ def _check(name: str, ok: bool, message: str, missing: list[str] | None = None) 
 
 def _ports(config) -> list[str]:
     ports = []
-    for label in ('robot', 'teleoperator'):
+    for label in (('robot',) if config.teleop.mode == 'keyboard' else ('robot', 'teleoperator')):
         group = config.get(label) or {}
         port = (group.get('args') or {}).get('port')
         if port:
@@ -83,7 +83,10 @@ def _serial(config) -> dict:
     if plugin_for(config) != DEFAULT_PLUGIN:
         return _check('serial', True, '非 DM 硬件，串口预检由 LeRobot 自行校验')
     try:
-        preflight_ports(config)
+        if config.teleop.mode == 'keyboard':
+            preflight_ports(config, sides=('robot',))
+        else:
+            preflight_ports(config)
     except Exception as exc:
         return _check('serial', False, str(exc))
     ports = _ports(config)

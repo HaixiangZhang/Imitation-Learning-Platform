@@ -27,7 +27,7 @@ async function start() {
   </PageHeader>
 
   <div class="experiment-layout">
-    <section class="panel">
+    <section v-panel-size data-layout-id="input" class="panel">
       <header class="panel-head">
         <span class="panel-title">评估输入</span>
         <span class="tag" data-kind="shared">真实结果</span>
@@ -56,7 +56,7 @@ async function start() {
     </section>
 
     <aside class="experiment-aside">
-      <section class="panel">
+      <section v-panel-size data-layout-id="format" class="panel">
         <header class="panel-head"><span class="panel-title">输入格式</span></header>
         <div class="panel-body">
           <pre class="code-block">[

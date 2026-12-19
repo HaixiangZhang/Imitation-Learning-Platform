@@ -57,6 +57,31 @@ def test_quality_report_passes_for_clean_dataset(tmp_path):
     assert report["fingerprint"]
 
 
+def test_quality_uses_recorded_camera_names_and_order_without_changing_devices(tmp_path):
+    config = make_config(tmp_path)
+    original = json.dumps(config.camera)
+    ds = FakeDataset(tmp_path)
+    ds.features = {
+        "observation.images.USB Camera": {"dtype": "video", "info": {"video.fps": 30}},
+        "observation.state": {"dtype": "float32"},
+        "observation.images.aux": {"dtype": "image"},
+    }
+    report = quality.report(config, ds)
+    assert report["ok"] and not report["warnings"]
+    assert report["camera_keys"] == ["observation.images.USB Camera", "observation.images.aux"]
+    assert report["fps"]["cameras"] == {"USB Camera": 30, "aux": 30}
+    assert quality.manifest(config, report)["dataset"]["camera_keys"] == report["camera_keys"]
+    assert json.dumps(config.camera) == original
+
+
+def test_quality_rejects_missing_visual_features_even_when_name_matches(tmp_path):
+    ds = FakeDataset(tmp_path)
+    ds.features = {CAMERA_KEY: {"dtype": "float32"}}
+    report = quality.report(make_config(tmp_path), ds)
+    assert not report["ok"]
+    assert any("缺少相机" in error for error in report["errors"])
+
+
 def test_quality_report_flags_short_episode_and_nan(tmp_path):
     root = tmp_path / "dataset"
     (root / "meta").mkdir(parents=True)
@@ -105,6 +130,8 @@ def test_inspect_writes_quality_split_and_manifest(tmp_path, monkeypatch):
         lambda ds, c: {"train": [0], "val": [1], "test": [1]},
     )
 
+    from ilbench.data import history
+    monkeypatch.setattr('ilbench.paths.VAR_DIR', tmp_path / 'var')
     result = inspect_dataset(
         make_config(tmp_path),
         ds=FakeDataset(root),
@@ -119,11 +146,14 @@ def test_inspect_writes_quality_split_and_manifest(tmp_path, monkeypatch):
     assert manifest["split"]["train"] == [0]
     assert manifest["quality"]["ok"] is True
     assert result["split_error"] is None
+    assert history.available() == [str(root)]
 
 
 def test_inspect_keeps_quality_when_split_fails(tmp_path, monkeypatch):
     root = tmp_path / "dataset"
     (root / "meta").mkdir(parents=True)
+
+    monkeypatch.setattr('ilbench.paths.VAR_DIR', tmp_path / 'var')
 
     def broken(ds, c):
         raise ValueError("not enough episodes for split")

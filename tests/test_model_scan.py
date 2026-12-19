@@ -1,0 +1,141 @@
+"""模型和断点快检只读本地临时文件。"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from ilbench import models
+from ilbench.config import load
+
+
+def tensor(path: Path) -> bytes:
+    header = b'{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}'.ljust(64)
+    data = len(header).to_bytes(8, 'little') + header + bytes(4)
+    path.write_bytes(data)
+    return data
+
+
+def model(folder: Path):
+    folder.mkdir(parents=True)
+    (folder / 'config.json').write_text('{"type":"smolvla"}')
+    tensor(folder / 'model.safetensors')
+
+
+def test_structure_and_types(tmp_path):
+    folder = tmp_path / 'models/smolvla_base'
+    model(folder)
+    assert models.scan('smolvla', root=tmp_path)['suggested'] == 'models/smolvla_base'
+    assert not models.scan('pi05', root=tmp_path)['suggested']
+    assert models.inspect_pretrained('pi05', folder, tmp_path)['status'] == 'incomplete'
+    (folder / 'policy_preprocessor.json').write_text('{"steps":[{"state_file":"missing.safetensors"}]}')
+    assert 'missing.safetensors' in models.inspect_pretrained('smolvla', folder, tmp_path)['detail']
+    (folder / 'config.json').write_text('not json')
+    assert 'config.json' in models.inspect_pretrained('smolvla', folder, tmp_path)['detail']
+
+
+def test_weight_index_and_truncation(tmp_path):
+    folder = tmp_path / 'models/vla'
+    model(folder)
+    shard = folder / 'part.safetensors'
+    (folder / 'model.safetensors').rename(shard)
+    index = folder / 'model.safetensors.index.json'
+    for ref in ('../part.safetensors', 'absent.safetensors', '/tmp/bad'):
+        index.write_text(json.dumps({'weight_map': {'w': ref}}))
+        assert models.inspect_pretrained('smolvla', folder, tmp_path)['status'] == 'incomplete'
+    index.write_text(json.dumps({'weight_map': {'other': shard.name}}))
+    assert '张量' in models.inspect_pretrained('smolvla', folder, tmp_path)['detail']
+    index.write_text(json.dumps({'weight_map': {'w': shard.name}}))
+    assert models.inspect_pretrained('smolvla', folder, tmp_path)['size_bytes'] == shard.stat().st_size
+    shard.write_bytes(shard.read_bytes()[:-1])
+    assert '截断' in models.inspect_pretrained('smolvla', folder, tmp_path)['detail']
+
+
+def test_no_link_escape(tmp_path):
+    outside = tmp_path / 'outside'
+    model(outside)
+    (tmp_path / 'models').mkdir()
+    link = tmp_path / 'models/foreign'
+    link.symlink_to(outside, target_is_directory=True)
+    assert models.inspect_pretrained('smolvla', link, tmp_path)['status'] == 'incomplete'
+    (tmp_path / 'weights').symlink_to(outside, target_is_directory=True)
+    (outside / 'bc.pt').write_bytes(b'x')
+    assert not models.checkpoints('bc', tmp_path)['candidates']
+
+
+def test_bc_checkpoint_structure_without_loading(tmp_path, monkeypatch):
+    import torch
+
+    path = tmp_path / 'var/outputs/run/bc.pt'
+    path.parent.mkdir(parents=True)
+    monkeypatch.setattr(torch, 'load', lambda *args, **kwargs: pytest.fail('must not load weights'))
+    torch.save({'weights': torch.ones(1), 'dims': (), 'optimizer': {}, 'step': 8, 'split': {}}, path)
+    [item] = models.checkpoints('bc', tmp_path)['candidates']
+    assert item['status'] == 'ok' and item['path'] == 'var/outputs/run/bc.pt'
+    torch.save({'weights': torch.ones(1)}, path)
+    assert models.inspect_resume('bc', path)['status'] == 'incomplete'
+
+
+def test_native_resume_validates_training_state_and_policy(tmp_path):
+    run = tmp_path / 'var/jobs/id/output/native/checkpoints/00010'
+    folder, state = run / 'pretrained_model', run / 'training_state'
+    model(folder)
+    config = folder / 'train_config.json'
+    config.write_text('{"policy":{"type":"smolvla"},"scheduler":{"type":"cosine"}}')
+    state.mkdir()
+    (state / 'training_step.json').write_text('{"step":10}')
+    (state / 'optimizer_param_groups.json').write_text('[{"params":[1]}]')
+    tensor(state / 'optimizer_state.safetensors')
+    tensor(state / 'rng_state.safetensors')
+    assert 'scheduler_state' in models.inspect_resume('smolvla', config)['detail']
+    (state / 'scheduler_state.json').write_text('{"last_epoch":10}')
+    (run.parent / 'last').symlink_to(run, target_is_directory=True)
+    [item] = models.checkpoints('smolvla', tmp_path)['candidates']
+    assert item['status'] == 'ok' and item['path'] == config.relative_to(tmp_path).as_posix()
+    assert models.inspect_resume('pi05', config)['status'] == 'incomplete'
+    c = load(['policy=smolvla', 'policy.pretrained=models/missing', f'train.resume={config}'])
+    models.require(c, 'train')
+    (state / 'rng_state.safetensors').unlink()
+    with pytest.raises(ValueError, match='rng_state'):
+        models.require(c, 'train')
+
+
+def test_smolvlm_external_cache_warning_is_separate_from_weights(tmp_path, monkeypatch):
+    folder = tmp_path / 'models/smolvla_base'
+    model(folder)
+    (folder / 'config.json').write_text('{"type":"smolvla","vlm_model_name":"org/vision"}')
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+    item = models.inspect_pretrained('smolvla', folder, tmp_path)
+    assert item['status'] == 'ok' and 'org/vision' in item['warning']
+    repo = tmp_path / 'hub/models--org--vision'
+    (repo / 'refs').mkdir(parents=True)
+    (repo / 'refs/main').write_text('abcd')
+    snapshot = repo / 'snapshots/abcd'
+    model(snapshot)
+    for name in ['tokenizer.json', 'preprocessor_config.json']:
+        (snapshot / name).write_text('{}')
+    assert 'warning' not in models.inspect_pretrained('smolvla', folder, tmp_path)
+
+
+def test_smolvlm_sibling_is_dependency_not_policy(tmp_path, monkeypatch):
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'empty'))
+    base = tmp_path / 'models/smolvla_base'
+    vision = tmp_path / 'models/vision'
+    model(base)
+    model(vision)
+    (vision / 'config.json').write_text('{"model_type":"smolvlm"}')
+    for name in ('tokenizer.json', 'preprocessor_config.json'):
+        (vision / name).write_text('{}')
+
+    def configure(vlm, tokenizer):
+        (base / 'config.json').write_text(json.dumps({'type': 'smolvla', 'vlm_model_name': vlm}))
+        (base / 'policy_preprocessor.json').write_text(json.dumps({'steps': [
+            {'registry_name': 'tokenizer_processor', 'config': {'tokenizer_name': tokenizer}},
+        ]}))
+        [candidate] = models.scan('smolvla', root=tmp_path)['candidates']
+        assert candidate['path'] == 'models/smolvla_base'
+        return candidate.get('warning', '')
+
+    assert '已发现 models/vision' in configure('org/vision', 'org/vision')
+    assert 'tokenizer_name' in configure('models/vision', 'org/vision')
+    assert not configure('models/vision', 'models/vision')

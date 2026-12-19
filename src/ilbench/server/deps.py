@@ -9,13 +9,20 @@ from ..stream.service import StreamService
 
 # Serialize device acquisition across the Web control entry points.
 hardware_lock = Lock()
+# 删除数据集和启动作业不能交错，停止/失能无需此锁。
+dataset_lock = Lock()
+_stream_lock = Lock()
+
+
+def uses_hardware(job: dict) -> bool:
+    return job['action'] in ('record', 'remote') or job.get('local_mode') in ('preview', 'execute')
 
 
 def require_idle_hardware(jobs: JobService) -> None:
     if teleop_service.get_session().active or any(
-        job['action'] in ('record', 'remote') for job in jobs.list(status='running')
+        uses_hardware(job) for job in jobs.list(status='running')
     ):
-        raise HTTPException(409, '请先停止遥操作、采集或远程推理')
+        raise HTTPException(409, '请先停止遥操作、采集或设备推理')
 
 
 def get_jobs(request: Request) -> JobService:
@@ -23,8 +30,9 @@ def get_jobs(request: Request) -> JobService:
 
 
 def get_stream(request: Request) -> StreamService:
-    service = getattr(request.app.state, 'stream', None)
-    if service is None:
-        service = StreamService.from_project_config()
-        request.app.state.stream = service
-    return service
+    with _stream_lock:
+        service = getattr(request.app.state, 'stream', None)
+        if service is None:
+            service = StreamService.from_project_config()
+            request.app.state.stream = service
+        return service

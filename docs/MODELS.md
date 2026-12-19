@@ -1,10 +1,12 @@
 # 模型下载与使用教程
 
-本文说明如何把本地模型放到项目根目录的 `models/`，如何让训练和推理引用这些模型，以及从模型准备到离线推理的完整操作流程。命令均在项目根目录执行。
+所有命令都在项目根目录执行。首次使用请按 [USAGE.md](USAGE.md) 第 1 节准备环境。
+
+**已经有 `models/smolvla_base/`，但提示缺少 SmolVLM2？** 在「模型训练 → 底模路径」展开「模型目录结构建议」，点击「打开文件夹」查看运行 Studio 的电脑上的 `models/`。若两个目录已并列存在，直接按第 3.2 节核对两处引用，无需重命名或重新下载。缺少 SmolVLM2 时才执行第 3.1 节第二条命令。
 
 ## 1. 模型存放位置
 
-所有模型统一放在项目根目录的 `models/` 下。相对路径由 `src/ilbench/paths.py` 解析，永远以项目根目录为基准，与当前工作目录无关。
+训练底模放在项目根目录的 `models/` 下。项目配置中的相对路径以项目根目录为基准。
 
 ```text
 RobotWorkStation/
@@ -13,8 +15,11 @@ RobotWorkStation/
     │   ├── config.json
     │   ├── model.safetensors
     │   └── ...
+    ├── SmolVLM2-500M-Video-Instruct/  # SmolVLA 的视觉语言模型、处理器和分词器
     ├── pi05_base/
     ├── GR00T-N1.5-3B/
+    ├── GR00T-N1.7-3B/        # 仅备料，工作台尚无 N1.7 策略
+    ├── hub/                   # Hugging Face 分词器和处理器缓存
     └── lerobot/               # LeRobot 本地缓存与标定，不是模型权重
 ```
 
@@ -22,197 +27,133 @@ RobotWorkStation/
 
 - 一个模型一个子目录，目录名使用简单的英文、数字、下划线或短横线，不要有空格和中文。
 - 模型目录必须包含 `config.json`，以及至少一个权重文件：`model.safetensors`、`pytorch_model.bin`，或分片权重索引 `model.safetensors.index.json` / `pytorch_model.bin.index.json`。
-- 单文件 checkpoint（例如 BC 的 `bc.pt`）也可以直接放在 `models/` 或任意本地路径，检查逻辑只要求文件存在。
+- 单文件 checkpoint（例如 BC 的 `bc.pt`）也可以直接放在 `models/` 或任意本地路径，续训检查会读取归档结构和必需字段。
 - `models/lerobot/` 是 LeRobot 的本地缓存和机械臂标定目录（`models/lerobot/calibration`）。不要删除或移动，它和模型权重无关。
 - `models/` 已写入 `.gitignore`，不会被提交。不要把模型放进 `data/` 或 `var/`。
 
-## 2. 为什么必须手动下载
+## 2. 离线运行约定
 
-`configs/hub/default.yaml` 默认：
+`configs/hub/default.yaml` 默认设置 `offline: true` 和 `cache_dir: models`。工作台不会自动补下载缺失的模型或数据集。原生训练和采集均关闭上传。请先在联网机器准备文件，再将 `policy.pretrained` 和 `inference.checkpoint` 指向本地路径。
 
-```yaml
-offline: true
-cache_dir: models
-```
-
-程序启动时会调用 `src/ilbench/hub.py`，在导入 `huggingface_hub` / `lerobot` 之前设置离线变量；未显式设置 `HF_HOME` 时，默认指向 `models`：
-
-```text
-HF_HUB_OFFLINE=1
-HF_DATASETS_OFFLINE=1
-TRANSFORMERS_OFFLINE=1
-HF_HOME=models
-```
-
-因此：
-
-- 工作台和 `ilbench` 命令不会自动从 Hugging Face Hub 下载模型或数据集。
-- 原生训练固定带 `--policy.push_to_hub=false`，采集固定带 `--dataset.push_to_hub=false`，不会上传。
-- 下载必须在命令行手动完成，再把配置指向本地目录。
-- 配置里的 `policy.pretrained`、`inference.checkpoint` 应填写本地路径，不要填写 `org/repo` 形式的 Hub 仓库 ID。
+SmolVLA 的策略权重和视觉语言模型分属两个仓库。下载工具只获取指定仓库的文件，不会跟着配置中的模型 ID 下载另一个仓库。当前底模设置了 `load_vlm_weights: true`，因此离线运行还需要 SmolVLM2 的权重、配置、图像处理器和分词器。
 
 ## 3. 下载模型
 
-### 3.1 准备 Hugging Face CLI
+### 3.1 从魔搭社区下载 SmolVLA 和 SmolVLM2
 
-在项目使用的 conda 环境中安装或升级 Hugging Face CLI：
+激活项目环境 `conda activate lerobot`。如果没有 `modelscope` 命令，先执行 `python -m pip install modelscope`。
 
-```bash
-conda activate lerobot
-pip install -U "huggingface_hub[cli]"
-huggingface-cli --help
-```
+**第一次下载**需要下面两个仓库。已有其中一个时，只下载缺少的那个。
 
-较新版本也提供新的 `hf` 命令，两种写法等价：
-
-```bash
-hf download --help
-```
-
-### 3.2 从 Hugging Face 下载
-
-通用格式：
-
-```bash
-huggingface-cli download <仓库ID> --local-dir models/<模型目录名>
-```
-
-SmolVLA 底模（配置默认引用这个目录）：
-
-```bash
-huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base
-```
-
-π0.5 底模：
-
-```bash
-huggingface-cli download lerobot/pi05_base --local-dir models/pi05_base
-```
-
-GR00T N1.5：
-
-```bash
-huggingface-cli download nvidia/GR00T-N1.5-3B --local-dir models/GR00T-N1.5-3B
-```
-
-说明：
-
-- 以上仓库 ID 是配置注释中的示例，官方发布名称可能调整。下载前先在 Hugging Face 对应页面确认仓库 ID；若不同，替换命令中的仓库 ID 和 `--local-dir` 目录名，并同步修改配置。
-- 部分模型（例如 NVIDIA 系列）需要先在模型页面接受许可，并执行 `huggingface-cli login` 登录后再下载。
-- BC 和 ACT 默认从零训练，`policy.pretrained: null`，不需要下载预训练权重。ACT 如要微调，再按同样方式下载并填写本地目录。
-- 模型体积从数 GB 到数十 GB，下载前确认磁盘空间。
-
-### 3.3 从魔搭 ModelScope 下载
-
-ModelScope 是国内可直连的模型社区，网络通常比 Hugging Face 稳定。下载的是同一套 Hugging Face 格式权重，放回 `models/` 后用法完全一致。
-
-安装 ModelScope CLI：
-
-```bash
-conda activate lerobot
-pip install -U modelscope
-modelscope --help
-```
-
-在 <https://modelscope.cn/models?name=smolvla> 搜索模型，打开模型页，复制页面上显示的模型 ID。当前已验证存在以下镜像：
-
-| 模型 | ModelScope 模型 ID | 本地目录 |
-|---|---|---|
-| SmolVLA 底模 | `lerobot/smolvla_base` | `models/smolvla_base` |
-| π0.5 底模 | `lerobot/pi05_base` | `models/pi05_base` |
-
-下载 SmolVLA：
+1. [SmolVLA 策略底模](https://modelscope.cn/models/lerobot/smolvla_base)
 
 ```bash
 modelscope download --model lerobot/smolvla_base --local_dir models/smolvla_base
 ```
 
-下载 π0.5：
+2. [SmolVLM2-500M-Video-Instruct 视觉语言模型](https://modelscope.cn/models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct)
 
 ```bash
-modelscope download --model lerobot/pi05_base --local_dir models/pi05_base
+modelscope download --model HuggingFaceTB/SmolVLM2-500M-Video-Instruct \
+  --local_dir models/SmolVLM2-500M-Video-Instruct
 ```
 
-需要登录的模型先获取 SDK 令牌（<https://modelscope.cn/my/myaccesstoken>），再执行：
+### 3.2 让 SmolVLA 从本地加载依赖
+
+在「模型训练 → 底模路径 → 模型目录结构建议」核对工作站上的实际目录。两个文件夹应直接放在同一个 `models/` 下。以下只列关键文件，保留下载的其他文件。
+
+```text
+models/
+├── smolvla_base/                    ← 在训练页选择这个目录
+│   ├── config.json                  ← 修改 vlm_model_name
+│   ├── policy_preprocessor.json     ← 修改 tokenizer_name
+│   └── model.safetensors
+└── SmolVLM2-500M-Video-Instruct/    ← 两处字段都指向这个目录
+    ├── config.json
+    ├── tokenizer.json
+    ├── preprocessor_config.json
+    └── model.safetensors
+```
+
+1. 在训练页选择 `smolvla`，点「扫描底模」并选择 `models/smolvla_base`。初次进入时路径留空。
+2. 展开「模型目录结构建议」，在「配套模型路径」点击「填入建议路径」，或填写项目 `models/` 下实际的 SmolVLM2 目录。两个模型都须是该目录的直接子目录，不能是符号链接。
+3. 点「保存配套路径」。工作台先检查模型、权重、分词器与图像处理器，再备份有变化的 JSON 到 `var/model-backups/<底模目录名>/`，把下表两处引用同步改成绝对路径，并重新扫描。迁移到另一台电脑后请按新位置重新保存。
+
+「保存底模路径」单独写入策略 YAML。要手动编辑 JSON 时，保留其他字段和 `load_vlm_weights` 的原值。
+
+| 文件 | 要修改的字段 | 用途 |
+|---|---|---|
+| `config.json` | 顶层 `vlm_model_name` | 加载视觉语言模型和图像处理器 |
+| `policy_preprocessor.json` | `steps` 中 `registry_name` 为 `tokenizer_processor` 的步骤下的 `config.tokenizer_name` | 加载任务指令分词器 |
+
+从项目根目录启动工作台和训练命令时，两处也可统一填写相对路径 `models/SmolVLM2-500M-Video-Instruct`。**训练底模路径仍然是 `models/smolvla_base`**。
+
+若已有完整的 Hugging Face 离线缓存，可保留原仓库 ID。项目默认在 `models/hub/` 查找缓存，设置过 `HF_HOME` 或 `HF_HUB_CACHE` 时需核对实际位置。魔搭的 `--local_dir` 不会自动生成这套缓存结构。
+
+### 3.3 π0.5、GR00T N1.5 和 N1.7 的离线依赖
+
+BC 和 ACT 默认从零训练。下列命令按需选择，已有策略权重时跳过各组第一条下载命令。**完整策略权重通常已含骨干参数**，下表列出 LeRobot 加载时仍需单独读取的资源。
+
+| 策略 | 额外准备 | 当前项目支持范围 |
+|---|---|---|
+| π0.5 | PaliGemma 分词器 | 有 `pi05` 配置，需单独验证训练 |
+| GR00T N1.5 | Eagle 处理器和分词器 | 有 `groot_n15` 配置，LeRobot 0.6.0 已移除 N1.5 支持 |
+| GR00T N1.7 | Cosmos-Reason2-2B 分词器、图像和视频处理器 | LeRobot 0.6.0 支持，工作台尚未注册 N1.7，不能套用 N1.5 配置 |
+
+在联网机器的项目根目录使用 [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/en/guides/cli)。先在模型页接受所需许可，受限仓库用 `hf auth login` 登录。仅在下载终端解除离线限制。按仓库 ID 加载的依赖使用 `--cache-dir`，不能用普通同名文件夹代替缓存。
 
 ```bash
-modelscope login --token <你的SDK令牌>
+unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
+CACHE="${HF_HUB_CACHE:-${HUGGINGFACE_HUB_CACHE:-${HF_HOME:-$PWD/models}/hub}}"
+LEROBOT_CACHE="${HF_LEROBOT_HOME:-${HF_HOME:-$PWD/models}/lerobot}"
 ```
 
-也可以用 Python SDK 下载：
+#### π0.5
+
+[策略预处理配置](https://huggingface.co/lerobot/pi05_base/blob/main/policy_preprocessor.json) 引用 [google/paligemma-3b-pt-224](https://huggingface.co/google/paligemma-3b-pt-224)。加载该策略只需额外缓存分词器及相关配置，无需另下载整套 PaliGemma 权重。
 
 ```bash
-python - <<'PY'
-from modelscope import snapshot_download
-
-snapshot_download('lerobot/smolvla_base', local_dir='models/smolvla_base')
-PY
+hf download lerobot/pi05_base --local-dir models/pi05_base
+hf download google/paligemma-3b-pt-224 --cache-dir "$CACHE" \
+  --include 'tokenizer*' --include '*.model' --include '*.json'
 ```
 
-注意：
+#### GR00T N1.5
 
-- ModelScope 的目录参数是 `--local_dir`（下划线），Hugging Face 是 `--local-dir`（短横线），不要混用。
-- 下载目录会额外出现 `configuration.json`、`.gitattributes` 等文件，属于魔搭元数据，不影响 LeRobot 读取；关键仍是 `config.json` 和 `model.safetensors`。
-- 当前 ModelScope 未找到 `nvidia/GR00T-N1.5-3B` 的镜像，GR00T 请走 3.4 的 Hugging Face 镜像路线。
-- ModelScope 镜像可能滞后于 Hugging Face 官方仓库；需要固定某次发布时，以官方 revision 为准。
-- 下载中断后重新执行同一条命令即可续传。
-
-### 3.4 国内网络加速（Hugging Face 镜像）
-
-无法直连 Hugging Face 时，临时使用镜像下载：
+使用单独的兼容环境（如 LeRobot 0.5.1），不要覆盖当前环境。[旧版处理器](https://github.com/huggingface/lerobot/blob/v0.5.1/src/lerobot/policies/groot/processor_groot.py) 在 `HF_LEROBOT_HOME` 下按仓库 ID 寻找 [Eagle 资源](https://huggingface.co/lerobot/eagle2hg-processor-groot-n1p5)。默认路径里连续两层 `lerobot` 是预期结构。模型实现代码由对应版本的 LeRobot 提供。
 
 ```bash
-HF_ENDPOINT=https://hf-mirror.com huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base
+hf download nvidia/GR00T-N1.5-3B --local-dir models/GR00T-N1.5-3B
+hf download lerobot/eagle2hg-processor-groot-n1p5 \
+  --local-dir "$LEROBOT_CACHE/lerobot/eagle2hg-processor-groot-n1p5"
 ```
 
-当前 shell 长期生效：
+#### GR00T N1.7
+
+以下命令仅用于准备 [N1.7 权重](https://huggingface.co/nvidia/GR00T-N1.7-3B) 和 [Cosmos 处理器](https://huggingface.co/nvidia/Cosmos-Reason2-2B/tree/main)。本机 LeRobot 0.6.0 从完整 N1.7 checkpoint 恢复时默认不单独加载骨干权重。若单独初始化骨干并启用 `load_backbone_weights=True`，再去掉第二条命令的 `--include` 限制下载完整 Cosmos。
 
 ```bash
-export HF_ENDPOINT=https://hf-mirror.com
+hf download nvidia/GR00T-N1.7-3B --local-dir models/GR00T-N1.7-3B
+hf download nvidia/Cosmos-Reason2-2B --cache-dir "$CACHE" \
+  --include '*.json' --include '*.jinja' --include '*.txt' --include '*.model'
 ```
 
-镜像只影响下载过程。程序运行时的离线设置由 `hub.py` 强制生效，不需要额外配置。
+迁移时同时复制所选策略目录及对应缓存，保留缓存内部的相对符号链接和 `blobs/`、`refs/`、`snapshots/`。离线端若自定义了缓存环境变量，应指向迁移后的位置。底模快检不验证这些外部处理器能否加载，正式训练前需在对应版本环境离线试加载。
 
-### 3.5 断点续传与失败重试
+### 3.4 拷贝到离线机器
 
-下载中断后，原样重新执行同一条命令即可续传，已完成的文件不会重复下载。失败时优先检查：
-
-- 网络或镜像是否可达；
-- 是否需要登录或接受模型许可；
-- 磁盘剩余空间是否足够；
-- `models/<目录名>` 是否残留不完整文件，必要时删除该目录后重新下载。
-
-### 3.6 离线机器拷贝
-
-在可联网机器上完成下载后，把目录打包拷贝到目标机器：
+使用第 3.2 节的相对路径时，两个目录可以一起迁移。先在联网机器的项目根目录打包，`-h` 会把符号链接指向的实际文件打进归档。
 
 ```bash
-tar czf smolvla_base.tar.gz -C models smolvla_base
+tar -chzf smolvla-offline.tar.gz -C models smolvla_base SmolVLM2-500M-Video-Instruct
 ```
 
-目标机器项目根目录解压：
+将归档复制到目标机器的项目根目录，确认同名目录中没有需要保留的修改，再解压并执行第 5 节检查。
 
 ```bash
 mkdir -p models
-tar xzf smolvla_base.tar.gz -C models
+tar -xzf smolvla-offline.tar.gz -C models
 ```
-
-如果打包前发现文件是指向 `~/.cache/huggingface` 的符号链接，先复制为实体文件再打包：
-
-```bash
-cp -rL models/smolvla_base models/smolvla_base_real
-mv models/smolvla_base_real models/smolvla_base
-```
-
-### 3.7 检查下载结果
-
-仓库没有额外的下载检查脚本，用项目自带的模型检查即可（只读本地目录、不联网）：
-
-```bash
-python -m ilbench.models policy=smolvla
-```
-
-输出以 `[ok]` / `[missing]` / `[incomplete]` 标注每个路径，全部通过时退出码为 `0`，否则为 `1`。工作台「模型训练」页右侧的「底模状态」用的是同一套检查（`GET /api/models/scan`）；「自动检测并保存」会调用 `POST /api/models/apply` 把路径写回 `configs/policy/<policy>.yaml`。
 
 ## 4. 在配置中引用本地模型
 
@@ -221,181 +162,28 @@ python -m ilbench.models policy=smolvla
 | 训练底模 / 微调起点 | `policy.pretrained` | `configs/policy/<policy>.yaml` | `models/smolvla_base` |
 | 离线推理 / 评估 | `inference.checkpoint` | `configs/inference/<policy>.yaml` | `models/smolvla_base` 或训练输出目录 |
 
-当前默认值：
+SmolVLA 默认使用 `models/smolvla_base`。其他策略的 `policy.pretrained` 默认为 `null`。命令行覆盖只对当次运行生效。要长期使用某个底模，在工作台「模型训练」页点击「保存底模路径」，或在配置中心编辑相应 YAML。推理时在「Checkpoint 路径」填写训练输出目录中的 `pretrained_model/` 或 BC 的 `bc.pt`。
 
-- `configs/policy/smolvla.yaml`：`pretrained: models/smolvla_base`
-- `configs/policy/pi05.yaml`：`pretrained: null`，微调前必须填写本地底模目录
-- `configs/policy/groot_n15.yaml`：`pretrained: null`，微调前必须填写本地底模目录
-- `configs/policy/bc.yaml`、`configs/policy/act.yaml`：`pretrained: null`，从零训练
+## 5. 检查底模和外部依赖
 
-修改配置，或只在单次命令中覆盖：
+检查当前配置使用的底模、续训文件及推理 checkpoint，未配置的路径会跳过。
 
 ```bash
-python -m ilbench.train policy=smolvla policy.pretrained=models/smolvla_base ...
-python -m ilbench.inference policy=smolvla inference.checkpoint=models/smolvla_base ...
+PYTHONPATH=src python -m ilbench.models policy=smolvla
 ```
 
-Web 工作台中的做法：
+| 结果 | 下一步 |
+|---|---|
+| `[ok]` 且没有外部依赖警告 | 当前文件通过快检。 |
+| `[ok]` 但有 `warning` | 底模通过检查，外部依赖可能仍缺失。核对第 3.2 节两处引用和 SmolVLM2 目录。 |
+| `[missing]` | 核对路径、大小写和目录层级。 |
+| `[incomplete]` | 根据提示补齐配置、权重分片或处理器文件，核对策略类型。 |
 
-- 训练页：在“高级覆盖”填写 `{"policy.pretrained": "models/smolvla_base"}`，表单字段优先于高级覆盖。
-- 推理页：直接在“Checkpoint 路径”填写本地模型目录或训练产出的 `pretrained_model` 目录。
-- 配置中心：直接编辑 `configs/policy/*.yaml` 或 `configs/inference/*.yaml`，保存后会备份到 `var/config-backups/`。
 
-## 5. 检查模型是否可用
-
-检查命令通过模块方式运行（CLI 暂无 `models` 子命令）：
-
-```bash
-python -m ilbench.models policy=smolvla
-```
-
-输出示例：
-
-```text
-policy = smolvla
-hub.offline = True | hub.cache_dir = models
-[ok] policy.pretrained -> /path/to/RobotWorkStation/models/smolvla_base: 本地模型目录包含 config.json 与权重
-```
-
-状态含义：
-
-| 状态 | 含义 | 处理 |
-|---|---|---|
-| `ok` | 文件存在，目录含 `config.json` 和权重 | 可以使用 |
-| `missing` | 路径不存在 | 检查目录名；若是 Hub 仓库 ID，先下载并改为本地路径 |
-| `incomplete` | 目录存在但缺 `config.json` 或权重 | 重新下载或补齐缺失文件 |
-
-该命令会同时检查当前策略的 `policy.pretrained` 和 `inference.checkpoint`，两者都通过才返回 `ok`。训练和推理入口在启动前会再次检查；检查不通过会直接阻止运行并打印缺失项。
-
-## 6. 使用教程：从下载到离线推理
-
-以下以 SmolVLA 为例。BC 流程相同，只是不需要下载底模，`inference.checkpoint` 指向 `bc.pt`。
-
-### 步骤 0：准备环境
-
-```bash
-conda activate lerobot
-pip install -e '.[robot,test,server]'
-PYTHONPATH=src pytest -q
-```
-
-### 步骤 1：下载底模并检查
-
-```bash
-huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base
-python -m ilbench.models policy=smolvla
-```
-
-确认输出为 `[ok]`。
-
-说明：下载只依赖 `huggingface_hub`，可以在步骤 0 安装项目依赖时用另一个终端并行执行，甚至更早完成；`python -m ilbench.models` 依赖项目环境（`PyYAML`、`src/`），必须在步骤 0 之后运行。教程把它放在步骤 1 只是推荐顺序，下载本身不依赖数据集是否就绪。
-
-### 步骤 2：准备数据集
-
-使用已采集的 LeRobot 数据集，修改 `configs/dataset/default.yaml`：
-
-```yaml
-repo_id: local/pick_place
-root: data/recordings/pick_place
-split_file: var/outputs/splits/split.json
-```
-
-也可以只在命令中覆盖。没有数据时先按 [USAGE.md](USAGE.md) 采集，并生成固定的 `split.json`。
-
-### 步骤 3：小步数冒烟测试
-
-先用少量步数确认模型能加载、数据字段能对齐：
-
-```bash
-python -m ilbench.train policy=smolvla \
-  train.steps=100 \
-  train.batch_size=2 \
-  train.device=cuda \
-  logging.output=var/outputs/smolvla_smoke
-```
-
-BC 的 CPU 冒烟测试：
-
-```bash
-python -m ilbench.train policy=bc \
-  train.steps=100 \
-  train.batch_size=4 \
-  train.device=cpu \
-  logging.output=var/outputs/bc_smoke
-```
-
-训练日志和命令在 `var/jobs/` 或 `logging.output` 下；原生后端的产物在 `logging.output/native`。
-
-### 步骤 4：正式训练
-
-```bash
-python -m ilbench.train policy=smolvla \
-  dataset.repo_id=local/pick_place \
-  dataset.root=data/recordings/pick_place \
-  dataset.split_file=var/outputs/splits/split.json \
-  train.steps=20000 \
-  train.batch_size=8 \
-  train.device=cuda \
-  logging.output=var/outputs/smolvla
-```
-
-训练产出的 checkpoint 由 LeRobot 决定，通常在：
-
-```text
-var/outputs/smolvla/native/checkpoints/<step>/pretrained_model/
-```
-
-以实际生成目录为准。该目录同样应包含 `config.json` 与权重文件。
-
-### 步骤 5：离线推理
-
-```bash
-python -m ilbench.inference policy=smolvla \
-  inference.checkpoint=var/outputs/smolvla/native/checkpoints/020000/pretrained_model \
-  inference.device=cuda \
-  inference.split=test \
-  inference.max_steps=300 \
-  dataset.repo_id=local/pick_place \
-  dataset.root=data/recordings/pick_place \
-  dataset.split_file=var/outputs/splits/split.json \
-  logging.output=var/outputs/smolvla_eval
-```
-
-推理结果写入 `logging.output` 下的 `predictions.json`，包含每条样本的 episode、动作预测、目标动作、MSE 和延迟；终端会打印平均 MSE 与平均延迟。
-
-默认 `inference.execute: false`。本地推理不向真实硬件下发动作；需要真机时用远程推理（把策略跑在有 GPU 的机器上），并显式打开 `inference.execute=true` 与 `inference.confirm_execute=true`，详见 [USAGE.md](USAGE.md) 第 6 节。
-
-### 步骤 6：用 Web 工作台操作
-
-```bash
-ilbench-studio
-```
-
-浏览器打开 <http://127.0.0.1:8765>：
-
-1. “模型训练”页选择策略，右侧「底模状态」会扫描 `models/` 并把建议路径填进「底模路径」；点「自动检测并保存」写回 `configs/policy/<policy>.yaml`。然后填写数据集和 `split.json`，先小步数训练。
-2. “模型推理”页填写 checkpoint 路径（BC 为 `bc.pt`，原生策略为 `pretrained_model` 目录），选择测试划分后运行；需要真机下发时切到「远程推理」。
-3. “运行记录”页查看状态、日志、结果卡、指标和产物路径。
-4. “配置中心”页可直接把 `policy.pretrained`、`inference.checkpoint` 改成 `models/` 下的本地路径。
-5. 缺底模时「底模状态」面板提供「去环境准备下载底模」，跳到 `/setup` 的快捷命令（点击复制）。
-
-### 步骤 7：复用训练结果
-
-需要长期保留某个训练结果时，把 `pretrained_model` 目录复制到 `models/` 下并命名，之后直接把它作为推理 checkpoint 或下一次训练的底模：
-
-```bash
-cp -r var/outputs/smolvla/native/checkpoints/020000/pretrained_model models/smolvla_pick_place_020000
-python -m ilbench.models policy=smolvla inference.checkpoint=models/smolvla_pick_place_020000
-```
 
 ## 7. 常见问题
 
-- **提示这是 Hugging Face 仓库 ID，不会自动下载**：配置里写了 `org/repo`。先下载到 `models/<name>`，再把配置改成该本地目录。
-- **状态为 missing**：核对目录大小写和层级，模型文件应直接位于 `models/<name>/`，不要多套一层 `snapshots/`。
-- **状态为 incomplete**：缺少 `config.json` 或权重。重新执行下载命令；只拷贝了索引文件但没拷贝分片权重也会出现该状态。
-- **下载很慢或超时**：使用 `HF_ENDPOINT=https://hf-mirror.com`，中断后重跑同一条命令续传。
-- **401 / 403**：模型需要登录或接受许可，执行 `huggingface-cli login` 并在模型页面确认访问权限。
-- **显存不足**：降低 `train.batch_size`，先用 `train.steps=100` 验证链路；BC 可用 `train.device=cpu`。
-- **不起作用地修改了配置**：命令行覆盖只对本次运行生效；要长期生效需修改 `configs/` 源文件或在配置中心保存。
-- **训练后找不到 checkpoint**：检查 `logging.output/native` 下的 LeRobot 输出目录，不要假设文件名固定。
-- **pi05 / GR00T 是否能直接用于正式实验**：当前仅做通用适配，未完成验收，优先使用 BC 或 SmolVLA 跑通流程。
+- **重新下载后又提示缺少 SmolVLM2**，检查下载工具是否覆盖了第 3.2 节修改的两个 JSON 文件。使用旧 checkpoint 推理时，也要检查其中保存的引用。
+- **下载中断或返回 401 / 403**，核对网络、磁盘空间、仓库访问权限和许可，再重试原命令。不要删除整个 `models/` 目录，其中可能包含机械臂标定。
+- **显存不足**，先减小 `train.batch_size`，再运行第 6.2 节的小步数试跑。
+- **找不到 checkpoint**，在 `logging.output/native/checkpoints/` 下查找实际步数目录，替换推理示例中的 `020000`。

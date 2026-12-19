@@ -10,12 +10,14 @@ requires-python = ">=3.10"
 dependencies = ["PyYAML>=6", "ruamel.yaml>=0.18", "numpy", "torch"]
 
 [project.optional-dependencies]
-robot = ["lerobot", "pyserial>=3.5,<4", "dynamixel-sdk>=3.7.31,<3.9"]
+robot = ["lerobot", "av", "pyserial>=3.5,<4", "dynamixel-sdk>=3.7.31,<3.9"]
 server = ["fastapi>=0.110", "uvicorn>=0.29"]
-test = ["pytest", "httpx"]
+inference = ["fastapi>=0.110", "uvicorn>=0.29", "Pillow>=10"]
+test = ["pytest", "httpx", "Pillow>=10"]
 
 [project.scripts]
 ilbench = "ilbench.cli.main:main"
+ilbench-policy-server = "ilbench.policy_server:main"
 ilbench-studio = "ilbench.server.app:main"
 
 [tool.setuptools.packages.find]

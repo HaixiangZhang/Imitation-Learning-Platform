@@ -4,7 +4,7 @@ from ...config import load
 from ...config.snapshot import redact, secret_key
 from ...paths import CONFIG_DIR
 
-PROTECTED = {'policy', 'policy.plugin', 'backend.train_command', 'inference.execute', 'inference.confirm_execute',
+PROTECTED = {'policy', 'policy.plugin', 'backend.train_command', 'inference.live', 'safety.max_action_age_s', 'inference.execute', 'inference.confirm_execute',
              'remote.token', 'stream.ingest_token', 'stream.remote.token'}
 PROTECTED_PREFIXES = ('policy.plugin.', 'backend.train_command.')
 

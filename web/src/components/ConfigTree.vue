@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue'
 
+import AppIcon from './AppIcon.vue'
 import type { ConfigParam } from '../api/types/config'
 import { emptyFilter, filterActive, filterParams, type FieldTag, type ParamFilter } from '../lib/config'
 
@@ -182,12 +183,14 @@ function textValue(param: ConfigParam): string {
           已修改 {{ changedCount }}
         </button>
         <button
-          class="tool-chip"
+          class="icon-btn fold-toggle"
           type="button"
+          :aria-expanded="!allCollapsed"
+          :aria-label="allCollapsed ? '展开全部节点' : '折叠全部节点'"
           :title="allCollapsed ? '展开全部节点' : '折叠全部节点'"
           @click="allCollapsed ? expandAll() : collapseAll()"
         >
-          {{ allCollapsed ? '展开' : '折叠' }}
+          <AppIcon name="chevron" />
         </button>
       </div>
       <p v-if="filtering" class="tree-summary">
@@ -202,8 +205,8 @@ function textValue(param: ConfigParam): string {
         :class="{ selected: row.param?.path === selected, changed: row.changed }"
         :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
       >
-        <button class="tree-toggle" type="button" @click.stop="toggle(row.path)">
-          {{ collapsed.has(row.path) ? '▸' : '▾' }}
+        <button class="tree-toggle fold-toggle" type="button" :aria-expanded="!collapsed.has(row.path)" :aria-label="row.key" @click.stop="toggle(row.path)">
+          <AppIcon name="chevron" :size="14" />
         </button>
         <button class="tree-key" type="button" @click="choose(row)">{{ row.key }}</button>
         <span v-if="collapsed.has(row.path)" class="tree-count">{{ row.leaves }}</span>

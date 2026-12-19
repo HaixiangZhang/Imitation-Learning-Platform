@@ -14,9 +14,10 @@ import time
 from ..config import load
 from ..hardware.dm_arm.feedback import LeaderReader
 from ..hardware.dm_arm.params import follow_lead_limits, preflight_ports, safety_limits
-from ..hardware.dm_arm.teleop import (
-    JOINT_NAMES, HoldControl, LeaderLost, AbsoluteFollow, TrackingConflict, follow_rate, positions, preflight_mapping, validate_hold_config,
-)
+from ..hardware.dm_arm.following import AbsoluteFollow, LeaderLost, TrackingConflict
+from ..hardware.dm_arm.homing import HoldControl, disable, validate_hold_config
+from ..hardware.dm_arm.motion_safety import JOINT_NAMES, follow_rate, positions
+from ..hardware.dm_arm.teleop import preflight_mapping
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,8 @@ class TeleopSession:
         self._lock = threading.RLock()
         self._phase_changed = threading.Condition(self._lock)
         self._hold = threading.Event()
+        self._cancel_return = False
+        self.return_generation = 0
         self.phase = 'idle'
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -82,6 +85,7 @@ class TeleopSession:
         self.started_at: float | None = None
         self.last_action: list[float] | None = None
         self.last_error: str | None = None
+        self.disable_error: str | None = None
         self.follow_metrics: dict | None = None
 
     def settings(self):
@@ -123,6 +127,8 @@ class TeleopSession:
             if not self._limits:
                 raise ValueError('遥操作需要完整的 DM safety 限位')
             self._hold = threading.Event()
+            self._cancel_return = False
+            self.return_generation = 0
             self.phase = 'keyboard' if mode == 'keyboard' else 'following'
             self.mode = mode
             self._gripper_target = 0.0
@@ -131,6 +137,7 @@ class TeleopSession:
             self.last_action = None
             self.follow_metrics = None
             self.last_error = None
+            self.disable_error = None
             self._current = [0.0] * ACTION_DIM
             self._stop_event = threading.Event()
             if not self.execute:
@@ -213,13 +220,27 @@ class TeleopSession:
             self.phase = 'holding'
             self._phase_changed.notify_all()
         while not stop.wait(follow.period):
-            returning = self.phase == 'returning'
+            with self._lock:
+                returning = self.phase == 'returning'
+                cancel = self._cancel_return
+            if cancel:
+                fixed = control.cancel_return()
+                with self._phase_changed:
+                    if stop.is_set():
+                        return
+                    self._current = self.last_action = fixed
+                    self.return_generation += 1
+                    self._cancel_return = False
+                    self.phase = 'holding'
+                    self._phase_changed.notify_all()
+                continue
             target, reached = control.step(returning)
             with self._lock:
                 if stop.is_set():
                     return
                 self._current = self.last_action = target
-                if returning and reached:
+                if returning and reached and not self._cancel_return:
+                    stop.set()
                     logger.info('teleop zero position verified; disabling follower')
                     return
 
@@ -237,14 +258,30 @@ class TeleopSession:
                 raise ValueError('未确认从臂保持，请检查会话状态和设备反馈')
             return self.status()
 
-    def return_zero(self, confirm: bool, started_at: float) -> dict:
+    def return_zero(self, confirm: bool, started_at: float, generation: int = 0) -> dict:
         """确认只对这一轮已保持的真机会话有效。"""
         with self._lock:
-            if confirm is not True or self.started_at != started_at:
+            if confirm is not True or self.started_at != started_at or generation != self.return_generation:
                 raise ValueError('请刷新会话并重新确认回零路径安全')
             if not self.active or not self.execute or self._stop_event.is_set() or self.phase != 'holding':
                 raise ValueError('仅在真机已解除跟随并保持时允许回零')
             self.phase = 'returning'
+            return self.status()
+
+    def cancel_return(self, started_at: float, generation: int = 0) -> dict:
+        """仅请求控制线程重新捕获实测位置，HTTP 线程不操作硬件。"""
+        with self._phase_changed:
+            if (not self.active or not self.execute or self.phase != 'returning'
+                    or self._stop_event.is_set() or self.started_at != started_at
+                    or generation != self.return_generation):
+                raise ValueError('回零状态已变化，请刷新会话')
+            self._cancel_return = True
+            self._phase_changed.wait_for(
+                lambda: self.phase != 'returning' or self.started_at != started_at
+                or generation != self.return_generation, timeout=STOP_TIMEOUT,
+            )
+            if self.phase != 'holding' or self.started_at != started_at or self._stop_event.is_set():
+                raise ValueError('未确认从臂重新保持，请检查现场和设备反馈')
             return self.status()
 
     def _clip(self, targets: list[float]) -> list[float]:
@@ -337,10 +374,16 @@ class TeleopSession:
             if device is None:
                 continue
             try:
-                device.disconnect()
+                if device is follower:
+                    disable(device)
+                else:
+                    device.disconnect()
             except Exception as exc:
                 logger.exception('failed to release %s', label)
-                self.last_error = f'{label}断开失败：{exc}'
+                detail = f'{label}断开失败：{exc}'
+                if device is follower:
+                    self.disable_error = detail
+                self.last_error = f'{self.last_error}。{detail}' if self.last_error else detail
         with self._phase_changed:
             self._thread = None
             self.phase = 'idle'
@@ -355,12 +398,14 @@ class TeleopSession:
             return {
                 'active': self.active,
                 'phase': self.phase,
+                'return_generation': self.return_generation,
                 'mode': self.mode,
                 'started_at': self.started_at,
                 'execute': self.execute,
                 'step': self.step_size(),
                 'last_action': self.last_action,
                 'last_error': self.last_error,
+                'disable_error': self.disable_error,
                 'follow_metrics': self.follow_metrics,
             }
 

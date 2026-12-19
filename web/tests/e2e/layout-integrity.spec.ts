@@ -1,0 +1,111 @@
+import { expect, test } from '@playwright/test'
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/**', route => {
+    const data: Record<string, unknown> = {
+      '/api/layout': { start: '/', width: 232, collapsed: false, pages: {} },
+      '/api/policies': ['bc'], '/api/config': { dataset: {}, record: {}, camera: { devices: {} }, robot: { args: {} } }, '/api/jobs': [],
+      '/api/record/settings': { values: {}, history: { instructions: [], dataset_names: [] } },
+      '/api/stream': { cameras: [], remote: {} },
+      '/api/dataset/scan': { exists: true, datasets: [] },
+    }
+    return route.fulfill({ json: data[new URL(route.request().url()).pathname] ?? {} })
+  })
+})
+
+test('保存侧栏、分栏和卡片后刷新恢复，允许重置', async ({ page }) => {
+  let stored = { width: 232, collapsed: false, pages: {} }
+  await page.route('**/api/layout', route => {
+    if (route.request().method() === 'POST') {
+      const { width, collapsed, page, layout } = route.request().postDataJSON()
+      expect(page).toBe('/inspect')
+      expect(width).toBe(248)
+      expect(layout.panels.source.height).toBe(274)
+      expect(layout.split).toBeGreaterThan(280)
+      stored = { width, collapsed, pages: { [page]: layout } }
+    }
+    return route.fulfill({ json: stored })
+  })
+  await page.goto('/inspect')
+  const side = page.getByRole('separator', { name: '调整侧边栏宽度' })
+  const panel = page.locator('[data-layout-id="source"]')
+  await page.getByRole('separator', { name: '调整左右栏宽度' }).press('ArrowRight')
+  await side.press('ArrowRight')
+  await panel.evaluate(el => { el.style.height = '274px' })
+  await page.getByRole('button', { name: '保存当前布局' }).click()
+  await expect(page.getByText(/已将侧边栏/)).toBeVisible()
+  await page.reload()
+  await expect(side).toHaveAttribute('aria-valuenow', '248')
+  await expect(panel).toHaveCSS('height', '274px')
+  await expect(page.locator('.wide-layout')).toHaveClass(/split-adjusted/)
+  await page.getByRole('button', { name: '恢复默认布局' }).click()
+  await expect(side).toHaveAttribute('aria-valuenow', '232')
+  await expect(page.locator('.wide-layout')).not.toHaveClass(/split-adjusted/)
+})
+
+test('清理前确认候选目录，取消不提交，清理后刷新', async ({ page }) => {
+  let count = 0
+  const root = 'data/recordings/empty'
+  await page.route('**/api/dataset/integrity', r => r.fulfill({ json: { revision: 'abc', items: [
+    { root, status: 'incomplete', reasons: ['没有帧'], cleanable: true, operation: 'delete' },
+    { root: 'data/recordings/partial', status: 'incomplete', reasons: ['缺视频'], cleanable: true, operation: 'quarantine' },
+    { root: 'data/recordings/unknown', status: 'unknown', reasons: [], cleanable: false },
+  ] } }))
+  await page.route('**/api/dataset/cleanup', r => {
+    count++
+    expect(r.request().postDataJSON()).toEqual({ revision: 'abc', confirm: true })
+    return r.fulfill({ json: { deleted: [root], quarantined: { 'data/recordings/partial': 'data/recordings/.incomplete/abc/partial' } } })
+  })
+  await page.goto('/inspect')
+  const clean = page.getByRole('button', { name: '一键清理不完整数据集' })
+  await expect(clean).toBeDisabled()
+  await page.getByRole('button', { name: '检查完整性' }).click()
+  await expect(page.getByText('缺视频')).toBeVisible()
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain(root)
+    expect(dialog.message()).toContain('移入隔离区   data/recordings/partial')
+    expect(dialog.message()).not.toContain('unknown')
+    await dialog.dismiss()
+  })
+  await clean.click()
+  expect(count).toBe(0)
+  page.once('dialog', dialog => dialog.accept())
+  await clean.click()
+  await expect(page.getByText(/已清理 1 个/)).toBeVisible()
+  await expect(clean).toBeDisabled()
+  expect(count).toBe(1)
+})
+
+test('实际拖动后跨页保存，从工作台重新打开并恢复各页布局', async ({ page }) => {
+  let saved = { width: 232, collapsed: false, pages: {}, start: '/' }
+  await page.route('**/api/layout', async route => {
+    if (route.request().method() === 'POST') {
+      const { width, collapsed, changes, page: start } = route.request().postDataJSON()
+      saved = { width, collapsed, pages: changes, start }
+    }
+    await route.fulfill({ json: saved })
+  })
+  await page.goto('/inspect')
+  const panel = page.locator('[data-layout-id="source"]')
+  const grip = page.getByRole('separator', { name: '调整左右栏宽度' })
+  await grip.press('ArrowRight')
+  const box = (await panel.boundingBox())!
+  await page.mouse.move(box.x + box.width - 4, box.y + box.height - 4)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width - 48, box.y + box.height + 80, { steps: 8 })
+  await page.mouse.up()
+  const resized = (await panel.boundingBox())!
+  expect(resized.height).toBeGreaterThan(box.height + 50)
+  await page.getByRole('link', { name: '数据采集' }).click()
+  await page.getByRole('button', { name: '收起参数' }).click()
+  await page.getByRole('button', { name: '保存当前布局' }).click()
+  await expect(page.getByText(/已将侧边栏/)).toBeVisible()
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/record$/)
+  await expect(page.getByRole('button', { name: '展开参数' })).toBeVisible()
+  await page.getByRole('link', { name: '数据集检查' }).click()
+  await expect(panel).toHaveCSS('height', Math.round(resized.height) + 'px')
+  await expect(page.locator('.wide-layout')).toHaveClass(/split-adjusted/)
+  await page.reload()
+  await expect(panel).toHaveCSS('height', Math.round(resized.height) + 'px')
+})

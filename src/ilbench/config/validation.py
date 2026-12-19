@@ -38,7 +38,7 @@ def is_dm(config) -> bool:
 def collect_errors(config) -> list[dict]:
     """收集所有跨字段错误，不抛异常；供需要结构化 errors 的接口使用。"""
     errors: list[dict] = []
-    for check in (_policy, _plugins, _camera, _ports, _safety, _teleop_tolerances):
+    for check in (_policy, _plugins, _camera, _ports, _safety, _teleop_tolerances, _dataset_split):
         errors.extend(check(config))
     return errors
 
@@ -47,6 +47,17 @@ def validate_cross_fields(config) -> None:
     errors = collect_errors(config)
     if errors:
         raise ConfigValidationError(errors)
+
+
+def _dataset_split(config) -> list[dict]:
+    dataset = config.get('dataset')
+    if not isinstance(dataset, dict) or dataset.get('split_file'):
+        return []
+    fractions = [dataset.get(k) for k in ('train_fraction', 'val_fraction')]
+    if not all(type(x) in (float, int) and 0 < x < 1 for x in fractions) or sum(fractions) >= 1:
+        return [_issue('dataset.train_fraction', str(fractions), '0 < train + val < 1',
+                       '训练和验证比例必须均大于 0，且合计小于 1，剩余部分用于测试')]
+    return []
 
 
 def _policy(config) -> list[dict]:

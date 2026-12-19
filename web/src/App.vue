@@ -4,9 +4,12 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from './api/client'
 import SideNav from './components/SideNav.vue'
 import ToastStack from './components/ToastStack.vue'
+import ColumnGrip from './components/ColumnGrip.vue'
+import { usePanelResize } from './composables/usePanelResize'
 import { useStudio } from './stores/studio'
 
 const studio = useStudio()
+const { layout, splitWidth, setSplit, resetPanels, saveLayout } = usePanelResize()
 /** 前端构建版本，来自 web/package.json，构建期注入。 */
 const appVersion = __APP_VERSION__
 const buildTime = __BUILD_TIME__
@@ -79,14 +82,14 @@ onUnmounted(() => studio.stopHealthPolling())
 
 <template>
   <div class="app-shell">
-    <SideNav>
+    <SideNav @save="saveLayout" @reset="resetPanels">
       <div class="brand-status">
         <span class="version" :data-mismatch="versionMismatch" :title="versionTitle">
           v{{ appVersion }}
         </span>
-        <span class="connection" :data-state="studio.health" :title="healthTitle">
+        <span class="connection" :data-state="studio.health" :title="healthTitle" :aria-label="healthLabel">
           <i class="dot" :data-ok="studio.health !== 'offline'"></i>
-          {{ healthLabel }}
+          <span>{{ healthLabel }}</span>
         </span>
       </div>
     </SideNav>
@@ -105,6 +108,9 @@ onUnmounted(() => studio.stopHealthPolling())
           </div>
         </div>
         <RouterView />
+        <Teleport v-if="layout" :to="layout">
+          <ColumnGrip label="调整左右栏宽度" :width="splitWidth" :resize="setSplit" @reset="resetPanels" />
+        </Teleport>
       </main>
     </div>
     <ToastStack />
@@ -114,8 +120,9 @@ onUnmounted(() => studio.stopHealthPolling())
 <style scoped>
 .brand-status {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 13px;
+  gap: 6px clamp(6px, 6cqi, 13px);
   margin: 10px 0 0 8px;
   flex: none;
 }

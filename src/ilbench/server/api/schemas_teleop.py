@@ -14,9 +14,13 @@ class TeleopStepRequest(BaseModel):
     joints: dict[str, float] = Field(default_factory=dict)
 
 
-class TeleopReturnRequest(BaseModel):
-    confirm: StrictBool
+class TeleopReturnSession(BaseModel):
+    generation: int = Field(default=0, strict=True, ge=0)
     started_at: float = Field(strict=True, gt=0, allow_inf_nan=False)
+
+
+class TeleopReturnRequest(TeleopReturnSession):
+    confirm: StrictBool
 
 
 class TeleopSettingsRequest(BaseModel):

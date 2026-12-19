@@ -59,6 +59,7 @@ class StreamService:
         self._lock = threading.RLock()
         self._sources: dict[str, LocalCameraSource] = {}
         self._viewers: Counter = Counter()
+        self._leases: dict[str, object] = {}
         self.remote_error = ''
         try:
             self.link = create_link(stream.get('remote'))
@@ -132,46 +133,48 @@ class StreamService:
             logger.warning('reload camera.devices failed: %s', exc)
             return
         with self._lock:
-            removed = [name for name in self._sources if name not in cameras]
-            sources = [self._sources.pop(name) for name in removed]
-            for name in removed:
-                self._viewers.pop(name, None)
+            for name in self._sources.keys() | self._leases.keys():
+                if cameras.get(name) != self.cameras.get(name):
+                    self._release(name)
             self.cameras = cameras
-        for source in sources:
-            source.stop()
 
-    def ensure(self, camera: str) -> None:
-        self._validate(camera)
-        if self.mode != 'local':
-            return
-        with self._lock:
-            if camera in self._sources:
-                return
-            device = self.cameras[camera]
-            source = LocalCameraSource(
-                camera,
-                device,
-                self.bus,
-                fps=self.fps,
-                quality=self.quality,
-                max_width=self.max_width,
-                sink=lambda frame, name=camera: self._forward(name, frame),
-            )
-            source.start()
-            self._sources[camera] = source
-
-    def add_viewer(self, camera: str) -> None:
-        self.ensure(camera)
-        with self._lock:
-            self._viewers[camera] += 1
-
-    def remove_viewer(self, camera: str) -> None:
-        with self._lock:
-            self._viewers[camera] = max(0, self._viewers.get(camera, 0) - 1)
-            idle = self._viewers[camera] == 0 and self.mode == 'local'
-            source = self._sources.pop(camera, None) if idle else None
+    def _release(self, camera: str) -> None:
+        # 调用者持锁直至 VideoCapture.release() 完成。超时保留线程引用，下次重试。
+        self._leases.pop(camera, None)
+        self._viewers.pop(camera, None)
+        source = self._sources.get(camera)
         if source is not None:
             source.stop()
+            del self._sources[camera]
+
+    def add_viewer(self, camera: str) -> object:
+        with self._lock:
+            self._validate(camera)
+            if camera not in self._leases:
+                if self.mode == 'local':
+                    self._release(camera)
+                    source = LocalCameraSource(
+                        camera, self.cameras[camera], self.bus,
+                        fps=self.fps, quality=self.quality, max_width=self.max_width,
+                        sink=lambda frame: self._forward(camera, frame),
+                    )
+                    source.start()
+                    self._sources[camera] = source
+                self._leases[camera] = object()
+            self._viewers[camera] += 1
+            return self._leases[camera]
+
+    def remove_viewer(self, camera: str, lease: object) -> None:
+        with self._lock:
+            # 上一次预览的 HTTP 连接可能迟至采集结束后才断开。
+            if self._leases.get(camera) is not lease:
+                return
+            self._viewers[camera] -= 1
+            if not self._viewers[camera]:
+                try:
+                    self._release(camera)
+                except ValueError as exc:
+                    logger.warning('%s', exc)
 
     def snapshot(self, camera: str) -> bytes | None:
         self._validate(camera)
@@ -197,12 +200,12 @@ class StreamService:
         frame = self.bus.publish(camera, data, source='remote')
         return {'ok': True, 'camera': camera, 'bytes': len(data), 'seq': frame.seq}
 
-    async def mjpeg(self, camera: str, request):
-        self.add_viewer(camera)
+    async def mjpeg(self, camera: str, request, lease: object):
+        # 路由在设备互斥锁内注册，延迟迭代时不得重新打开采集中的相机。
         interval = 1.0 / max(self.fps, 1.0)
         last_seq = 0
         try:
-            while True:
+            while self._leases.get(camera) is lease:
                 if await request.is_disconnected():
                     break
                 frame = self.bus.latest(camera)
@@ -217,19 +220,26 @@ class StreamService:
                     )
                 await asyncio.sleep(interval)
         finally:
-            self.remove_viewer(camera)
+            await asyncio.get_running_loop().run_in_executor(None, self.remove_viewer, camera, lease)
 
     def stop(self) -> None:
         with self._lock:
-            sources = list(self._sources.values())
-            self._sources.clear()
-            self._viewers.clear()
-        for source in sources:
-            source.stop()
+            errors = []
+            for name in self._sources.keys() | self._leases.keys():
+                try:
+                    self._release(name)
+                except ValueError as exc:
+                    errors.append(str(exc))
+            if errors:
+                raise ValueError('；'.join(errors))
+            if self.mode == 'local':
+                self.bus.clear()
 
     def close(self) -> None:
-        self.stop()
-        self.link.close()
+        try:
+            self.stop()
+        finally:
+            self.link.close()
 
     def _validate(self, camera: str) -> None:
         if not self.enabled:

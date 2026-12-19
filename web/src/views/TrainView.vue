@@ -1,101 +1,148 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
+import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import ConfigForm from '../components/ConfigForm.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PolicySelect from '../components/PolicySelect.vue'
-import { applyModel, scanModels } from '../api/models'
-import type { Config } from '../api/types'
-import type { ModelApplyRequest, ModelScanResult } from '../api/types/model'
+import TrainPath from '../components/TrainPath.vue'
+import TrainRecommendation from '../components/TrainRecommendation.vue'
+import { applyModel, scanModels, scanCheckpoints } from '../api/models'
+import ColumnGrip from '../components/ColumnGrip.vue'
+import { tuningFolded, tuningWidth } from '../lib/layout'
+import GpuCleanup from '../components/GpuCleanup.vue'
+import type { ModelApplyRequest, ModelScanResult, ModelCandidate, TrainingRecommendation } from '../api/types/model'
 import { useExperiment } from '../composables/useExperiment'
 import { useToast } from '../composables/useToast'
-import { errorMessage, formatValue } from '../lib/format'
+import { errorMessage } from '../lib/format'
 import { getByPath, useConfigForm, type FieldSpec } from '../lib/config'
 
-const fields: FieldSpec[] = [
-  { key: 'dataset.repo_id', label: '数据集 repo_id', placeholder: 'local/pick_place' },
-  { key: 'dataset.root', label: '本地路径', placeholder: 'data/recordings/pick_place' },
-  {
-    key: 'dataset.split_file',
-    label: '固定划分文件',
-    wide: true,
-    placeholder: '留空则按 dataset 配置比例划分',
-  },
-  {
-    key: 'policy.pretrained',
-    label: '底模路径',
-    wide: true,
-    placeholder: 'models/smolvla_base',
-    help: '必须是 models/ 下的本地目录，不能填 Hub 仓库 ID。',
-  },
+const datasetPanel = ref<InstanceType<typeof DatasetFields>>()
+const tuningFields: FieldSpec[] = [
   { key: 'train.steps', label: '训练步数', type: 'number' },
   { key: 'train.batch_size', label: 'Batch size', type: 'number' },
   { key: 'train.lr', label: '学习率', type: 'number' },
   { key: 'train.device', label: '设备', type: 'select', options: ['cuda', 'cpu'] },
   { key: 'train.checkpoint_every', label: '保存间隔', type: 'number' },
-  { key: 'train.resume', label: '恢复权重', wide: true, placeholder: '可选：checkpoint 路径' },
+]
+const fields: FieldSpec[] = [
+  ...datasetFields, ...tuningFields,
+  { key: 'policy.pretrained', blank: true, label: '底模路径' },
+  { key: 'train.resume', blank: true, label: '恢复权重' },
 ]
 
 const { studio, busy, message, validate, launch } = useExperiment('train')
 const toast = useToast()
+const route = useRoute()
+const applying = ref(false)
 const { values, collect } = useConfigForm(fields, computed(() => studio.config))
-const extra = ref('{}')
-const validated = ref<Config | null>(null)
-const commandText = ref('')
-const commandBusy = ref(false)
-const terminalBusy = ref(false)
+const ready = computed(() => Boolean(studio.config.train) &&
+  (!studio.config.policy?.name || studio.config.policy.name === studio.policy))
+const locked = computed(() => busy.value || applying.value || !ready.value)
+const resuming = computed(() => studio.policy !== 'bc' && !!String(values['train.resume']).trim())
+const recommendationInputs = computed(() => ({
+  policy: studio.policy,
+  pretrained: String(values['policy.pretrained'] || '').trim() || null,
+  root: String(values['dataset.root'] || '').trim() || null,
+  train_fraction: !values['dataset.split_file'] && values['dataset.train_fraction'] || undefined,
+}))
 
-const shown = computed(() => validated.value ?? studio.config)
-
-type ModelStatus = 'ok' | 'missing' | 'incomplete' | 'none'
-
-const MODEL_STATUS_TEXT: Record<ModelStatus, string> = {
-  ok: '已安装',
-  missing: '未找到',
-  incomplete: '不完整',
-  none: '未配置',
+// 在 useConfigForm 根据新策略重置前，保留当前数据集。仅重载同一策略时保留调参草稿。
+let retained: Record<string, unknown> = {}
+watch(() => studio.config, (next, prev) => {
+  retained = {}
+  if (!prev.dataset) return
+  for (const { key } of fields) {
+    if (key.startsWith('dataset.') || next.policy?.name === prev.policy?.name) retained[key] = values[key]
+  }
+}, { flush: 'sync' })
+function importRoot() {
+  const root = route.query.root
+  if (typeof root !== 'string' || !root.trim()) return
+  values['dataset.root'] = root.trim()
+  values['dataset.split_file'] = String(route.query.split_file || '')
+  if (typeof route.query.repo_id === 'string') values['dataset.repo_id'] = route.query.repo_id
+  for (const key of ['train_fraction', 'val_fraction']) {
+    if (typeof route.query[key] === 'string') values['dataset.' + key] = Number(route.query[key])
+  }
 }
+watch(() => route.query, importRoot, { immediate: true })
+watch(() => studio.config, () => {
+  if (!Object.keys(retained).length) importRoot()
+  else Object.assign(values, retained)
+})
+
+function applyRecommendation(changes: TrainingRecommendation['values']) {
+  if (locked.value || resuming.value) return
+  Object.assign(values, changes)
+  toast.push('ok', '建议已填入训练参数，可继续调整。')
+}
+const extra = ref('{}')
+const adviceVersion = ref(0)
+const generatedCommand = ref('')
+const draftCommand = ref<string>()
+const commandText = computed({
+  get: () => draftCommand.value ?? generatedCommand.value,
+  set: (value: string) => { draftCommand.value = value === generatedCommand.value ? undefined : value },
+})
+
+const workspace = ref<HTMLElement>()
+function currentWidth() {
+  return workspace.value ? parseFloat(getComputedStyle(workspace.value).gridTemplateColumns) : 0
+}
+function resizeTuning(width?: number) {
+  const el = workspace.value
+  if (!el) return
+  tuningWidth.value = width === undefined ? undefined : Math.round(Math.max(240, Math.min(width, el.clientWidth - 296, 2000)))
+  el.querySelectorAll<HTMLElement>('.panel').forEach(panel => panel.style.removeProperty('width'))
+}
+
+const commandBusy = ref(false)
+const commandError = ref('')
+const terminalBusy = ref(false)
 
 const modelScan = ref<ModelScanResult | null>(null)
 const modelScanning = ref(false)
 const modelScanError = ref('')
-const applying = ref(false)
 
-const modelStatus = computed<ModelStatus>(() => modelScan.value?.configured?.status ?? 'none')
-const modelStatusText = computed(() => MODEL_STATUS_TEXT[modelStatus.value])
-const modelPath = computed(
-  () =>
-    modelScan.value?.configured?.path || String(values['policy.pretrained'] ?? '').trim() || '—',
-)
-const modelDetail = computed(() => modelScan.value?.configured?.detail || '')
-const needsModelSetup = computed(
-  () => Boolean(modelScan.value?.needs_pretrained) && modelStatus.value !== 'ok',
-)
-
-function suggestedMessage(path: string) {
-  return `检测到 ${path}，已自动填入，点击「自动检测并保存」写入配置。`
+const modelPath = computed(() => String(values['policy.pretrained'] || '').trim())
+const checkpoints = ref<ModelCandidate[]>([])
+const checkpointBusy = ref(false)
+const checkpointError = ref('')
+let checkpointVersion = 0
+async function loadCheckpoints() {
+  const version = ++checkpointVersion
+  const policy = studio.policy
+  checkpointBusy.value = true
+  checkpointError.value = ''
+  checkpoints.value = []
+  try {
+    const result = await scanCheckpoints(policy)
+    if (version === checkpointVersion && studio.policy === policy) checkpoints.value = result.candidates ?? []
+  } catch (cause) {
+    if (version === checkpointVersion) checkpointError.value = '扫描权重失败。' + errorMessage(cause)
+  } finally {
+    if (version === checkpointVersion) checkpointBusy.value = false
+  }
 }
 
-/** 扫描 models/ 下的底模；`suggested` 非空且表单为空时自动填入。 */
+let scanVersion = 0
 async function scanModel() {
+  const version = ++scanVersion
   const policy = studio.policy
   modelScanning.value = true
   modelScanError.value = ''
   try {
     const result = await scanModels(policy)
-    if (studio.policy !== policy) return
+    if (studio.policy !== policy || version !== scanVersion) return
     modelScan.value = result
-    const suggested = result.suggested
-    if (!suggested) return
-    if (String(values['policy.pretrained'] ?? '').trim()) return
-    values['policy.pretrained'] = suggested
-    message.value = suggestedMessage(suggested)
   } catch (cause) {
-    if (studio.policy !== policy) return
+    if (studio.policy !== policy || version !== scanVersion) return
     modelScan.value = null
     modelScanError.value = `扫描底模失败：${errorMessage(cause)}`
   } finally {
-    modelScanning.value = false
+    if (version === scanVersion) modelScanning.value = false
   }
 }
 
@@ -109,6 +156,7 @@ async function applyDetected() {
   message.value = ''
   try {
     const result = await applyModel(payload)
+    if (payload.policy !== studio.policy) return
     if (!result.ok) {
       await scanModel()
       message.value = result.detail || '底模检测未通过，请确认 models/ 下的目录完整。'
@@ -118,7 +166,10 @@ async function applyDetected() {
       ? `底模配置已写入：${result.path}`
       : `底模检测通过，未写入配置：${result.path}`
     toast.push('ok', result.saved ? '底模配置已保存' : '底模检测通过')
-    if (result.saved) await studio.loadConfig()
+    if (result.saved) {
+      values['policy.pretrained'] = result.path
+      await studio.loadConfig()
+    }
     await scanModel()
   } catch (cause) {
     message.value = `保存底模失败：${errorMessage(cause)}`
@@ -143,47 +194,66 @@ function parseExtra(): Record<string, unknown> {
 }
 
 function overrides() {
-  return { ...parseExtra(), ...collect() }
+  const changes = { ...parseExtra(), ...collect() }
+  for (const { key } of fields) {
+    if (values[key] !== '' && values[key] != null) changes[key] = values[key]
+  }
+  return changes
 }
 
+let commandVersion = 0
 async function refreshCommand(changes: Record<string, unknown>) {
+  const version = ++commandVersion
+  commandError.value = ''
   commandBusy.value = true
   try {
     const result = await studio.command({ action: 'train', policy: studio.policy, overrides: changes })
-    commandText.value = result.display
+    if (version !== commandVersion) return
+    const annotations = ['policy.plugin', 'backend.train_command'].flatMap(key => {
+      const value = getByPath(studio.config, key)
+      return value ? ['# ' + key + ' = ' + String(value).replace(/[\r\n]/g, ' ')] : []
+    })
+    generatedCommand.value = [...annotations, result.multiline || result.display].join('\n')
   } catch (cause) {
-    message.value = errorMessage(cause)
+    if (version === commandVersion) commandError.value = errorMessage(cause)
   } finally {
-    commandBusy.value = false
+    if (version === commandVersion) commandBusy.value = false
   }
 }
 
-onMounted(() => {
-  void refreshCommand({})
-  void scanModel()
-})
-
 watch(() => studio.policy, () => {
-  validated.value = null
   modelScan.value = null
-  void refreshCommand({})
+  message.value = ''
   void scanModel()
-})
+  void loadCheckpoints()
+}, { immediate: true })
 
-/** 配置加载或保存后会重置表单，底模建议路径需要重新填回空字段。 */
-watch(
-  () => studio.config,
-  () => {
-    const suggested = modelScan.value?.suggested
-    if (!suggested) return
-    if (String(values['policy.pretrained'] ?? '').trim()) return
-    values['policy.pretrained'] = suggested
-    message.value = suggestedMessage(suggested)
-  },
-)
+// 表单变化只刷新生成结果，手动编辑的副本由用户决定何时还原。
+watch([values, extra, ready, () => studio.policy], (_, __, onCleanup) => {
+  ++commandVersion
+  generatedCommand.value = ''
+  commandError.value = ''
+  commandBusy.value = false
+  if (!ready.value) return
+  const timer = window.setTimeout(() => {
+    try {
+      void refreshCommand(overrides())
+    } catch (cause) {
+      commandError.value = errorMessage(cause)
+    }
+  }, 350)
+  onCleanup(() => window.clearTimeout(timer))
+}, { immediate: true, deep: true })
+
+function checkInputs() {
+  if (!String(values['dataset.repo_id'] || '').trim()) throw new Error('请填写或选择数据集 repo_id。')
+  if ((modelScan.value?.needs_pretrained ?? !['bc', 'act'].includes(studio.policy)) && !modelPath.value && !resuming.value) throw new Error('请选择底模路径。')
+}
 
 async function start() {
   try {
+    checkInputs()
+    datasetPanel.value?.remember()
     await launch(overrides())
   } catch (cause) {
     message.value = errorMessage(cause)
@@ -193,9 +263,9 @@ async function start() {
 async function check() {
   try {
     const changes = overrides()
+    const policy = studio.policy
     const config = await validate(changes)
-    if (config) {
-      validated.value = config
+    if (config && policy === studio.policy && ready.value) {
       await refreshCommand(changes)
     }
   } catch (cause) {
@@ -217,6 +287,7 @@ async function copyCommand() {
 async function openTerminal() {
   terminalBusy.value = true
   try {
+    checkInputs()
     const result = await studio.terminal({
       action: 'train',
       policy: studio.policy,
@@ -248,203 +319,146 @@ function closeBrowser() {
   >
     <template #actions>
       <PolicySelect />
+      <button v-if="tuningFolded" type="button" class="btn" @click="tuningFolded = false">展开训练调参</button>
       <RouterLink to="/jobs" class="btn ghost">运行记录</RouterLink>
     </template>
   </PageHeader>
 
-  <div class="wide-layout">
-    <section class="panel">
+  <div class="wide-layout train-layout">
+    <section v-panel-size data-layout-id="parameters" class="panel">
       <header class="panel-head">
-        <span class="panel-title">训练参数</span>
-        <span class="tag" data-kind="tune">可调参数</span>
+        <span class="panel-title">数据集与底模</span>
       </header>
       <div class="panel-body">
-        <ConfigForm :fields="fields" :values="values" :disabled="busy" />
-
-        <label class="field wide extra-field">
-          <span class="field-label">高级覆盖 <span class="tag" data-kind="shared">可选</span></span>
-          <textarea v-model="extra" spellcheck="false" />
-          <span class="field-hint">
-            点分键 JSON，例如 <span class="inline-code">{"+train.extra.num_workers": 2}</span>。
-            表单字段优先于这里的高级覆盖。
-          </span>
-        </label>
-
+        <div class="training-fields">
+          <DatasetFields ref="datasetPanel" :values="values" :disabled="locked" :ready="ready" />
+          <TrainPath :key="studio.policy + '-base'" id="policy.pretrained" v-model="values['policy.pretrained']" label="底模路径"
+            placeholder="models/ 下的本地目录" :policy="studio.policy" :expected="modelScan?.expected" :models-dir="modelScan?.models_dir" :candidates="modelScan?.candidates ?? []"
+            :scanning="modelScanning" :disabled="locked" :error="modelScanError" @scan="scanModel" @saved="adviceVersion++; scanModel()" />
+        </div>
         <div class="form-actions">
           <span class="form-message">{{ message }}</span>
-          <button class="btn" type="button" :disabled="busy" @click="check">校验配置</button>
-          <button class="btn" type="button" :disabled="busy || applying" @click="applyDetected">
-            {{ applying ? '保存中…' : '自动检测并保存' }}
+          <button class="btn" type="button" :disabled="locked" @click="check">校验配置</button>
+          <button class="btn" type="button" :disabled="locked || modelScanning || !modelPath" @click="applyDetected">
+            {{ applying ? '保存中…' : '保存底模路径' }}
           </button>
-          <button class="btn primary" type="button" :disabled="busy" @click="start">
+          <button class="btn primary" type="button" :disabled="locked" @click="start">
             {{ busy ? '正在提交…' : '开始训练' }}
           </button>
         </div>
       </div>
     </section>
 
-    <div class="wide-aside">
-      <section class="panel">
+    <div ref="workspace" class="train-workspace" :class="{ folded: tuningFolded }"
+      :style="{ '--tuning-width': tuningWidth ? tuningWidth + 'px' : undefined }">
+      <section v-show="!tuningFolded" v-panel-size data-layout-id="tuning" class="panel">
         <header class="panel-head">
-          <span class="panel-title">训练配置</span>
-          <span class="tag" data-kind="policy">{{ studio.policy }}</span>
+          <span class="panel-title">训练调参</span>
+          <button type="button" class="btn ghost" @click="tuningFolded = true">收至顶部</button>
         </header>
         <div class="panel-body">
-          <div class="summary-list">
-            <div>
-              <span>策略</span>
-              <b class="mono">{{ studio.policy }}</b>
-            </div>
-            <div>
-              <span>插件</span>
-              <b class="mono">{{ formatValue(getByPath(shown, 'policy.plugin')) }}</b>
-            </div>
-            <div>
-              <span>后端命令</span>
-              <b class="mono">{{ formatValue(getByPath(shown, 'backend.train_command')) }}</b>
-            </div>
-            <div>
-              <span>步数 / batch</span>
-              <b class="mono">
-                {{ formatValue(getByPath(shown, 'train.steps')) }} /
-                {{ formatValue(getByPath(shown, 'train.batch_size')) }}
-              </b>
-            </div>
-            <div>
-              <span>学习率</span>
-              <b class="mono">{{ formatValue(getByPath(shown, 'train.lr')) }}</b>
-            </div>
-            <div>
-              <span>设备</span>
-              <b class="mono">{{ formatValue(getByPath(shown, 'train.device')) }}</b>
-            </div>
+          <div class="training-fields">
+            <ConfigForm :fields="tuningFields" :values="values" :disabled="locked" />
+            <TrainPath :key="studio.policy + '-resume'" id="train.resume" v-model="values['train.resume']" label="恢复权重"
+              placeholder="可选，填写或选择检查点" :candidates="checkpoints"
+              :scanning="checkpointBusy" :disabled="locked" :error="checkpointError" @scan="loadCheckpoints" />
           </div>
-        </div>
-      </section>
 
-      <section class="panel">
-        <header class="panel-head">
-          <span class="panel-title">底模状态</span>
-          <span class="model-status" :data-status="modelStatus">{{ modelStatusText }}</span>
-        </header>
-        <div class="panel-body">
-          <div class="summary-list">
-            <div>
-              <span>路径</span>
-              <b class="mono">{{ modelScanning ? '检测中…' : modelPath }}</b>
-            </div>
-            <div>
-              <span>期望位置</span>
-              <b class="mono">{{ formatValue(modelScan?.expected) }}</b>
-            </div>
-          </div>
-          <p v-if="modelDetail" class="note model-note">{{ modelDetail }}</p>
-          <p v-if="modelScanning" class="note model-note">正在扫描 models/ 目录…</p>
-          <p v-else-if="modelScanError" class="error-text model-note">{{ modelScanError }}</p>
-          <RouterLink v-if="needsModelSetup" to="/setup" class="btn ghost model-setup">
-            去环境准备下载底模
-          </RouterLink>
+          <label class="field wide extra-field">
+            <span class="field-label">高级覆盖 <span class="tag" data-kind="shared">可选</span></span>
+            <textarea v-model="extra" spellcheck="false" :disabled="locked" />
+            <span class="field-hint">
+              点分键 JSON，例如 <span class="inline-code">{"+train.extra.num_workers": 2}</span>。
+              表单字段优先于这里的高级覆盖。
+            </span>
+          </label>
         </div>
       </section>
+      <ColumnGrip v-if="!tuningFolded" label="调整调参与建议栏宽度" :width="currentWidth"
+        :resize="resizeTuning" @reset="resizeTuning()" />
+      <div class="wide-aside">
+        <section v-panel-size data-layout-id="config" class="panel">
+          <header class="panel-head">
+            <span class="panel-title">训练参数建议</span>
+            <button class="btn ghost" type="button" :disabled="locked || resuming" @click="adviceVersion++">重新估算</button>
+          </header>
+          <div class="panel-body">
+            <TrainRecommendation v-if="ready" :key="adviceVersion" :inputs="recommendationInputs" :fields="tuningFields"
+              :disabled="locked" :resuming="resuming" @apply="applyRecommendation" />
+          </div>
+        </section>
 
-      <section class="panel">
-        <header class="panel-head">
-          <span class="panel-title">命令行</span>
-          <span class="tag" data-kind="shared">CLI</span>
-        </header>
-        <div class="panel-body">
-          <div class="command-line">
-            <code class="command-text">{{ commandBusy ? '生成中…' : commandText }}</code>
-            <button class="btn" type="button" :disabled="!commandText || commandBusy" @click="copyCommand">
-              复制
-            </button>
-          </div>
-          <div class="command-actions">
-            <button class="btn" type="button" :disabled="terminalBusy || commandBusy" @click="openTerminal">
-              {{ terminalBusy ? '正在打开…' : '打开终端' }}
-            </button>
-            <button class="btn" type="button" @click="closeBrowser">关闭浏览器</button>
-          </div>
-        </div>
-      </section>
+        <section v-panel-size data-layout-id="command" class="panel command-panel">
+          <header class="panel-head">
+            <span class="panel-title">命令行</span>
+            <div class="command-tools">
+              <button v-if="draftCommand !== undefined" class="btn ghost" type="button"
+                :disabled="!generatedCommand" @click="draftCommand = undefined">恢复表单命令</button>
+              <button class="btn" type="button" :disabled="!commandText.trim()" @click="copyCommand">复制</button>
+            </div>
+            <div class="command-actions">
+              <button class="btn" type="button" :disabled="locked || terminalBusy || commandBusy" @click="openTerminal">
+                {{ terminalBusy ? '正在打开…' : '打开终端' }}
+              </button>
+              <button class="btn" type="button" @click="closeBrowser">关闭浏览器</button>
+              <GpuCleanup @refresh="adviceVersion++" />
+            </div>
+            <p v-if="commandError" class="error-text">{{ commandError }}</p>
+            <p v-if="draftCommand !== undefined" class="note">已编辑，复制会使用下方文本。打开终端和开始训练仍使用表单参数。</p>
+          </header>
+          <textarea v-model="commandText" class="command-text input" aria-label="训练命令" spellcheck="false"
+              :placeholder="commandBusy ? '生成中…' : '输入训练命令'" rows="15" />
+        </section>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.training-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; container-type: inline-size; }
+.training-fields :deep(.field-label) { flex-wrap: wrap; }
+.training-fields :deep(.field input), .training-fields :deep(.field select) { min-width: 0; }
+.train-workspace { position: relative; display: grid; grid-template-columns: clamp(240px, var(--tuning-width, 44%), 100% - 296px) minmax(0, 1fr); align-items: start; gap: 16px; min-width: 0; }
+.train-workspace.folded { grid-template-columns: minmax(0, 1fr); }
+.train-layout > .panel, .train-workspace > .panel { min-width: 0; }
+.train-workspace .panel-head { flex-wrap: wrap; }
+.train-workspace > .column-grip { left: -14px; }
+@container main (min-width: 960px) {
+  .wide-layout.train-layout:not(:has(.folded)) {
+    grid-template-columns: clamp(280px, var(--split-width, 33%), 100% - 630px) minmax(0, 1fr);
+  }
+}
+@container main (max-width: 959px) {
+  .train-workspace { grid-template-columns: minmax(0, 1fr); }
+  .train-workspace > .column-grip { display: none; }
+}
+.form-actions { flex-wrap: wrap; }
+@container (max-width: 335px) {
+  .training-fields :deep(.form-grid) { grid-template-columns: minmax(0, 1fr); }
+}
+
 .extra-field {
   margin-top: 18px;
 }
 
-.model-status {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 540;
-  line-height: 1.4;
-  white-space: nowrap;
-}
-
-.model-status[data-status='ok'] {
-  background: var(--sage-soft);
-  color: var(--sage);
-}
-
-.model-status[data-status='incomplete'] {
-  background: #f7ecd8;
-  color: var(--amber);
-}
-
-.model-status[data-status='missing'] {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.model-status[data-status='none'] {
-  background: var(--steel-soft);
-  color: var(--steel);
-}
-
-.model-note {
-  margin-top: 10px;
-}
-
-.model-setup {
-  margin-top: 12px;
-}
-
-.command-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bone);
-}
-
+.command-panel { display: flex; flex-direction: column; }
+.command-panel .panel-head { flex: none; gap: 10px; padding: 12px 16px; }
+.command-panel .panel-head p { margin: 0; flex-basis: 100%; }
+.command-tools, .command-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.command-tools { margin-left: auto; }
+.command-actions { flex-basis: 100%; }
+.command-panel .btn { min-height: 30px; padding: 5px 10px; font-size: 12px; }
 .command-text {
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  color: var(--ink-soft);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  white-space: nowrap;
+  flex: 1 1 auto;
+  min-height: 120px;
+  resize: none;
+  border: 0;
+  border-radius: 0;
+  padding: 14px 16px;
+  background: var(--bone);
+  overflow-wrap: anywhere;
+  font: 12px/1.65 var(--font-mono);
+  white-space: pre-wrap;
 }
-
-.command-line .btn {
-  flex: none;
-  min-height: 28px;
-  padding: 5px 10px;
-  font-size: 11.5px;
-}
-
-.command-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 12px;
-}
+.command-text:focus { outline: 1px solid var(--clay); outline-offset: -1px; }
 </style>

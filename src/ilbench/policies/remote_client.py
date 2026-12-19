@@ -11,6 +11,8 @@ import math
 import time
 import urllib.error
 import urllib.request
+import uuid
+from urllib.parse import urlsplit
 
 from ..config.snapshot import redact
 
@@ -20,6 +22,14 @@ class RemoteClient:
         self.url = str(url or '').strip().rstrip('/')
         self.token = str(token or '')
         self.timeout_s = float(timeout_s)
+        if not math.isfinite(self.timeout_s) or self.timeout_s <= 0:
+            raise ValueError('远程超时必须为有限正数')
+        if self.url:
+            parsed = urlsplit(self.url)
+            if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username is not None:
+                raise ValueError('请使用 HTTP(S) 推理地址，凭据请单独填写')
+        self._session = uuid.uuid4().hex
+        self._step = 0
         self._opener = opener or urllib.request.urlopen
 
     def health_url(self) -> str:
@@ -74,6 +84,9 @@ class RemoteClient:
         headers = {'Accept': 'application/json'}
         if body is not None:
             headers['Content-Type'] = 'application/json'
+            headers['X-Ilbench-Session'] = self._session
+            headers['X-Ilbench-Step'] = str(self._step)
+            self._step += 1
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
         # Never forward a bearer token to a redirect target.
         if self.token:
