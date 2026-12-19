@@ -44,9 +44,19 @@ def camera_devices(config) -> dict:
             f"devices={sorted(devices)}, keys={sorted(expected)}"
         )
     result = {}
+    bound = {}
     for name, device in devices.items():
         item = dict(device)
         item.setdefault("type", "opencv")
+        if item["type"] == "opencv" and item.get("index_or_path") is not None:
+            path = str(item["index_or_path"]).strip()
+            if path.isdecimal():
+                path = f"/dev/video{int(path)}"
+            if Path(path).is_absolute():
+                path = str(Path(path).resolve())
+            if path in bound:
+                raise ValueError(f"相机 {bound[path]} 和 {name} 重复绑定同一设备 {path}")
+            bound[path] = name
         for field in ("width", "height", "fps"):
             if field not in item:
                 raise ValueError(f"camera.devices.{name}.{field} is required")
@@ -87,22 +97,35 @@ def safety_limits(config) -> dict[str, list[float]]:
     return {key: [float(x) for x in value] for key, value in limits.items()}
 
 
+def follow_lead_limits(config) -> list[float]:
+    """额外目标距离仅对跟随六轴有效，单帧撤回量不得超过原步长。"""
+    limits = safety_limits(config)
+    if not limits:
+        raise ValueError('遥操作需要完整的 DM safety 限位')
+    steps = limits['max_delta']
+    lead = config.safety.get('follow_max_lead_rad')
+    if lead is None:
+        return steps
+    if type(lead) not in (int, float) or not math.isfinite(lead) or lead <= 0:
+        raise ValueError('safety.follow_max_lead_rad 必须是有限正数')
+    return [min(lead, 3 * step) for step in steps[:6]] + [steps[6]]
+
+
 def gripper_command_path(config) -> Path | None:
     value = config.record.get("gripper_command_file")
     return resolve_path(value) if value else None
 
 
-def preflight_ports(config) -> None:
+def preflight_ports(config, *, sides: tuple[str, ...] = ("robot", "teleoperator")) -> None:
     if plugin_for(config) != DEFAULT_PLUGIN:
         return
     ports = {}
-    for label in ("robot", "teleoperator"):
+    for label in sides:
         group = getattr(config, label)
         port = (group.get("args") or {}).get("port")
-        if port:
-            ports[label] = str(port)
-    if not ports:
-        return
+        if not port:
+            raise ValueError(f"{label}.args.port is required")
+        ports[label] = str(port)
     missing = [f"{label}={port}" for label, port in ports.items() if port.startswith("/dev/") and not Path(port).exists()]
     if missing:
         available = sorted(str(path) for path in Path("/dev").glob("com-*"))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -9,8 +10,13 @@ import time
 import uuid
 from pathlib import Path
 
+from ...config import wrap
+from ...runtime.record_session import STOPPED, frame_path
+from ...hardware.dm_arm.homing import validate_hold_config
+from ...data.record import validate_record
 from ...paths import PROJECT_ROOT, resolve_path
 from ..jobs.logs import artifacts, file_size, metrics, read_result, tail
+from ..jobs.metadata import launch_metadata
 from ..jobs.runner import Runner
 from ..jobs.store import JobStore
 from .config_service import resolve
@@ -29,6 +35,22 @@ STATUSES = ('running', 'completed', 'failed', 'stopped', 'interrupted')
 TERMINALS = ('x-terminal-emulator', 'gnome-terminal', 'konsole', 'xterm')
 
 
+def inference_flags(action: str, local_mode: str = 'offline', execute_remote: bool = False,
+                    confirm: bool = False) -> list[str]:
+    if local_mode not in ('offline', 'preview', 'execute') or (local_mode != 'offline' and action != 'inference'):
+        raise ValueError('本地设备模式仅适用于 inference 作业')
+    if execute_remote and action != 'remote':
+        raise ValueError('仅 remote 任务支持远程执行参数')
+    if action not in ('inference', 'remote'):
+        return []
+    execute = execute_remote is True or local_mode == 'execute'
+    if execute and confirm is not True:
+        raise ValueError('真机执行需要 confirm=true')
+    flag = 'true' if execute else 'false'
+    return ['inference.live=' + ('true' if local_mode != 'offline' else 'false'),
+            'inference.execute=' + flag, 'inference.confirm_execute=' + flag]
+
+
 def build_command(action: str, policy: str = 'bc', overrides: dict | None = None,
                   trials: str | None = None) -> tuple[list[str], str]:
     if action == 'evaluate':
@@ -37,6 +59,7 @@ def build_command(action: str, policy: str = 'bc', overrides: dict | None = None
         args = [str(Path(trials).expanduser().resolve())]
     else:
         _, args = resolve(policy, overrides)
+        args.extend(inference_flags(action))
     argv = [sys.executable, '-u', '-m', MODULES[action], *args]
     display = ' '.join(['ilbench', action, *(shlex.quote(arg) for arg in args)])
     return argv, display
@@ -109,13 +132,27 @@ class JobService:
             raise ValueError('Confirm real hardware recording first')
         if action == 'evaluate' and not trials:
             raise ValueError('trials path is required')
-        resolve(policy, overrides)
+        config, _ = resolve(policy, overrides)
+        if action == 'record':
+            validate_record(wrap(config))
+            if config['robot']['type'] == 'ilbench_dm_follower':
+                validate_hold_config(wrap(config))
+        if action == 'remote' and not str(config['remote'].get('url') or '').strip():
+            raise ValueError('请填写 remote.url')
 
     def launch(self, action: str, policy: str = 'bc', overrides: dict | None = None,
-               trials: str | None = None, confirm: bool = False) -> dict:
+               trials: str | None = None, confirm: bool = False, *,
+               execute_remote: bool = False, remote_token: str | None = None,
+               local_mode: str = 'offline') -> dict:
         self.check_launch(action, policy, overrides, trials, confirm)
 
-        _, args = resolve(policy, overrides)
+        if action != 'remote' and (execute_remote or remote_token is not None):
+            raise ValueError('仅 remote 任务支持远程执行参数')
+        config, args = resolve(policy, overrides)
+        args.extend(inference_flags(action, local_mode, execute_remote, confirm))
+        if action == 'remote':
+            if remote_token is None and any(k.lstrip('+') == 'remote.url' for k in (overrides or {})):
+                remote_token = ''
         ident = uuid.uuid4().hex[:12]
         folder = self.store.folder(ident)
         folder.mkdir(parents=True, exist_ok=True)
@@ -145,16 +182,27 @@ class JobService:
             'command': [sys.executable, '-u', '-m', MODULES[action], *args],
             'output': _relative(output),
             'gripper': gripper,
+            **launch_metadata(action, args),
         }
+        if local_mode != 'offline':
+            job['local_mode'] = local_mode
+        if action == 'record':
+            job['teleop_mode'] = config['teleop']['mode']
+            job['record_control'] = config['robot']['type'] == 'ilbench_dm_follower'
+            job['record_cameras'] = list(config['camera']['devices'] or {}) if config['stream']['enabled'] else []
         self.store.write(job)
 
         def on_exit(current: dict, code: int) -> None:
-            current['status'] = 'stopped' if code < 0 else ('completed' if code == 0 else 'failed')
+            stopped = code < 0 or (code == 143 and action in ('remote', 'inference')) or (current.get('record_control') and code == STOPPED)
+            current['status'] = 'stopped' if stopped else ('completed' if code == 0 else 'failed')
             current['returncode'] = code
             self.store.write(current)
 
         try:
-            self.runner.start(job, folder, on_exit)
+            if remote_token is None:
+                self.runner.start(job, folder, on_exit)
+            else:
+                self.runner.start(job, folder, on_exit, remote_token=remote_token)
         except Exception:
             job['status'] = 'failed'
             self.store.write(job)
@@ -192,21 +240,107 @@ class JobService:
             deleted.append(ident)
         return {'ok': True, 'deleted': deleted, 'skipped': skipped}
 
+    def record_state(self, ident: str) -> dict:
+        job = self.get(ident)
+        if job['action'] != 'record':
+            raise ValueError('仅数据采集任务支持采集控制')
+        if job['status'] != 'running':
+            return {'phase': 'ended', 'token': '', 'cameras': []}
+        if not job.get('record_control'):
+            return {'phase': 'error', 'token': '', 'cameras': [],
+                    'error': '当前驱动不支持采集控制，请到运行记录停止进程。'}
+        folder = self.store.folder(ident)
+        try:
+            state = json.loads((folder / 'control_state.json').read_text())
+        except FileNotFoundError:
+            state = {'phase': 'starting', 'token': ''}
+        if state['phase'] == 'active':
+            try:
+                state['progress'] = json.loads((folder / 'progress.json').read_text())
+            except FileNotFoundError:
+                pass
+        return {**state, 'cameras': job['record_cameras']}
+
+    def control_record(self, ident: str, action: str, token: str, confirm: bool) -> dict:
+        folder = self.store.folder(ident)
+        if action == 'disable':
+            # 独立且不可撤销的标志。即使状态文件损坏或有迟到的回零请求也优先失能。
+            job = self.get(ident)
+            if job['status'] != 'running' or job['action'] != 'record' or not job.get('record_control'):
+                raise ValueError('没有可失能的采集会话')
+            (folder / 'disable').touch()
+            return {'ok': True}
+        state = self.record_state(ident)
+        keys = {'next': 'right', 'retry': 'left', 'finish': 'esc'}
+        if action in keys:
+            progress = state.get('progress', {})
+            if (state['phase'] != 'active' or not token or progress.get('token') != token
+                    or progress.get('stage') not in ('recording', 'reset', 'retry_reset')
+                    or (folder / 'disable').exists() or (folder / 'control.json').exists()):
+                raise ValueError('录制阶段已变化，请等待最新进度')
+            if progress['stage'] == 'retry_reset' and action == 'retry':
+                raise ValueError('当前已请求重录')
+            command = dict(key=keys[action], token=token, time=time.time())
+            self._write_command(folder / 'episode_command.json', json.dumps(command))
+            return {'ok': True}
+        required = {'hold': 'active', 'return': 'holding', 'cancel': 'returning'}
+        if (action not in required or state['phase'] != required[action] or not token
+                or state['token'] != token or (folder / 'disable').exists()):
+            raise ValueError('采集控制状态已变化，请刷新后重试')
+        if action == 'return' and confirm is not True:
+            raise ValueError('请确认回零路径安全')
+        self._write_command(folder / 'control.json', json.dumps({'action': action, 'token': token}))
+        return {'ok': True}
+
+    def record_frame(self, ident: str, camera: str) -> bytes:
+        state = self.record_state(ident)
+        if camera not in state['cameras'] or state['phase'] not in ('active', 'holding', 'returning'):
+            raise FileNotFoundError
+        path = frame_path(self.store.folder(ident), camera)
+        if time.time() - path.stat().st_mtime > 2:
+            raise FileNotFoundError
+        return path.read_bytes()
+
     def set_gripper(self, ident: str, command: str) -> dict:
         if command not in ('open', 'close', 'toggle'):
             raise ValueError('unsupported gripper command: ' + command)
+        return self._record_command(ident, command)
+
+    def keyboard_step(self, ident: str, joint: int, direction: int) -> dict:
+        if type(joint) is not int or not 0 <= joint <= 6 or type(direction) is not int or direction not in (-1, 1):
+            raise ValueError('无效的关节或步进方向')
+        command = json.dumps({'joint': joint, 'direction': direction, 'time': time.time()})
+        return self._record_command(ident, command, keyboard=True)
+
+    def _record_command(self, ident: str, command: str, *, keyboard: bool = False) -> dict:
         job = self.get(ident)
+        if keyboard and job.get('teleop_mode') != 'keyboard':
+            raise ValueError('仅键盘采集任务允许关节步进')
         if job.get('action') != 'record':
             raise ValueError('只有数据采集任务支持夹爪控制，当前任务类型为 ' + str(job.get('action')))
         if job.get('status') != 'running':
             raise ValueError('采集任务已结束（' + str(job.get('status')) + '），无法下发夹爪命令')
+        if job.get('record_control'):
+            folder = self.store.folder(ident)
+            if (self.record_state(ident)['phase'] != 'active' or (folder / 'disable').exists()
+                    or (folder / 'control.json').exists()):
+                raise ValueError('当前采集阶段禁止手动控制')
         path = job.get('gripper')
         if not path:
             raise ValueError('该任务没有夹爪命令通道，仅数据采集任务支持夹爪控制')
         target = resolve_path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(command + '\n')
+        self._write_command(target, command)
         return {'ok': True, 'command': command, 'file': path}
+
+    @staticmethod
+    def _write_command(target: Path, command: str) -> None:
+        tmp = target.with_name(uuid.uuid4().hex + '.tmp')
+        try:
+            tmp.write_text(command + '\n')
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def detail(self, ident: str) -> dict:
         job = self.get(ident)

@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 from ...paths import JOBS_DIR
+from ...config.snapshot import secret_key
 
 logger = logging.getLogger('ilbench.server.store')
 
@@ -56,6 +57,10 @@ class JobStore:
             raise RuntimeError(f'job {ident} record is missing fields: {", ".join(missing)}')
         if not isinstance(job['created'], (int, float)) or isinstance(job['created'], bool):
             raise RuntimeError(f'job {ident} record has invalid created timestamp')
+        # Old jobs may contain token overrides in their persisted argv.
+        if isinstance(job.get('command'), list):
+            job['command'] = [arg for arg in job['command']
+                              if not secret_key(str(arg).partition('=')[0].lstrip('+'))]
         return job
 
     def all(self) -> list[dict]:

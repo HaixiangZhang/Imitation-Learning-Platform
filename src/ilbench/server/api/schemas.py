@@ -1,6 +1,6 @@
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr, StrictBool
 
 Action = Literal['record', 'inspect', 'train', 'inference', 'evaluate', 'remote']
 GripperCommand = Literal['open', 'close', 'toggle']
@@ -10,12 +10,26 @@ class GripperRequest(BaseModel):
     command: GripperCommand
 
 
+class RecordControlRequest(BaseModel):
+    action: Literal['hold', 'return', 'cancel', 'disable', 'next', 'retry', 'finish']
+    token: str = ''
+    confirm: StrictBool = False
+
+
+class RecordStepRequest(BaseModel):
+    joint: int = Field(strict=True, ge=0, le=6)
+    direction: int = Field(strict=True, ge=-1, le=1)
+
+
 class LaunchRequest(BaseModel):
     action: Action
     policy: str = 'bc'
     overrides: dict[str, Any] = Field(default_factory=dict)
     trials: str | None = None
-    confirm: bool = False
+    confirm: StrictBool = False
+    local_mode: Literal['offline', 'preview', 'execute'] = 'offline'
+    execute_remote: StrictBool = False
+    remote_token: SecretStr | None = None
 
 
 class ValidateRequest(BaseModel):

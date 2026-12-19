@@ -1,18 +1,10 @@
+import type { components } from './types/jobs.generated'
+
 export type Action = 'record' | 'inspect' | 'train' | 'inference' | 'remote' | 'evaluate'
 
 export type JobStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'interrupted' | 'unknown'
 
-export interface JobSummary {
-  id: string
-  action: Action | string
-  policy: string
-  status: JobStatus | string
-  created: number
-  command: string[]
-  output: string
-  returncode?: number | null
-  gripper?: string | null
-}
+export type JobSummary = components['schemas']['JobSummary']
 
 export type GripperCommand = 'open' | 'close' | 'toggle'
 
@@ -33,6 +25,9 @@ export interface LaunchPayload {
   overrides?: Record<string, unknown>
   trials?: string
   confirm?: boolean
+  local_mode?: 'offline' | 'preview' | 'execute'
+  execute_remote?: boolean
+  remote_token?: string
 }
 
 export interface CommandPayload {
@@ -44,6 +39,7 @@ export interface CommandPayload {
 
 export interface CommandResult {
   argv: string[]
+  multiline?: string
   display: string
 }
 
@@ -73,6 +69,7 @@ export interface DatasetPreview {
 }
 
 export interface DatasetScanEntry {
+  delete_revision?: string | null
   name: string
   path: string
   episodes: number | null
@@ -133,6 +130,7 @@ export interface ConfigFileSource {
 }
 
 export interface ConfigWorkspace {
+  policy_errors?: Record<string, string>
   policy: string
   policies: string[]
   config: Config
@@ -141,6 +139,7 @@ export interface ConfigWorkspace {
 }
 
 export interface ConfigPreviewResult {
+  policy_errors?: Record<string, string>
   ok: boolean
   config?: Config
   params?: ConfigParam[]
@@ -167,6 +166,7 @@ export interface StreamCamera {
 }
 
 export interface StreamInfo {
+  occupied?: boolean
   enabled: boolean
   mode: string
   transport: string

@@ -1,5 +1,8 @@
+import math
+import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -8,8 +11,10 @@ from .. import hub
 from .. import result
 from ..hardware.dm_arm.feedback import check_joint_feedback
 from ..hardware.dm_arm.params import (
+    DEFAULT_PLUGIN,
     camera_devices,
     cli_value,
+    follow_lead_limits,
     gripper_command_path,
     plugin_for,
     preflight_ports,
@@ -77,6 +82,26 @@ def check_dataset_root(root, resume: bool) -> None:
         )
 
 
+def _dm_follow(c) -> bool:
+    return (c.teleop.mode in ('leader', 'hybrid') and c.robot.type == 'ilbench_dm_follower'
+            and c.teleoperator.type == 'ilbench_dm_leader' and plugin_for(c) == DEFAULT_PLUGIN)
+
+
+def _record_follow_args(c) -> dict:
+    if not _dm_follow(c):
+        return {}
+    from ..hardware.dm_arm.feedback import LeaderReader
+    from ..hardware.dm_arm.teleop import startup_limit
+
+    gap, tolerance = startup_limit(c)
+    reader = LeaderReader(c)
+    return {
+        'record_caps': follow_lead_limits(c), 'record_fps': float(c.record.fps),
+        'startup_max_error_rad': gap, 'startup_tolerance_rad': tolerance,
+        'leader_read_retries': reader.retries, 'leader_timeout_s': reader.timeout,
+    }
+
+
 def validate_record(c) -> None:
     if not c.robot.type or not c.teleoperator.type:
         raise ValueError('configure actual registered robot and teleoperator first')
@@ -85,6 +110,20 @@ def validate_record(c) -> None:
             raise ValueError(f'record.{key} must be positive')
     # record_root 顺带校验 dataset_name 合法性以及它与 dataset.root 的互斥关系。
     record_root(c)
+    if (c.get('teleop') or {}).get('mode') not in ('leader', 'hybrid', 'keyboard'):
+        raise ValueError('无效的采集遥操作类型')
+    camera_devices(c)
+    _record_follow_args(c)
+    if c.teleop.mode != 'leader':
+        if (c.robot.type != 'ilbench_dm_follower' or plugin_for(c) != DEFAULT_PLUGIN
+                or not safety_limits(c) or not gripper_command_path(c)):
+            raise ValueError('键盘或混合采集需要 DM 从臂、安全限位和命令文件')
+        if c.teleop.mode == 'hybrid' and c.teleoperator.type != 'ilbench_dm_leader':
+            raise ValueError('混合采集需要 DM 主臂')
+        for key in ('step', 'max_delta'):
+            value = c.teleop[key]
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f'teleop.{key} 必须是有限正数')
 
 
 def build_record_args(c) -> list[str]:
@@ -98,14 +137,23 @@ def build_record_args(c) -> list[str]:
 
     path = gripper_command_path(c)
     # lerobot-record 自带键盘监听，采集时统一关闭主臂键盘夹爪，避免抢占按键。
-    teleop_args['keyboard_gripper'] = False
+    teleop_type = c.teleoperator.type
+    if c.teleop.mode == 'keyboard':
+        teleop_type = 'ilbench_dm_keyboard'
+        teleop_args = {'step': c.teleop.step, 'max_delta': c.teleop.max_delta}
+    else:
+        teleop_args['keyboard_gripper'] = False
+        teleop_args.update(_record_follow_args(c))
+        if c.teleop.mode == 'hybrid':
+            teleop_args['has_gripper'] = False
+            teleop_args['gripper_step'] = min(c.teleop.step, c.teleop.max_delta, robot_args['max_delta'][-1])
     if path is not None:
         teleop_args['gripper_command_file'] = str(path)
 
     args = [
-        'lerobot-record',
+        sys.executable, '-m', 'lerobot.scripts.lerobot_record',
         f'--robot.type={c.robot.type}',
-        f'--teleop.type={c.teleoperator.type}',
+        f'--teleop.type={teleop_type}',
         f'--dataset.repo_id={c.dataset.repo_id}',
         f'--dataset.fps={c.record.fps}',
         f'--dataset.num_episodes={c.record.episodes}',
@@ -131,7 +179,10 @@ def main(argv=None):
     c = load(argv)
     hub.disable(c)
     validate_record(c)
-    preflight_ports(c)
+    if c.teleop.mode == 'keyboard':
+        preflight_ports(c, sides=('robot',))
+    else:
+        preflight_ports(c)
     missing = check_joint_feedback(c)
     if missing:
         raise ValueError(
@@ -145,13 +196,31 @@ def main(argv=None):
         check_dataset_root(dataset_dir, resume)
         dataset_dir.parent.mkdir(parents=True, exist_ok=True)
 
+    if _dm_follow(c):
+        # LeRobot 会在 teleop.connect() 之前使能从臂并归零夹爪，必须提前只读核对主从姿态。
+        from ..hardware.dm_arm.teleop import preflight_mapping
+        from ..runtime.teleop_session import without_leader_gripper
+
+        checked = without_leader_gripper(c) if c.teleop.mode == 'hybrid' else c
+        print(f'[record] {preflight_mapping(checked)}', flush=True)
+
     path = gripper_command_path(c)
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('open\n')
 
     started = time.time()
-    subprocess.run(build_record_args(c), check=True, env=hub.env(c))
+    args = build_record_args(c)
+    folder = os.environ.pop('ILBENCH_RECORD_JOB', None)
+    if folder:
+        # 工作台在独立作业进程内直接调用同一 LeRobot 入口，设备只打开一次。
+        from ..runtime.record_session import RecordSession
+
+        code = RecordSession(Path(folder), c).run(args)
+        if code:
+            return code
+    else:
+        subprocess.run(args, check=True, env=hub.env(c))
     if dataset_dir is None:
         print('[record] record.dataset_name 与 dataset.root 都未配置，跳过本地数据检查')
         return 0
@@ -221,7 +290,7 @@ def post_record(c, extra: dict) -> int:
         ),
     )
     if not auto:
-        print('[record] auto_inspect=false，仅生成 manifest.json')
+        print('[record] auto_inspect=false，已生成 quality.json、manifest.json 和 result.json，未生成数据划分')
         return 0
     return 0 if quality['ok'] else 1
 

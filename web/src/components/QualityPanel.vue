@@ -63,7 +63,7 @@ const record = computed(() => manifest.value?.record ?? null)
 </script>
 
 <template>
-  <section class="panel">
+  <section v-panel-size data-layout-id="quality" class="panel">
     <header class="panel-head">
       <span class="panel-title">质量报告</span>
       <div class="quality-actions">

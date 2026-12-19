@@ -8,6 +8,7 @@ import type { GripperCommand } from '../api/types'
 import type { JobDetailData, JobFilters, JobPage, JobResultEnvelope } from '../api/types/job'
 import { openJobStream } from '../api/stream'
 import AppIcon from '../components/AppIcon.vue'
+import DeleteButton from '../components/DeleteButton.vue'
 import JobDetail from '../components/JobDetail.vue'
 import JobList from '../components/JobList.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -39,10 +40,12 @@ const pageNumber = computed(() => pageIndex.value + 1)
 
 const checkedIds = ref<string[]>([])
 const deleting = ref(false)
-const confirmingDelete = ref(false)
 
 let closeStream: (() => void) | null = null
-let detailTimer: number | null = null
+let listVersion = 0
+let detailVersion = 0
+let listPending = false
+let active = false
 let listTimer: number | null = null
 
 function stopStream() {
@@ -51,11 +54,10 @@ function stopStream() {
   streaming.value = false
 }
 
-function isRunning() {
-  return detail.value?.job.status === 'running'
-}
-
 async function loadJobs() {
+  if (!active) return
+  const version = ++listVersion
+  listPending = true
   const params = new URLSearchParams({
     limit: String(PAGE_SIZE),
     offset: String(pageIndex.value * PAGE_SIZE),
@@ -64,7 +66,8 @@ async function loadJobs() {
   if (filters.status) params.set('status', filters.status)
   if (filters.policy) params.set('policy', filters.policy)
   try {
-    const data = await api.get<JobPage>(`/jobs?${params.toString()}`)
+    const data = await api.get<JobPage>(`/jobs?${params.toString()}`, { silent: true })
+    if (version !== listVersion) return
     if (!data.items.length && data.total > 0 && pageIndex.value > 0) {
       pageIndex.value = Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1)
       await loadJobs()
@@ -74,73 +77,55 @@ async function loadJobs() {
     const visible = new Set(data.items.map((item) => item.id))
     checkedIds.value = checkedIds.value.filter((id) => visible.has(id))
   } catch (cause) {
-    toast.push('error', errorMessage(cause))
+    if (version === listVersion) toast.push('error', errorMessage(cause))
+  } finally {
+    if (version === listVersion) listPending = false
   }
 }
 
-async function loadDetail(id = selectedId.value) {
-  if (!id) {
-    detail.value = null
-    jobResult.value = undefined
-    return
-  }
+async function loadDetail() {
+  const id = selectedId.value
+  if (!active || !id) return
+  const version = ++detailVersion
+  const current = () => version === detailVersion && selectedId.value === id
+  stopStream()
   detailLoading.value = true
   try {
-    const data = await api.get<JobDetailData>(`/detail?id=${encodeURIComponent(id)}`)
-    // 直播中保留首次读到的日志尾部，避免与已经推送的增量内容重复渲染。
-    const keepBaseLog = streaming.value && detail.value?.job.id === data.job.id
-    const baseLog = detail.value?.log || ''
-    if (data.job.status !== 'running') {
-      stopStream()
-      streamedLog.value = ''
+    const data = await api.get<JobDetailData>(`/detail?id=${encodeURIComponent(id)}`, { silent: true })
+    if (!current()) return
+    detail.value = data
+    streamedLog.value = ''
+    if (data.job.status === 'running') {
+      streaming.value = true
+      // 完整文件的字节偏移与详情中截取的日志尾部长度不同。
+      closeStream = openJobStream(id, data.log_size, {
+        onChunk(chunk) {
+          if (current()) streamedLog.value = (streamedLog.value + chunk).slice(-LOG_LIMIT)
+        },
+        onMetrics(points) {
+          if (current() && detail.value) detail.value.metrics = points
+        },
+        onEnd() {
+          if (current()) void refresh()
+        },
+        onError() {
+          // 下一次列表刷新时取新快照并续读，避免服务离线时快速重连。
+          if (current()) stopStream()
+        },
+      })
+      return
     }
-    detail.value = keepBaseLog ? { ...data, log: baseLog } : data
+    try {
+      const result = await api.get<JobResultEnvelope>(`/jobs/${encodeURIComponent(id)}/result`, { silent: true })
+      if (current()) jobResult.value = result
+    } catch {
+      if (current()) jobResult.value = null
+    }
   } catch (cause) {
-    detail.value = null
-    toast.push('error', errorMessage(cause))
+    if (current()) toast.push('error', errorMessage(cause))
   } finally {
-    detailLoading.value = false
+    if (current()) detailLoading.value = false
   }
-}
-
-async function loadResult(id = selectedId.value) {
-  if (!id) {
-    jobResult.value = undefined
-    return
-  }
-  try {
-    jobResult.value = await api.get<JobResultEnvelope>(`/jobs/${encodeURIComponent(id)}/result`)
-  } catch {
-    jobResult.value = null
-  }
-}
-
-function appendStreamed(chunk: string) {
-  const next = streamedLog.value + chunk
-  streamedLog.value = next.length > LOG_LIMIT ? next.slice(next.length - LOG_LIMIT) : next
-}
-
-function startStream() {
-  stopStream()
-  const current = detail.value
-  if (!selectedId.value || !current) return
-  // 从完整日志文件的字节数续读，避免用 60KB 尾部日志的长度当偏移。
-  streaming.value = true
-  closeStream = openJobStream(selectedId.value, current.log_size ?? 0, {
-    onChunk: appendStreamed,
-    onEnd: async () => {
-      streaming.value = false
-      streamedLog.value = ''
-      await loadDetail()
-      await loadResult()
-      await loadJobs()
-    },
-    onError: async () => {
-      streaming.value = false
-      streamedLog.value = ''
-      await loadDetail()
-    },
-  })
 }
 
 async function selectJob(id: string) {
@@ -162,12 +147,7 @@ async function stopJob() {
 }
 
 async function refresh() {
-  await loadJobs()
-  if (selectedId.value) {
-    await loadDetail()
-    await loadResult()
-    if (isRunning() && !streaming.value) startStream()
-  }
+  await Promise.all([loadJobs(), loadDetail()])
 }
 
 async function applyFilters(next: JobFilters) {
@@ -204,7 +184,6 @@ async function confirmDelete() {
     const skippedRunning = (result.skipped ?? []).some((item) => item.reason === 'running')
     if (deleted.length) toast.push('ok', `已删除 ${deleted.length} 条运行记录`)
     if (skippedRunning) toast.push('info', '运行中的任务已跳过')
-    confirmingDelete.value = false
     checkedIds.value = checkedIds.value.filter((id) => !deleted.includes(id))
     if (deleted.includes(selectedId.value)) {
       selectedId.value = ''
@@ -234,57 +213,55 @@ async function setGripper(command: GripperCommand) {
   }
 }
 
-watch(
-  selectedId,
-  async (id) => {
-    stopStream()
-    streamedLog.value = ''
-    detail.value = null
-    jobResult.value = undefined
-    if (!id) return
-    await loadDetail(id)
-    await loadResult(id)
-    if (isRunning()) startStream()
-  },
-  { immediate: true },
-)
+watch(selectedId, () => {
+  ++detailVersion
+  stopStream()
+  streamedLog.value = ''
+  detail.value = null
+  detailLoading.value = false
+  jobResult.value = undefined
+  void loadDetail()
+})
 
 watch(
   () => route.query.id,
   (value) => {
-    const id = typeof value === 'string' ? value : ''
-    if (id && id !== selectedId.value) selectedId.value = id
+    selectedId.value = typeof value === 'string' ? value : ''
   },
 )
 
-onMounted(async () => {
-  await loadJobs()
-  listTimer = window.setInterval(() => loadJobs(), 5000)
-  detailTimer = window.setInterval(async () => {
-    if (!selectedId.value || !detail.value) return
-    try {
-      const data = await api.get<JobDetailData>(
-        `/detail?id=${encodeURIComponent(selectedId.value)}`,
-      )
-      if (data.job.status !== 'running') {
-        detail.value = data
-        streamedLog.value = ''
-        stopStream()
-        await loadResult()
-        await loadJobs()
-      } else {
-        detail.value = { ...data, log: detail.value.log }
-      }
-    } catch {
-      // Keep the last known detail during a transient refresh failure.
+function pause() {
+  active = false
+  ++listVersion
+  ++detailVersion
+  listPending = false
+  detailLoading.value = false
+  stopStream()
+  if (listTimer !== null) window.clearInterval(listTimer)
+  listTimer = null
+}
+
+function updateVisibility() {
+  if (document.hidden) return pause()
+  if (active) return
+  active = true
+  void refresh()
+  listTimer = window.setInterval(() => {
+    if (!listPending) void loadJobs()
+    if (!streaming.value && !detailLoading.value && detail.value?.job.status === 'running') {
+      void loadDetail()
     }
-  }, 3000)
+  }, 5000)
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', updateVisibility)
+  updateVisibility()
 })
 
 onUnmounted(() => {
-  stopStream()
-  if (detailTimer) window.clearInterval(detailTimer)
-  if (listTimer) window.clearInterval(listTimer)
+  document.removeEventListener('visibilitychange', updateVisibility)
+  pause()
 })
 </script>
 
@@ -302,7 +279,7 @@ onUnmounted(() => {
   </PageHeader>
 
   <div class="jobs-layout">
-    <section class="panel jobs-side">
+    <section v-panel-size data-layout-id="side" class="panel jobs-side">
       <header class="panel-head">
         <span class="panel-title">任务</span>
         <span class="mono muted">{{ page.total }}</span>
@@ -324,31 +301,11 @@ onUnmounted(() => {
           @toggle-all="toggleAll"
         >
           <template #toolbar>
-            <button
-              class="btn danger delete-btn"
-              type="button"
-              :disabled="!checkedIds.length || deleting"
-              @click="confirmingDelete = true"
-            >
-              {{ deleting ? '正在删除…' : `删除选中（${checkedIds.length}）` }}
-            </button>
-            <div v-if="confirmingDelete && checkedIds.length" class="delete-confirm">
-              <span>
-                会删除 <code>var/jobs/&lt;id&gt;</code> 目录且不可恢复，确认删除
-                {{ checkedIds.length }} 条运行记录？
-              </span>
-              <button class="btn danger" type="button" :disabled="deleting" @click="confirmDelete">
-                确认删除
-              </button>
-              <button
-                class="btn ghost"
-                type="button"
-                :disabled="deleting"
-                @click="confirmingDelete = false"
-              >
-                取消
-              </button>
-            </div>
+            <DeleteButton
+              :label="`删除选中的 ${checkedIds.length} 条运行记录`"
+              :message="`永久删除选中的 ${checkedIds.length} 条运行记录及其作业目录？此操作无法撤销。`"
+              :disabled="!checkedIds.length || deleting" @confirm="confirmDelete"
+            />
           </template>
         </JobList>
       </div>
@@ -365,7 +322,7 @@ onUnmounted(() => {
       />
     </section>
 
-    <section v-else class="panel jobs-empty">
+    <section v-else v-panel-size data-layout-id="empty" class="panel jobs-empty">
       <div class="empty">
         <strong>{{ detailLoading ? '正在读取任务…' : '选择一个任务' }}</strong>
         <span>左侧列表中的运行记录会在这里展开日志、指标和输出文件。</span>
@@ -375,37 +332,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.delete-btn {
-  min-height: 28px;
-  padding: 5px 9px;
-  font-size: 11.5px;
-}
-
-.delete-confirm {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid #d9b9b0;
-  border-radius: 7px;
-  background: var(--danger-soft);
-  color: var(--danger);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-
-.delete-confirm code {
-  font-family: var(--font-mono);
-}
-
-.delete-confirm .btn {
-  min-height: 26px;
-  padding: 4px 9px;
-  font-size: 11.5px;
-}
-
 .jobs-layout {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);

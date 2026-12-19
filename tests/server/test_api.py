@@ -62,6 +62,7 @@ def test_command_display(tmp_path):
     assert data['display'].startswith('ilbench train policy=bc')
     assert 'train.steps=2' in data['display']
     assert data['argv'][-1] == 'train.steps=2'
+    assert data['multiline'].splitlines() == ['ilbench train ' + chr(92), '  policy=bc ' + chr(92), '  train.steps=2']
 
 
 def test_terminal_requires_available_emulator(tmp_path, monkeypatch):
@@ -263,3 +264,40 @@ def test_detail_reports_missing_and_corrupt_records(tmp_path):
     assert broken.json()['request_id']
 
 
+
+
+def test_delete_only_confirmed_current_scanned_dataset(tmp_path, monkeypatch):
+    from ilbench.server.api import routes_data
+
+    data = tmp_path / 'data'
+    root = data / 'recordings' / 'tomato_01'
+    outside = tmp_path / 'outside'
+    for folder in (root, outside):
+        (folder / 'meta').mkdir(parents=True)
+        (folder / 'meta/info.json').write_text('{"total_episodes": 0}')
+    (data / 'link').symlink_to(outside, target_is_directory=True)
+    (root / 'linked').symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(routes_data, 'DATA_DIR', data)
+    monkeypatch.setattr(routes_data, 'PROJECT_ROOT', tmp_path)
+    client = client_for(tmp_path)
+    url = '/api/dataset/delete'
+
+    def payload():
+        entry, = client.get('/api/dataset/scan').json()['datasets']
+        return {'path': entry['path'], 'revision': entry['delete_revision'], 'confirm': True}
+
+    body = payload()
+    assert client.post(url, json={**body, 'confirm': False}).status_code == 400
+    for bad in ['data', 'data/recordings', 'data/link', 'data/../outside', str(outside), str(root)]:
+        assert client.post(url, json={**body, 'path': bad}).status_code == 409
+    (root / 'meta/info.json').write_text('{"total_episodes": 1}')
+    assert client.post(url, json=body).status_code == 409
+    assert root.is_dir()
+    body = payload()
+    with monkeypatch.context() as patch:
+        patch.setattr(client.app.state.jobs, 'list', lambda **kwargs: [{'status': 'running'}])
+        assert client.post(url, json=body).status_code == 409
+    assert client.post(url, json=body).is_success
+    assert not root.exists() and (outside / 'meta/info.json').is_file()
+    assert client.get('/api/dataset/scan').json()['datasets'] == []
+    assert client.post(url, json=body).status_code == 409

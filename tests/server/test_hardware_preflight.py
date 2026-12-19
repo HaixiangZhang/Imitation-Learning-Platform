@@ -62,7 +62,7 @@ def test_check_joint_feedback_only_reads(monkeypatch):
 
     assert missing == ['joint_5']
     assert len(buses) == 1
-    assert buses[0].port == '/dev/com-7-tty'
+    assert buses[0].port == load([]).robot.args.port
     assert buses[0].closed is True
     # 只连接、刷新状态和读参数；没有使能、切模式或下发运动
     assert set(buses[0].calls) <= {'connect', 'add_motor', 'refresh', 'read'}
@@ -225,3 +225,12 @@ def test_record_aborts_before_subprocess_when_joint_missing(monkeypatch):
 
     assert '24V' in str(excinfo.value)
     assert runs == []
+
+
+def test_keyboard_record_preflight_skips_leader(monkeypatch):
+    checked = []
+    monkeypatch.setattr(preflight_service, 'preflight_ports', lambda config, *, sides: checked.append(sides))
+    monkeypatch.setattr(preflight_service, 'check_joint_feedback', lambda config: [])
+    result = preflight_service.preflight({'teleop.mode': 'keyboard'})
+    assert checked == [('robot',)]
+    assert 'teleoperator=' not in checks_of(result)['serial']['message']

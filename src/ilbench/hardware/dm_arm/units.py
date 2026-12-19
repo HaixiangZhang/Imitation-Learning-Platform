@@ -1,3 +1,14 @@
+import math
+
+
+def leader_angles(raw: dict, settings) -> list[float]:
+    """与真机主臂相同的六轴方向和零位映射，夹爪单独处理。"""
+    return [
+        (raw[f"joint_{i + 1}"] - 2048) * math.tau / 4096 * settings.direction[i] + settings.offset[i]
+        for i in range(6)
+    ]
+
+
 def map_range(value: float, in_min: float, in_max: float, out_min: float, out_max: float) -> float:
     return (value - in_min) * (out_max - out_min) / (in_max - in_min) + out_min
 

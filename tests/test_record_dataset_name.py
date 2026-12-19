@@ -98,3 +98,19 @@ def test_build_record_args_omits_root_when_unset():
     args = build_record_args(load(['dataset.root=null']))
     assert not any(arg.startswith('--dataset.root=') for arg in args)
     assert record_root(load(['dataset.root=null'])) is None
+
+
+def test_record_modes_use_current_python_and_isolate_leader(monkeypatch):
+    import sys
+
+    monkeypatch.setenv('PATH', '')
+    keyboard = build_record_args(load(['teleop.mode=keyboard']))
+    assert keyboard[:3] == [sys.executable, '-m', 'lerobot.scripts.lerobot_record']
+    assert '--teleop.type=ilbench_dm_keyboard' in keyboard
+    assert not any(arg.startswith(('--teleop.port=', '--teleop.direction=')) for arg in keyboard)
+    assert '--dataset.push_to_hub=false' in keyboard
+    hybrid = build_record_args(load(['teleop.mode=hybrid', 'teleoperator.args.has_gripper=true']))
+    assert '--teleop.has_gripper=false' in hybrid
+    assert '--teleop.gripper_step=0.1' in hybrid
+    with pytest.raises(ValueError, match='遥操作类型'):
+        validate_record(load(['teleop.mode=unknown']))

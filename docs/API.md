@@ -2,7 +2,7 @@
 
 服务默认监听 `http://127.0.0.1:8765`，所有业务接口位于 `/api`。OpenAPI 文档在 `/docs`，原始 schema 在 `/openapi.json`。
 
-当前共 **47 个 HTTP 接口 + 1 个 WebSocket**，按分组：配置、数据集、产物、任务、视频流、相机、模型检测、硬件预检、文档、遥操作、运行时与健康检查。
+接口清单以当前服务的 OpenAPI 为准。主要分组包括配置、数据集、产物、任务、视频流、相机、模型检测、硬件预检、文档、遥操作、运行时与健康检查。
 
 错误统一返回：
 
@@ -50,6 +50,8 @@
 }
 ```
 
+训练请求还会返回 `multiline`，以 Bash 续行符连接逐项转义的参数，供训练页预览和复制。
+
 ### POST /api/terminal
 
 请求体与 `/api/command` 相同。服务端使用解析后的参数构造命令并在宿主机图形终端中打开；不接受客户端传入的原始命令。找不到可用终端时返回 400。
@@ -67,12 +69,13 @@
 
 ### GET /api/config/workspace?policy=bc
 
-返回配置组合视图，供配置中心定位源码：
+返回配置组合视图，供配置中心定位源码。工作区、预览和影响查询共用按 YAML 文件状态失效的磁盘组合缓存，未保存的草稿单独组合。若其他策略无法组合，`policy_errors` 按策略名返回错误，影响范围仅统计组合成功的策略。直接加载损坏的策略会返回 400。
 
 ```json
 {
   "policy": "bc",
   "policies": ["act", "bc"],
+  "policy_errors": {},
   "config": {},
   "params": [
     {
@@ -141,6 +144,14 @@
 ```
 
 ## 数据集
+
+### GET /api/dataset/available
+
+返回 `paths` 数组和按路径索引的 `entries`。每项含字符串版本号 `revision` 和 `settings`。成功的质量检查会保存 repo_id、train_fraction、val_fraction 和 split_file，仅检查完整性时设置可能为空。读取 `var/dataset-history.json`，同一路径去重、最近检查在前。项目内使用相对路径，外部导入保留绝对路径。完整性检查和带划分的质量检查写入各自结果，任一已知失败、目录缺失或文件签名变化都会隐藏该项。普通扫描和预览不写入日志。
+
+### POST /api/dataset/history/delete
+
+提交 `{"path":"data/recordings/example","revision":"从 entries 原样取得","confirm":true}`。版本过期需刷新后重试。仅删除路径日志，不删除数据集目录。repo_id 下拉历史独立保存在浏览器。
 
 ### POST /api/dataset/preview
 
@@ -223,6 +234,8 @@
 
 ### POST /api/launch
 
+本地 `action=inference` 使用顶层 `local_mode`。默认 `offline` 回放数据集，`preview` 只读采样，`execute` 还要求布尔值 `confirm=true`。设备模式需提供 `inference.checkpoint`，与采集、遥操作和远程推理互斥。普通 overrides 不允许设置 `inference.live`、执行确认标志或 `safety.max_action_age_s`。远程沿用 `action=remote` 和 `execute_remote`。
+
 ```json
 {
   "action": "train",
@@ -258,7 +271,13 @@
 
 ### GET /api/jobs/{id}
 
-返回任务详情：
+新任务在 `job.json` 和 API 的 `job` 对象中记录以下启动信息，旧任务可能没有这些字段。
+
+- `git_commit` 是启动时的 Git HEAD，无法读取时为 `null`。未提交的改动不包含在提交号中。
+- `config_hash` 是按最终命令参数解析并脱敏后的配置快照 SHA-256，包含任务专属的输出路径。
+- `dataset_fingerprint` 是启动时数据集 `meta/` 的指纹。评估任务记录 trials 文件的 SHA-256。本地设备推理、远程推理或输入不可用时为 `null`。采集完成后的数据指纹见 `result.json` 的 `dataset.fingerprint`。
+
+任务详情示例
 
 ```json
 {
@@ -286,7 +305,7 @@
 
 ### GET /api/jobs/{id}/logs?offset=0
 
-SSE 日志流。`offset` 是已经读取的字节数，避免重复发送。
+SSE 日志流。指标文件变化时，`event: metrics` 返回末尾 60,000 字节内可解析的指标数组。结束后通过详情接口读取完整指标。`offset` 是已经读取的字节数，避免重复发送。
 
 ```text
 data: {"chunk": "..."}
@@ -294,6 +313,20 @@ data: {"chunk": "..."}
 event: end
 data: {"status": "completed"}
 ```
+
+### GET /api/record/settings 与 POST /api/record/settings
+
+GET 返回 `{revision, values, history: {instructions, dataset_names}}`。POST 传 `{revision, changes}`，其中 changes 是采集表单相对共享配置的完整点路径差异，例如 `{"teleop.mode":"keyboard","task.instruction":"抓取方块"}`。返回更新后的同结构数据。历史各保留最近 50 条。版本冲突返回 409，非法参数返回 400。启动任务仍需提交 overrides 并单独确认。
+
+### GET/POST /api/jobs/{id}/record 和 GET /api/jobs/{id}/frame
+
+DM 采集状态包含 `phase`、阶段标识 `token`、`cameras` 和可选的 `error`。启动后进入 active，POST 传 `{"action":"hold","token":"当前阶段标识"}`。收到 holding 后使用新标识并显式提交 `action=return`、`confirm=true`。回零途中可提交 `{"action":"cancel","token":"returning 阶段标识"}`，等待 holding 和新 token 才表示已重新保持。确认前取消无需请求。disable 无需标识，优先于其他动作。写入成功不代表设备已经完成动作，继续读取状态。disabled 表示已执行驱动失能流程，需现场核实。
+
+`frame?camera=名称` 返回录制进程最新 JPEG，不会打开相机。无匹配画面或帧已过期时返回 404。
+
+### POST /api/jobs/{id}/step
+
+仅限正在运行的 `teleop_mode=keyboard` 采集任务。请求体示例 `{"joint":0,"direction":-1}`，关节索引 0–6，方向为 ±1。命令经任务独立文件传递，超过 0.5 秒失效，成功仅表示已写入。混合模式通过下方夹爪接口步进。
 
 ### POST /api/jobs/{id}/gripper
 
@@ -319,6 +352,14 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 
 返回 `{"ok": true, "deleted": ["..."], "skipped": [{"id": "...", "reason": "running"}]}`。运行中的任务会被跳过（`reason=running`），不存在的 id 记为 `reason=missing`；空列表返回 400，id 只允许 `[A-Za-z0-9._-]` 且解析后必须位于 `var/jobs` 内。
 
+### 独立策略服务
+
+[GPU 端部署](USAGE.md#6-远程推理)使用独立端口，以下两个接口均要求 `Authorization: Bearer <ILBENCH_REMOTE_TOKEN>`。
+
+- `GET /health` 返回 ok、policy、device、camera_keys。
+- `POST /predict` 接收 `{"observations":{"state":[0,0,0,0,0,0,0],"images":{"observation.images.front":"<base64 JPEG>"}}}`，返回 `{"action":[0,0,0,0,0,0,0]}`。状态和动作均为七个有限数值。
+- 连续任务由客户端携带 `X-Ilbench-Session` 与从 0 递增的 `X-Ilbench-Step`，第 0 帧重置策略。不传头部按独立单帧处理。服务只保留一个连续会话，过期或乱序帧返回 409。
+
 ### POST /api/inference/remote/ping
 
 探测远端策略服务，请求体字段都可省略，缺省回落到 `configs/remote/default.yaml`。
@@ -331,15 +372,15 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 
 ### POST /api/inference/remote/predict
 
-把一次观测转发给远端服务，用于页面上的单帧连通性测试。
+传入 `observations` 时直接转发。页面单帧预测使用 `capture: true`，确认后暂停预览，只读采集关节位置与相机图像并发送至指定地址。不可同时传非空 `observations`。不会执行返回动作。
 
 ```json
-{"url": "http://192.168.1.20:9000/predict", "observations": {"state": [], "images": {}}}
+{"url": "http://192.168.1.20:9000/predict", "capture": true}
 ```
 
 远端协议：`POST <url>` 收到 `{"observations": {...}}`，需返回 `{"action": [...]}`。响应为 `{"ok": true, "action": [0.1, ...], "latency_ms": 42, "message": "...", "raw": {...}}`；超时、连接失败、非 2xx、JSON 非法都返回 `ok: false` 加可读 `message`。
 
-远程推理任务通过 `POST /api/launch` 的 `action: "remote"` 启动，实际执行 `python -m ilbench.remote_inference`。dry-run 只记录动作；真机下发需要 overrides 同时带 `inference.execute=true` 与 `inference.confirm_execute=true`，否则启动前报错。
+远程推理任务通过 `POST /api/launch` 的 `action: "remote"` 启动，实际执行 `python -m ilbench.remote_inference`。默认只读采样，不使能、不回零。仅当请求顶层同时有 `execute_remote: true` 和 `confirm: true` 时允许真机执行。通用 overrides 禁止覆盖 `inference.execute`、`inference.confirm_execute` 和令牌。临时令牌通过顶层 `remote_token` 传入，仅注入该任务子进程，配置快照和命令不记录令牌。覆盖远端 URL 时请显式提供新令牌。已带凭据的本地配置文件在编辑器中隐藏，不能在线覆盖。
 
 ## 视频流
 
@@ -471,7 +512,25 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 `src/ilbench/models.py` 的 `inspect()` 给出 `ok` / `incomplete` / `missing` 三态；扫描只读项目根 `models/` 下的本地目录，不联网、不下载。
 
+### POST /api/models/open-folder
+
+仅接受 JSON 空对象 `{}`，在运行 Studio 的电脑上打开项目固定的 `models/` 目录，成功返回 `{"ok": true}`。不接受路径或查询参数。目录缺失、为符号链接或桌面文件管理器启动失败时返回 400，不创建目录、不修改模型。
+
+### POST /api/models/dependency
+
+提交 `{"base":"models/smolvla_base","dependency":"models/SmolVLM2-500M-Video-Instruct"}`，校验两个本地目录，同步更新视觉模型与分词器引用。返回规范化的绝对路径 `path` 和备份目录 `backup`，无需改动时后者为 null。详见 [模型设置](MODELS.md#32-让-smolvla-从本地加载依赖)。
+
+### POST /api/models/recommend
+
+请求示例 `{"policy":"smolvla","pretrained":"models/smolvla_base","root":"data/recordings/demo","train_fraction":0.8}`。可选的 train_fraction 仅用于估算。返回 `values`（train.* 点路径）、`summary`、`reasons` 和 `warnings`。根据当前设备可用容量、权重大小、底模学习率、策略、图像和帧数估算。不会启动训练。缺少硬件或元数据时给出降级提示。
+
+### GET /api/models/checkpoints?policy=bc
+
+返回 `{policy, candidates}`，按修改时间从新到旧排列。候选项含 name、path、status、detail 和 size_bytes。BC 使用 .pt，原生策略使用 pretrained_model/train_config.json。未通过快检的候选保留原因，不能直接选择。
+
 ### GET /api/models/scan?policy=smolvla
+
+返回的 `models_dir` 是 Studio 所在电脑上项目模型目录的绝对路径。检查结果包括权重大小 `size_bytes`。若本地权重结构正确但缺少外部视觉模型缓存，会另附 `warning`。
 
 ```json
 {
@@ -505,7 +564,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 {"policy": "smolvla", "path": "models/smolvla_base", "save": true}
 ```
 
-`path` 缺省或空串时用 `/api/models/scan` 的 `suggested`；都没有返回 400 并提示把模型放到 `models/` 下。`save=false` 只检查不写盘；`save=true` 用配置中心的 `patch()` 生成保留注释的新文本，再由 `save()` 落盘（备份到 `var/config-backups/` 并做整体校验）。`path` 可以是相对项目根的路径，也可以是绝对路径。
+`path` 缺省或空串时用 `/api/models/scan` 的 `suggested`；都没有返回 400 并提示把模型放到 `models/` 下。`save=false` 只检查不写盘；`save=true` 用配置中心的 `patch()` 生成保留注释的新文本，再由 `save()` 落盘（备份到 `var/config-backups/` 并做整体校验）。底模路径必须位于项目 models/ 下。快检未通过时不会保存。
 
 ```json
 {
@@ -592,7 +651,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ## 遥操作
 
-环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）和 `keyboard`（键盘步进）两种模式，配置在 `configs/teleop/default.yaml`（`mode`、`rate_hz`、`max_delta`）。
+环境准备页的遥操作会话：`leader`（Dynamixel 主臂跟随）、`hybrid`（六轴跟随加键盘夹爪）和 `keyboard`（键盘步进）三种模式，配置在 `configs/teleop/default.yaml`（`mode`、`step`、`max_delta`）。
 
 > `mode`、`execute` 都可省略：`mode` 取 `teleop.mode`，`execute` 取 `teleop.execute`（默认 `false`，即演练）。键盘单步增量由 `teleop.step` 决定，通过 `start` 与 `status` 返回的 `step` 字段下发给前端，前端不再硬编码。
 
@@ -600,18 +659,37 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 任何 `start` 都必须带 `confirm: true`；`execute` 只是决定是否真的打开串口驱动电机。`execute: false` 是默认的演练模式，只维护会话状态并记录动作，不打开串口、不下发电机指令。
 
+### GET/POST /api/arm/homing/settings
+
+读取保持和回零的可调参数及版本。保存传入 `{revision, changes}`，键名沿用 `teleop.*`，仅允许保持和回零白名单。与遥操作设置共用版本、空闲检查及配置校验，版本变化返回 409。参数写入 `configs/homing/default.yaml`，下次启动生效。
+
+### GET /api/teleop/settings
+
+返回 `{revision, values}`。数值参数使用完整路径，包括 `teleoperator.freq`、`safety.follow_max_lead_rad` 和遥操作面板中的 13 项 `teleop` 参数。六轴启动越界容差仅在配置中心编辑。读取不打开设备。
+
+### POST /api/teleop/settings
+
+提交 `{"revision":"读取时返回的完整摘要","changes":{"teleop.return_speed_rad_s":0.3}}`，只发送修改项。仅空闲时可写，校验后通过配置中心备份并更新 YAML，返回新摘要与参数。会话占用或文件冲突返回 409，请重新读取。保存不启动设备，下次启动时生效。
+
+### POST /api/teleop/check?mode=leader
+
+仅在用户主动点击时探测。返回 `{ok, checks: [{ok, message}]}`。主臂模式依次查询从臂参数、主臂位置，`mode=keyboard` 仅查询从臂。不使能、不回零、不写寄存器。与遥操作、采集和远程推理冲突时返回 409。
+
+主臂和自定义模式在通信检查通过后，追加六轴映射检查。返回最大角差、对应关节及所有越界或角差过大的关节。映射使用主臂方向与软件偏移，排除夹爪。主从角差检查使用 `teleop.startup_max_error_rad`。从臂偏出边界不超过 `teleop.startup_tolerance_rad`（六轴上下界共用，默认 0.03 rad）和该轴单步上限时返回提示，允许启动，首个目标仍限制在行程内。真机启动独立重查，夹爪回零后、首次跟随前再复核。任一检查失败均拒绝跟随。
+
 ### POST /api/teleop/start
 
 ```json
 {"mode": "keyboard", "execute": false, "confirm": true}
 ```
 
-`mode` 省略时取配置里的 `teleop.mode`；只接受 `leader` / `keyboard`，其他值返回 422。
+`mode` 省略时取配置里的 `teleop.mode`；只接受 `leader` / `hybrid` / `keyboard`，其他值返回 422。
 ```json
 {
   "ok": true,
   "active": true,
   "mode": "keyboard",
+  "phase": "keyboard",
   "started_at": 1797498116.3550465,
   "execute": false,
   "step": 0.02,
@@ -619,11 +697,27 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 }
 ```
 
-`started_at` 是 Unix 时间戳（秒）。`confirm` 不是 `true` 时返回 400，错误信息会说明该操作会驱动真实机械臂。`execute: true` 时先做 `preflight_ports` 串口预检，再按模式打开设备：始终打开从臂，`leader` 模式额外打开主臂并启动 `rate_hz` 频率的后台跟随线程，把主臂动作按 `safety` 限位和 `teleop.max_delta` 裁剪后下发从臂。串口预检或设备连接失败返回 400/500，会话会先 `stop` 再抛错，不会留下使能的电机。
+`started_at` 是 Unix 时间戳（秒）。`confirm` 不是 `true` 时返回 400，错误信息会说明该操作会驱动真实机械臂。`execute: true` 时先做 `preflight_ports` 串口预检，再按模式打开设备：`keyboard` 仅连接从臂，`leader` 和 `hybrid` 先核对主臂，再连接从臂。夹爪回零后再次核对双臂角差，按 `teleoperator.freq` 的目标频率（默认 50 Hz）跟随主臂六轴校准后的绝对角度。即使主臂静止，从臂也会主动对齐。相邻指令受 `safety.max_delta` 限制，六轴同向运动时目标与反馈的允许距离逐步增至 `safety.follow_max_lead_rad`，不扩大行程。运行中主臂通信失败最多额外重试 `teleop.leader_read_retries` 次，共用 `teleop.leader_timeout_s` 时限。主臂读取超时或次数耗尽时解除映射，从臂反馈正常则进入位置保持，原因见 `GET /api/teleop/status` 的 `last_error`。串口预检或设备连接失败返回 400/500，会话会先 `stop` 再抛错，尽力失能已连接的电机。
+
+### POST /api/teleop/hold
+
+仅用于正在真机跟随的 `leader` 和 `hybrid` 会话，无需请求体。控制线程解除主臂映射，以从臂新鲜反馈锁定六轴和夹爪目标。成功后返回 `status` 对象，`phase` 为 `holding`。主臂通信重试耗尽或超时也会进入同样的保持流程。此时电机仍有力，主臂恢复不会自动恢复映射。
+
+### POST /api/teleop/cancel-return
+
+传入 `{started_at, generation}`，取自当前状态的 `started_at` 和 `return_generation`。只接受正在回零的同一会话及轮次。控制线程从实时反馈捕获保持位置后返回 holding，轮次递增。未确认保持时请核对状态，必要时立即失能。
+
+### POST /api/teleop/return-zero
+
+同时传入 `generation=status.return_generation`，首轮为 0，可省略。取消后须按新轮次重新确认。
+
+仅接受真机保持状态。操作者确认回程安全后，传入布尔值 `confirm: true` 和本次 `status.started_at` 的原始数值，不得取整或复用上次会话的值。确认缺失、会话过期或重复操作均不能启动回零。
+
+请求成功返回 `phase: "returning"` 的状态对象。请继续查询状态。六轴按限速返回机械零位，期间保持夹爪开度。默认要求六轴各自位置误差不超过 0.02 rad、实测角速度绝对值不超过 0.05 rad/s，连续满足 3 帧后退出并尝试失能。回零不会重新连接或重标定电机。停止命令可中断保持和回零；反馈异常、停滞或超时会停止并尝试失能。
 
 ### POST /api/teleop/stop
 
-停止跟随线程、尽力失能电机并断开主从臂串口，幂等。
+停止跟随线程、尽力失能电机并断开主从臂串口，幂等。设备仍在退出或从臂失能核验失败时返回 409。请读取状态中的 `disable_error` 并现场确认安全，`active=false` 仅代表软件会话结束。
 
 ```json
 {"ok": true, "active": false}
@@ -632,14 +726,18 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### GET /api/teleop/status
 
 ```json
-{"active": false, "mode": null, "started_at": null, "execute": false, "step": 0.02, "last_action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "last_error": null}
+{"active": false, "phase": "idle", "return_generation": 0, "disable_error": null, "mode": null, "started_at": null, "execute": false, "step": 0.02, "last_action": [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "last_error": null}
 ```
+
+`follow_metrics` 为最近一个完整跟随窗口的统计，约每秒更新，初始为 null。停止后保留上次结果，下次启动清空。`hz` 和 `frames` 是控制频率和帧数，`read_ms`、`send_ms` 分别是平均双臂读取、计算及发送耗时，`retries` 是本窗口主臂重试次数。按 J1–J6 排列的数组包括单步限幅次数 `step_clips`、行程限幅次数 `travel_clips`、行程内目标与实测位置的最大绝对误差 `peak_error_rad` 及实测角速度绝对峰值 `peak_speed_rad_s`。同一窗口的 `position_mean_speed_rad_s` 用相邻位置差绝对值之和除以采样时长，`feedback_mean_speed_rad_s` 为反馈角速度绝对值的时间加权均值。无有效时间间隔时两者为 null。
+
+`phase` 可取 `idle`、`following`、`keyboard`、`holding`、`returning`。保持和回零期间 `active` 仍为真，拒绝键盘步进和其他硬件任务。
 
 `step` 是键盘单步增量（来自 `teleop.step`），`last_action` 是最近一次成功下发的 7 维动作（`joint_1..6` + `gripper`），`last_error` 是最近一次跟随或断开的错误。服务进程退出时会自动 `stop` 当前会话。
 
 ### POST /api/teleop/step
 
-只在 `keyboard` 模式且会话 `active` 时可用，其他情况返回 400。
+键盘模式可步进七轴，自定义跟随只允许夹爪索引 6。未启动、保持或回零时返回 400。
 
 ```json
 {"joints": {"0": 0.02, "6": -0.1}}
@@ -661,6 +759,28 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 返回后端版本 `{"version": "1.5.0"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。`pyproject.toml`、`__init__.py`、`web/package.json` 三处必须一致（`tests/server/test_version.py` 校验）。
 
+### POST /api/gpu/preview 和 /api/gpu/terminate
+
+仅限回环连接。向 preview 提交 `{}`，返回 `threshold`（MiB）、`processes`（pid、name、mib）与一次性 `ticket`。核对列表并明确确认后向 terminate 提交 `{"ticket":"上次预览返回的值","confirm":true}`。预览 60 秒后过期，新预览令旧凭据失效。后端重新核对进程身份和显存，返回已发送 SIGTERM 的 `sent` 和跳过的 `skipped` 两组 PID，不接受指定 PID。
+
 ### GET /api/runtime
 
 返回服务端解释器、Python 版本、项目根、离线状态、关键包、GPU、串口和相机配置。只做只读探测，不打开设备；`torch`/`lerobot` 缺失时对应字段为 `null`。
+
+### 自定义遥操作（v1.6.0）
+
+`/api/teleop/check?mode=hybrid` 和启动请求中的 `mode: "hybrid"` 强制跳过主臂 7 号电机，不修改持久配置。`POST /api/teleop/step` 仅接受夹爪增量，例如 `{"joints":{"6":0.02}}`。正值闭合，负值张开。返回目标值，真机由跟随线程按安全限位统一下发。
+
+### 本地删除接口
+
+- `POST /api/dataset/delete` 传扫描结果中的 `path`、以 `delete_revision` 为值的 `revision` 和 `confirm: true`。仅删除项目 data 内已扫描的数据集目录及其内容。作业运行中、目录版本已变化或目标不在扫描结果时返回 409。
+- `POST /api/record/history/delete` 传 `revision`、`field`（task.instruction 或 record.dataset_name）、`value` 和 `confirm: true`。返回新的采集设置和历史。删除当前保存的名称时同时关闭续录，不删除数据集目录，不修改共享 YAML。
+
+### 布局与数据集完整性
+
+- `GET /api/layout` 读取 `web/src/layout.defaults.json`，`POST /api/layout` 提交 `{page,width,collapsed,layout:{split,tuningWidth,folded,panels:{卡片标识:{width,height}}},changes:{其他页面:布局}}`。单位为像素，分栏和卡片尺寸可省略。训练页的 tuningWidth 保存中间调参栏宽度，folded 表示调参栏是否收至顶部。仅接受已知页面和受限尺寸，合并调整过的页面，记录启动页 start 并原子替换固定文件。源码缺失、链接或不可写时返回 409。
+- `POST /api/dataset/integrity` 接受空对象，返回 `{items:[{root,status,reasons,cleanable,operation}],revision}`。状态为 complete、incomplete 或 unknown。只读检查本地 LeRobot v3 数据，不下载。
+- `POST /api/dataset/cleanup` 需要 `{revision,confirm:true}`。服务端重新核对候选集、目录身份与运行状态，变化或占用返回 409。成功返回 `{deleted:[相对路径],quarantined:{原路径:隔离路径}}`。不接受客户端指定删除路径。
+- `GET /api/stream` 的 `occupied` 表示采集或远程任务正在占用本机设备。录制期间使用作业帧接口，禁止另开本机预览。
+
+采集作业的 `GET /api/jobs/{id}/record` 在 active 时附带可选的 `progress`，包括数据集序号 episode、本次 index 与 total、stage、原生监听标志 native 和本阶段 token。序号从 1 开始。stage 为 recording、reset_pending、reset、retry_reset、retry 或 saving。向同一路径 POST next、retry、finish 时使用 progress.token，仅在可交互的录制与恢复阶段有效。控制指令 hold、return、cancel、disable 仍使用原控制协议，独立于逐条进度。

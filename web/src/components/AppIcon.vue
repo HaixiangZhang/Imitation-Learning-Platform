@@ -2,6 +2,8 @@
 defineProps<{ name: string; size?: number | string }>()
 
 const icons: Record<string, string> = {
+  cross: '<path d="M5 5l14 14M19 5 5 19"/>',
+  chevron: '<path d="m5 9 7 7 7-7"/>',
   home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/>',
   record: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>',
   inspect:
@@ -17,6 +19,7 @@ const icons: Record<string, string> = {
   arrow: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
   copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  save: '<path d="M4 3h12l5 5v13H3V3z"/><path d="M7 3v6h9V3M7 21v-8h10v8"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/>',
   alert: '<path d="M12 3 2 21h20L12 3z"/><path d="M12 9v5"/><path d="M12 17h.01"/>',
   external: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5H5V6h5"/>',

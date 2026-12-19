@@ -1,5 +1,6 @@
 checkpoint: null # [POLICY]
 max_steps: 300 # [TUNE]
+live: false # [SHARED] 本地读取从臂与相机，默认回放数据集
 execute: false # [SHARED] explicit opt-in
 confirm_execute: false # [SHARED] 真机下发二次确认
 

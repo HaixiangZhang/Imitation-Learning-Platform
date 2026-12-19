@@ -1,11 +1,17 @@
+import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Body, Depends, HTTPException
 
+from ..deps import dataset_lock, get_jobs
+
+from ...data import history
 from ...paths import CONFIG_DIR, JOBS_DIR, PROJECT_ROOT, resolve_path
 from ..services.config_service import resolve
+from ..services.dataset_integrity import inspect_datasets, quarantine, remove_empty
 from .schemas import DatasetPreviewRequest
 from .schemas_data import DatasetQualityResponse
 
@@ -142,6 +148,21 @@ def _display(path: Path) -> str:
         return str(path)
 
 
+def _delete_revision(root: Path, current: Path) -> str | None:
+    """仅给项目数据目录内的真实数据集签发版本，目录替换或元数据更新后失效。"""
+    if current == root or root.is_symlink() or current.resolve() != current.absolute():
+        return None
+    info = current / 'meta' / 'info.json'
+    if info.is_symlink() or info.parent.is_symlink() or current.is_mount():
+        return None
+    try:
+        stats = [path.stat() for path in (current, info)]
+    except OSError:
+        return None
+    identity = [(s.st_dev, s.st_ino, s.st_ctime_ns) for s in stats]
+    return hashlib.sha256(str(identity).encode()).hexdigest()
+
+
 def _scan_datasets(root: Path) -> dict:
     if not root.is_dir():
         return {
@@ -177,6 +198,7 @@ def _scan_datasets(root: Path) -> dict:
             'fps': info.get('fps'),
             'robot_type': info.get('robot_type') or '',
             'updated': updated,
+            'delete_revision': _delete_revision(root, current),
         })
         dirnames[:] = []
 
@@ -218,6 +240,90 @@ def _weight_items() -> list[Path]:
 @router.get('/dataset/scan')
 def scan():
     return _scan_datasets(DATA_DIR)
+
+
+def _integrity_roots() -> dict[str, Path]:
+    if DATA_DIR.is_symlink():
+        return {}
+    roots = {entry['path']: PROJECT_ROOT / entry['path']
+             for entry in _scan_datasets(DATA_DIR)['datasets']}
+    recordings = DATA_DIR / 'recordings'
+    if not recordings.is_symlink() and recordings.is_dir():
+        for root in recordings.iterdir():
+            if root.is_dir() and not root.name.startswith('.'):
+                roots[_display(root)] = root
+    return roots
+
+
+@router.post('/dataset/integrity')
+def dataset_integrity() -> dict:
+    roots = _integrity_roots()
+    report, _ = inspect_datasets(DATA_DIR, roots)
+    history.record({roots[item['root']]: item['status'] == 'complete' for item in report['items']}, 'integrity')
+    return report
+
+
+@router.get('/dataset/available')
+def available_datasets() -> dict:
+    entries = history.entries()
+    return {'paths': list(entries), 'entries': entries}
+
+
+@router.post('/dataset/history/delete')
+def forget_dataset(path: str = Body(...), revision: str = Body(...), confirm: bool = Body(False, strict=True)):
+    if not confirm:
+        raise ValueError('请确认移除路径记录')
+    history.forget(path, revision)
+    return {'ok': True}
+
+
+@router.post('/dataset/cleanup')
+def cleanup_datasets(revision: str = Body(...), confirm: bool = Body(False, strict=True),
+                     jobs=Depends(get_jobs)) -> dict:
+    if not confirm or not revision:
+        raise ValueError('请先检查并确认清理范围')
+    with dataset_lock:
+        if jobs.list(status='running'):
+            raise HTTPException(409, '请等待运行中的作业结束后再清理数据集')
+        roots = _integrity_roots()
+        report, candidates = inspect_datasets(DATA_DIR, roots)
+        if revision != report['revision']:
+            raise HTTPException(409, '清理范围已变化，请重新检查并确认')
+        deleted, moved = [], {}
+        try:
+            for name, snapshot in candidates.items():
+                if isinstance(snapshot, dict):
+                    moved[name] = _display(quarantine(roots[name], DATA_DIR, snapshot))
+                else:
+                    remove_empty(roots[name], DATA_DIR, snapshot)
+                    deleted.append(name)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, f'清理中止，已删除 {len(deleted)} 项，已隔离 {len(moved)} 项，请重新检查') from exc
+        return {'deleted': deleted, 'quarantined': moved}
+
+
+@router.post('/dataset/delete')
+def delete_dataset(path: str = Body(...), revision: str = Body(...), confirm: bool = Body(False, strict=True),
+                   jobs=Depends(get_jobs)):
+    if not confirm or not revision:
+        raise ValueError('请先确认删除已扫描的数据集')
+    with dataset_lock:
+        if jobs.list(status='running'):
+            raise HTTPException(409, '请等待运行中的作业结束后再删除数据集')
+        # 仅接受扫描结果中的精确路径，不能通过手动导入删除外部目录。
+        entries = _scan_datasets(DATA_DIR)['datasets']
+        item = next((entry for entry in entries if entry['path'] == path), None)
+        if item is None or item['delete_revision'] != revision:
+            raise HTTPException(409, '数据集不存在、已变化或不允许删除，请重新扫描')
+        target = PROJECT_ROOT / path
+        if (not target.is_relative_to(DATA_DIR) or target == DATA_DIR
+                or _delete_revision(DATA_DIR, target) != revision):
+            raise ValueError('只能删除 data 内已确认的数据集目录')
+        try:
+            shutil.rmtree(target)
+        except OSError as exc:
+            raise HTTPException(500, '未能完整删除数据集，请检查权限并重新扫描') from exc
+        return {'ok': True, 'path': path}
 
 
 @router.get('/artifacts')

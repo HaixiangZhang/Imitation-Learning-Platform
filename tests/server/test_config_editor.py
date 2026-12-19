@@ -36,7 +36,7 @@ def test_workspace_maps_sources(client):
     assert port['file'] == 'configs/robot/dm_follower.yaml'
     assert port['local_path'] == 'args.port'
     assert port['line'] == 4
-    assert port['value'] == '/dev/com-7-tty'
+    assert port['value'] == resolve('bc')[0]['robot']['args']['port']
     assert port['shared'] is True
 
     assert params['train.steps']['file'] == 'configs/train/bc.yaml'
@@ -321,3 +321,110 @@ def test_impact(client):
     data = client.get('/api/config/impact', params={'path': 'configs/dataset/default.yaml'}).json()
     assert data['shared'] is True
     assert 'bc' in data['policies']
+
+
+@pytest.mark.parametrize('content, path, value, expected', [
+    ('# 说明\nsteps:   50   # keep\nlist: [1,2,3]', 'steps', 500, 'steps:   500   # keep'),
+    ("name: 'old'  # 保留\r\nitems: [x,y]\r\n", 'name', 'new', "name: 'new'  # 保留"),
+    ('items: [old,next]\n', 'items.0', 'a,b', 'items: ["a,b",next]'),
+    ('items: [1,2,  3]  # keep\nname: "x"\n', 'items.1', 42, 'items: [1,42,  3]  # keep'),
+])
+def test_patch_changes_only_target_scalar(client, content, path, value, expected):
+    updated = config_editor_service.patch('train/bc.yaml', path, value, content)['content']
+    original = next(line for line in content.splitlines() if line.startswith(path.split('.')[0] + ':'))
+    assert updated == content.replace(original, expected)
+
+
+def test_workspace_cache_and_failure_isolation(client, monkeypatch):
+    editor = config_editor_service
+    calls = []
+    compose = editor._compose
+
+    def counted(policy, drafts):
+        calls.append(policy)
+        return compose(policy, drafts)
+
+    monkeypatch.setattr(editor, '_compose', counted)
+    first = editor.workspace('bc')
+    first['config']['train']['steps'] = -1
+    assert editor.preview('bc')['config']['train']['steps'] > 0
+    assert editor.impact('dataset/default.yaml')['shared']
+    assert calls == editor.policies()
+    path = editor.CONFIG_DIR / 'train' / 'act.yaml'
+    original = path.read_text()
+    path.write_text('steps: [')
+    data = editor.workspace('bc')
+    assert 'train/act.yaml' in data['policy_errors']['act']
+    assert 'act' not in editor.impact('dataset/default.yaml')['policies']
+    assert editor.preview('bc')['policy_errors'] == data['policy_errors']
+    with pytest.raises(ValueError, match='act'):
+        editor.workspace('act')
+    path.write_text(original)
+    assert not editor.workspace('act')['policy_errors']
+    assert 'act' in editor.impact('dataset/default.yaml')['policies']
+    assert len(calls) == 3 * len(editor.policies())
+
+
+def test_workspace_hides_credentials_and_blocks_raw_execution_changes(client):
+    remote = config_editor_service.CONFIG_DIR / 'remote/default.yaml'
+    remote.write_text(remote.read_text().replace('token: ""', 'token: fixture-sensitive'))
+    response = client.get('/api/config/workspace')
+    assert response.status_code == 200
+    assert 'fixture-sensitive' not in response.text
+    assert 'fixture-sensitive' not in client.post('/api/config/preview', json={}).text
+    files = {f['path']: f for f in response.json()['files']}
+    item = files['configs/inference/bc.yaml']
+    item['content'] = item['content'].replace('execute: false', 'execute: true')
+    assert client.post('/api/config/save', json={'files': [item]}).status_code == 400
+
+
+def test_teleop_settings(client):
+    url = '/api/teleop/settings'
+    data = client.get(url).json()
+    assert len(data['values']) == 15
+    assert 'teleop.startup_tolerance_rad' not in data['values']
+    revision = data['revision']
+    for changes in ({'safety.follow_max_lead_rad': 0}, {'teleop.startup_tolerance_rad': 0.025},
+                    {'teleop.execute': 1}, {'teleop.return_settle_frames': 1},
+                    {'teleop.leader_read_retries': 1.5}, {'teleop.return_stall_s': 99},
+                    {'teleop.return_speed_rad_s': 0}, {'teleoperator.freq': -1}):
+        assert client.post(url, json={'revision': revision, 'changes': changes}).status_code == 400
+    assert client.get(url).json() == data
+    changes = {'teleop.return_speed_rad_s': 0.3, 'teleoperator.freq': 55, 'teleop.leader_read_retries': 0,
+               'safety.follow_max_lead_rad': 0.25}
+    body = {'revision': revision, 'changes': changes}
+    saved = client.post(url, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['values'] == {**data['values'], **changes}
+    assert client.get(url).json() == saved.json()
+    assert client.post(url, json=body).status_code == 409
+    assert 'offset:' in (config_editor_service.CONFIG_DIR / 'teleoperator/dm_leader.yaml').read_text()
+
+
+def test_shared_tolerance_in_config_center(client):
+    workspace = client.get('/api/config/workspace').json()
+    param = next(p for p in workspace['params'] if p['path'] == 'teleop.startup_tolerance_rad')
+    assert param['editable'] and param['value'] == 0.03
+    item = next(f for f in workspace['files'] if f['path'] == param['file'])
+    original = item['content']
+    for value, status in [(-0.1, 400), (0.025, 200)]:
+        item['content'] = original.replace('startup_tolerance_rad: 0.03', f'startup_tolerance_rad: {value}')
+        response = client.post('/api/config/save', json={'files': [item]})
+        assert response.status_code == status, response.text
+    group = client.get('/api/config/workspace').json()['config']['teleop']
+    assert group['startup_tolerance_rad'] == 0.025
+    assert group['hold_joint_tolerance_rad'] == 0.02
+
+
+def test_homing_settings_are_shared_and_revision_checked(client):
+    url = '/api/arm/homing/settings'
+    data = client.get(url).json()
+    assert all(k.startswith(('teleop.hold_', 'teleop.return_')) for k in data['values'])
+    body = {'revision': data['revision'], 'changes': {'teleop.step': 0.04}}
+    assert client.post(url, json=body).status_code == 400
+    body['changes'] = {'teleop.return_speed_rad_s': 0.34}
+    saved = client.post(url, json=body)
+    assert saved.status_code == 200, saved.text
+    assert 'return_speed_rad_s: 0.34' in (config_editor_service.CONFIG_DIR / 'homing/default.yaml').read_text()
+    assert client.get('/api/teleop/settings').json()['values']['teleop.return_speed_rad_s'] == 0.34
+    assert client.post(url, json=body).status_code == 409

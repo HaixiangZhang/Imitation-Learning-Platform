@@ -21,3 +21,7 @@ export interface JobDeleteResult {
 export function deleteJobs(ids: string[]) {
   return api.post<JobDeleteResult>('/jobs/delete', { ids }, { silent: true })
 }
+
+export function stepRecording(id: string, joint: number, direction: -1 | 1) {
+  return api.post('/jobs/' + encodeURIComponent(id) + '/step', { joint, direction }, { timeoutMs: 1000 })
+}

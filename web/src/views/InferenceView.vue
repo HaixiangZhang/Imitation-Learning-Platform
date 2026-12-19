@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import { pingRemoteInference, predictRemote } from '../api/inference'
 import CameraStream from '../components/CameraStream.vue'
 import CameraTestDialog from '../components/CameraTestDialog.vue'
 import ConfigForm from '../components/ConfigForm.vue'
+import PolicySelect from '../components/PolicySelect.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage, formatValue } from '../lib/format'
@@ -13,11 +14,11 @@ import { getByPath, useConfigForm, type FieldSpec } from '../lib/config'
 type Mode = 'local' | 'remote'
 
 const localFields: FieldSpec[] = [
-  { key: 'dataset.repo_id', label: '数据集 repo_id', placeholder: 'local/pick_place' },
-  { key: 'dataset.root', label: '本地路径', placeholder: 'data/recordings/pick_place' },
-  { key: 'dataset.split_file', label: '固定划分文件', wide: true, placeholder: '可选' },
+  { key: 'dataset.repo_id', blank: true, label: '数据集 repo_id', placeholder: '填写数据集标识' },
+  { key: 'dataset.root', blank: true, label: '本地路径', placeholder: '填写本地目录' },
+  { key: 'dataset.split_file', blank: true, label: '固定划分文件', wide: true, placeholder: '可选' },
   {
-    key: 'inference.checkpoint',
+    key: 'inference.checkpoint', blank: true,
     label: 'Checkpoint 路径',
     wide: true,
     placeholder: 'BC 为 bc.pt，原生策略为 pretrained_model 目录',
@@ -34,13 +35,13 @@ const localFields: FieldSpec[] = [
 
 const remoteFields: FieldSpec[] = [
   {
-    key: 'remote.url',
+    key: 'remote.url', blank: true,
     label: '远端推理地址',
     wide: true,
-    placeholder: 'http://192.168.1.20:9000/predict',
-    help: '远端服务接收 POST <url>，请求体 {"observations": {...}}，返回 {"action": [...]}。',
+    placeholder: 'http://127.0.0.1:9000/predict',
+    help: '填写策略服务的 /predict 地址。更改地址后请重新输入令牌。',
   },
-  { key: 'remote.token', label: '访问 token', placeholder: '可空' },
+  { key: 'remote.token', label: '访问令牌', placeholder: '内置策略服务必填' },
   { key: 'remote.timeout_s', label: '请求超时（秒）', type: 'number' },
   { key: 'inference.max_steps', label: '最大测试帧数', type: 'number' },
 ]
@@ -61,13 +62,24 @@ const pingText = ref('')
 const predictText = ref('')
 const remoteError = ref('')
 
+const liveLocal = ref(false)
+const deviceMode = computed(() => mode.value === 'remote' || liveLocal.value)
+const visibleLocalFields = computed(() => liveLocal.value
+  ? localFields.filter(f => !f.key.startsWith('dataset.') && f.key !== 'inference.split')
+  : localFields)
 const executeArm = ref(false)
 const confirmSafety = ref(false)
+watch([mode, liveLocal, () => studio.policy], () => { executeArm.value = false })
+watch([mode, liveLocal, executeArm, () => studio.policy, local.values, remote.values], () => {
+  confirmSafety.value = false
+})
+watch(() => remote.values['remote.url'], () => { remote.values['remote.token'] = '' })
+
 const isRealRobot = computed(() => executeArm.value && confirmSafety.value)
 
 const description = computed(() =>
   mode.value === 'local'
-    ? '在真实数据集的测试划分上做离线推理，输出预测、目标、MSE 和延迟。'
+    ? '使用本机模型回放数据集，或接入从臂和相机，先只读演练再执行。'
     : '把观测发到远端推理服务，先验证连通性，再决定是否把动作下发给从臂。',
 )
 
@@ -92,12 +104,24 @@ function switchMode(next: Mode) {
 
 async function start() {
   const changes = local.collect()
-  if (!changes['inference.checkpoint'] && !getByPath(studio.config, 'inference.checkpoint')) {
+  if (!String(local.values['inference.checkpoint'] || '').trim()) {
     message.value = '请填写 checkpoint 路径。'
     return
   }
   try {
-    await launch(changes)
+    if (!liveLocal.value && !String(local.values['dataset.repo_id'] || '').trim()) throw new Error('请填写数据集 repo_id。')
+    if (liveLocal.value && executeArm.value && !confirmSafety.value) return
+    if (liveLocal.value) {
+      stream.value?.stopAll()
+      for (const key of Object.keys(changes)) {
+        if (key.startsWith('dataset.') || key === 'inference.split') delete changes[key]
+      }
+    }
+    await launch(changes, {
+      local_mode: !liveLocal.value ? 'offline' : isRealRobot.value ? 'execute' : 'preview',
+      confirm: liveLocal.value && isRealRobot.value,
+    })
+    confirmSafety.value = false
   } catch (cause) {
     message.value = errorMessage(cause)
   }
@@ -155,7 +179,7 @@ async function pingRemote() {
   }
 }
 
-/** 单帧预测只验证连通性：本页没有关节数据，观测传空 state 与空 images。 */
+/** 明确提示真实观测的发送目的地，采样时从臂保持只读。 */
 async function predictSingleFrame() {
   remoteError.value = ''
   predictText.value = ''
@@ -164,11 +188,13 @@ async function predictSingleFrame() {
     remoteError.value = '请先填写远端推理地址。'
     return
   }
+  if (!window.confirm(`将只读采集一帧关节位置和相机图像并发送至 ${payload.url}，不会驱动电机。继续？`)) return
+  stream.value?.stopAll()
   predicting.value = true
   try {
     const result = await predictRemote({
       ...payload,
-      observations: { state: [], images: {} },
+      capture: true,
     })
     if (!result.ok) {
       remoteError.value = result.message || '远端未返回动作'
@@ -202,18 +228,19 @@ async function startRemote() {
   const overrides: Record<string, unknown> = {
     ...changes,
     'remote.url': payload.url,
-    'remote.token': payload.token ?? null,
   }
   if (payload.timeout_s !== undefined) overrides['remote.timeout_s'] = payload.timeout_s
   else delete overrides['remote.timeout_s']
   if (Number.isFinite(maxSteps)) overrides['inference.max_steps'] = maxSteps
   else delete overrides['inference.max_steps']
-  if (isRealRobot.value) {
-    overrides['inference.execute'] = true
-    overrides['inference.confirm_execute'] = true
-  }
-
-  await launch(overrides, { confirm: true, action: 'remote' })
+  delete overrides['remote.token']
+  if (payload.url === getByPath(studio.config, 'remote.url')) delete overrides['remote.url']
+  stream.value?.stopAll()
+  await launch(overrides, {
+    confirm: confirmSafety.value, action: 'remote', execute_remote: isRealRobot.value,
+    remote_token: payload.token,
+  })
+  confirmSafety.value = false
 }
 
 /** 测试前先停止所有 MJPEG 预览，避免测试相机被占用。 */
@@ -244,6 +271,7 @@ async function onCameraUnbound() {
 <template>
   <PageHeader title="模型推理" :description="description">
     <template #actions>
+      <PolicySelect v-if="mode === 'local'" />
       <div class="mode-switch" role="group" aria-label="推理模式">
         <button
           class="btn"
@@ -269,7 +297,7 @@ async function onCameraUnbound() {
   </PageHeader>
 
   <div class="wide-layout">
-    <section class="panel">
+    <section v-panel-size data-layout-id="parameters" class="panel">
       <header class="panel-head">
         <span class="panel-title">{{ mode === 'local' ? '推理参数' : '远程推理参数' }}</span>
         <span class="tag" :data-kind="mode === 'local' ? 'tune' : 'shared'">
@@ -278,21 +306,14 @@ async function onCameraUnbound() {
       </header>
       <div class="panel-body">
         <template v-if="mode === 'local'">
-          <ConfigForm :fields="localFields" :values="local.values" :disabled="busy" />
-          <p class="note local-hint">本地推理不支持真机下发，真机请使用远程推理。</p>
-          <div class="form-actions">
-            <span class="form-message">{{ message }}</span>
-            <button class="btn" type="button" :disabled="busy" @click="check">校验配置</button>
-            <button class="btn primary" type="button" :disabled="busy" @click="start">
-              {{ busy ? '正在提交…' : '开始推理' }}
-            </button>
-          </div>
+          <label class="check-row local-source">
+            <input v-model="liveLocal" type="checkbox" :disabled="busy" />
+            <span>接入从臂和相机（默认只读）</span>
+          </label>
+          <ConfigForm :fields="visibleLocalFields" :values="local.values" :disabled="busy" />
         </template>
-
-        <template v-else>
-          <ConfigForm :fields="remoteFields" :values="remote.values" :disabled="busy" />
-
-          <div class="safety-line">
+        <ConfigForm v-else :fields="remoteFields" :values="remote.values" :disabled="busy || predicting || pinging" />
+          <div v-if="deviceMode" class="safety-line">
             <label class="check-row">
               <input v-model="executeArm" type="checkbox" :disabled="busy" />
               <span>真机推理（把动作下发给从臂）</span>
@@ -301,9 +322,18 @@ async function onCameraUnbound() {
               <input v-model="confirmSafety" type="checkbox" :disabled="busy" />
               <span>我确认现场安全，允许驱动真实机械臂</span>
             </label>
-            <p class="note robot-hint">真机推理会驱动机械臂，请确认串口、电源与急停可用。</p>
+            <p class="note robot-hint"><span v-if="mode === 'remote'">只读推理也会向该地址发送关节位置和相机画面。</span>真机执行会使能电机并让夹爪回零，请确认现场安全。</p>
           </div>
 
+        <div v-if="mode === 'local'" class="form-actions">
+          <span class="form-message">{{ message }}</span>
+          <button class="btn" type="button" :disabled="busy" @click="check">校验配置</button>
+          <button class="btn" :class="isRealRobot ? 'danger' : 'primary'" type="button"
+            :disabled="busy || (liveLocal && executeArm && !confirmSafety)" @click="start">
+            {{ busy ? '正在提交…' : !liveLocal ? '开始离线回放' : isRealRobot ? '开始本地推理（真机）' : '开始本地推理（只读）' }}
+          </button>
+        </div>
+        <template v-else>
           <div v-if="pingText || predictText || remoteError" class="remote-result">
             <p v-if="pingText" class="note">连接：<b class="mono">{{ pingText }}</b></p>
             <p v-if="predictText" class="note">动作：<b class="mono">{{ predictText }}</b></p>
@@ -322,7 +352,7 @@ async function onCameraUnbound() {
               class="btn"
               :class="isRealRobot ? 'danger' : 'primary'"
               type="button"
-              :disabled="busy || (executeArm && !confirmSafety)"
+              :disabled="busy || pinging || predicting || (executeArm && !confirmSafety)"
               @click="startRemote"
             >
               {{
@@ -330,7 +360,7 @@ async function onCameraUnbound() {
                   ? '正在提交…'
                   : isRealRobot
                     ? '开始远程推理（真机）'
-                    : '开始远程推理（仿真）'
+                    : '开始远程推理（只读）'
               }}
             </button>
           </div>
@@ -339,7 +369,7 @@ async function onCameraUnbound() {
     </section>
 
     <div class="wide-aside">
-      <section v-if="mode === 'remote' || streamCount !== 0" class="panel">
+      <section v-if="mode === 'remote' || streamCount !== 0" v-panel-size data-layout-id="stream" class="panel">
         <header class="panel-head">
           <span class="panel-title">实时画面</span>
           <div class="panel-tools">
@@ -355,18 +385,18 @@ async function onCameraUnbound() {
             尚未配置相机。点击「测试相机」扫描设备并在弹窗中绑定，绑定结果会写入
             configs/camera 组。
           </p>
-          <p class="note stream-note">预览会占用相机，推理前请先停止预览。</p>
+          <p class="note stream-note">接入设备时会停止预览，将相机交给推理作业。</p>
         </div>
       </section>
 
       <div v-if="mode === 'local'" class="aside-grid">
-        <section class="panel">
+        <section v-panel-size data-layout-id="checkpoint" class="panel">
           <header class="panel-head"><span class="panel-title">Checkpoint</span></header>
           <div class="panel-body">
             <div class="summary-list">
               <div>
                 <span>当前路径</span>
-                <b class="mono">{{ formatValue(getByPath(studio.config, 'inference.checkpoint')) }}</b>
+                <b class="mono">{{ formatValue(local.values['inference.checkpoint']) }}</b>
               </div>
               <div>
                 <span>策略</span>
@@ -380,52 +410,55 @@ async function onCameraUnbound() {
           </div>
         </section>
 
-        <section class="panel">
-          <header class="panel-head"><span class="panel-title">说明</span></header>
+        <section v-panel-size data-layout-id="local-help" class="panel">
+          <header class="panel-head"><span class="panel-title">本地推理使用说明</span></header>
           <div class="panel-body">
             <ul class="check-list">
-              <li>本地模式只做离线推理，不向真实硬件下发动作。</li>
-              <li>推理使用与训练一致的图像键、归一化和动作反归一化。</li>
-              <li>模型输出必须是物理单位，安全门控不属于本页。</li>
+              <li>选择训练时的策略和 checkpoint。默认回放数据集，计算 MSE 和延迟，不连接从臂。</li>
+              <li>勾选「接入从臂和相机」后，模型在本机处理实时关节和 RGB 图像。单相机自动匹配模型相机名，多相机需按名称绑定。先用少量帧只读演练，在运行记录查看 predictions.json。</li>
+              <li>确认动作顺序、单位、延迟及工作区安全后，勾选真机和现场确认。需要中止时在运行记录点「停止」。</li>
             </ul>
           </div>
         </section>
       </div>
 
       <div v-else class="aside-grid">
-        <section class="panel">
-          <header class="panel-head"><span class="panel-title">远端服务</span></header>
-          <div class="panel-body">
-            <div class="summary-list">
-              <div>
-                <span>地址</span>
-                <b class="mono">{{ formatValue(remote.values['remote.url']) }}</b>
-              </div>
-              <div>
-                <span>token</span>
-                <b>{{ remote.values['remote.token'] ? '已填写' : '未填写' }}</b>
-              </div>
-              <div>
-                <span>超时</span>
-                <b class="mono">{{ formatValue(remote.values['remote.timeout_s']) }}</b>
-              </div>
-            </div>
-            <p class="panel-note">
-              远端服务需要接收 <span class="inline-code">POST &lt;url&gt;</span>，请求体为
-              <span class="inline-code">{"observations": {...}}</span>，返回
-              <span class="inline-code">{"action": [...]}</span>。
-            </p>
+        <section v-panel-size data-layout-id="remote" class="panel">
+          <header class="panel-head"><span class="panel-title">部署到 GPU 电脑</span></header>
+          <div class="panel-body deployment">
+            <p>GPU 电脑只运行策略服务，本机负责相机、关节反馈、限幅和下发。</p>
+            <details>
+              <summary>1 · 准备模型并启动服务</summary>
+              <p>复制同版本的 src/、configs/ 和 pyproject.toml，在项目根目录使用与训练一致的 CUDA 版 PyTorch 环境。先验证输出为 True。</p>
+              <pre>python -c "import torch; print(torch.cuda.is_available())"
+python -m pip install -e '.[inference]'</pre>
+              <p>BC 示例：复制训练生成的 bc.pt 到 models/run/bc.pt。在 Bash 中输入自设的高强度令牌，启动后保持终端运行。</p>
+              <pre>read -rsp 'Token: ' ILBENCH_REMOTE_TOKEN
+export ILBENCH_REMOTE_TOKEN
+python -m ilbench.policy_server policy=bc inference.checkpoint=models/run/bc.pt inference.device=cuda</pre>
+              <p>ACT、SmolVLA 等需另装训练所用版本的 LeRobot 和策略依赖。替换 policy，checkpoint 填完整 pretrained_model 目录。同步离线底模、处理器和任务指令。</p>
+            </details>
+            <details>
+              <summary>2 · 从工作站连接</summary>
+              <p>将 user@GPU_HOST 换成 GPU 电脑的 SSH 用户和地址，在本机执行并保持连接。</p>
+              <pre>ssh -N -L 127.0.0.1:9000:127.0.0.1:9000 user@GPU_HOST</pre>
+              <p>在左侧填写以下地址和同一令牌，依次测试连接、单帧预测和只读推理。每台服务同时只运行一个推理作业。</p>
+              <pre>http://127.0.0.1:9000/predict</pre>
+              <button class="btn" type="button" :disabled="busy || predicting || pinging"
+                @click="remote.values['remote.url'] = 'http://127.0.0.1:9000/predict'">填入隧道地址</button>
+            </details>
           </div>
         </section>
 
-        <section class="panel">
-          <header class="panel-head"><span class="panel-title">说明</span></header>
+        <section v-panel-size data-layout-id="remote-help" class="panel">
+          <header class="panel-head"><span class="panel-title">远程推理使用说明</span></header>
           <div class="panel-body">
             <ul class="check-list">
-              <li>「测试连接」「单帧预测」只验证连通性，不驱动机械臂。</li>
-              <li>本页没有关节数据，观测里的 state 传空数组、images 传空对象。</li>
-              <li>真机推理必须勾选两项确认，否则按 dry-run 提交。</li>
-              <li>远端返回的动作必须是物理单位，安全门控仍由本机负责。</li>
+              <li>在可信服务器上先加载模型，配置相同的相机键、任务和归一化。填写完整预测地址（如 https://host/predict）。工作台不会上传权重或启动远端服务。</li>
+              <li>「测试连接」只发 GET，将末尾 /predict 换成 /health，其他地址追加 /health。连通不代表模型能预测。</li>
+              <li>「单帧预测」确认后只读采样一次。连续推理每步 POST observations，state 为六个关节角和夹爪开度，images 按相机键传 Base64 JPEG。</li>
+              <li>远端返回 action，依次为 J1–J6 目标角（弧度）和夹爪（0 张开、1 闭合）。内置服务按作业重置策略状态。使用第三方服务时请自行重置。</li>
+              <li>先只读检查预测。双重确认后才由本机限位、限制单步变化并下发。超时、反馈异常或动作无效时停止。可在运行记录点「停止」。</li>
             </ul>
           </div>
         </section>
@@ -443,6 +476,13 @@ async function onCameraUnbound() {
 </template>
 
 <style scoped>
+.deployment { display: grid; gap: 12px; font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.deployment > *, .deployment p { margin: 0; min-width: 0; }
+.deployment summary { cursor: pointer; font-weight: 600; }
+.deployment details { border-top: 1px solid var(--line); padding-top: 10px; }
+.deployment details p { margin-top: 8px; }
+.deployment pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bone); border-radius: var(--radius-sm); padding: 10px; user-select: all; }
+
 .mode-switch {
   display: flex;
   gap: 4px;
@@ -467,8 +507,8 @@ async function onCameraUnbound() {
   color: var(--ink);
 }
 
-.local-hint {
-  margin-top: 16px;
+.local-source {
+  margin-bottom: 16px;
 }
 
 .safety-line .confirm-row {

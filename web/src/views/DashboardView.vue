@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import AppIcon from '../components/AppIcon.vue'
 import ExperimentRibbon from '../components/ExperimentRibbon.vue'
@@ -13,7 +13,14 @@ const studio = useStudio()
 const artifacts = ref<Artifacts | null>(null)
 const recent = computed(() => studio.jobs.slice(0, 5))
 const runningJob = computed(() => studio.running[0] ?? null)
-const activeAction = computed(() => studio.jobs[0]?.action)
+const activeAction = computed(() => {
+  const action = runningJob.value?.action
+  return action === 'remote' ? 'inference' : action
+})
+
+watch(() => studio.healthCheckedAt, () => {
+  if (studio.health === 'online' && runningJob.value) void studio.loadJobs()
+})
 
 const datasetPath = computed(
   () => artifacts.value?.dataset.path || String(studio.config.dataset?.root ?? '未配置'),
@@ -71,7 +78,7 @@ onMounted(() => {
     </template>
   </PageHeader>
 
-  <ExperimentRibbon :jobs="studio.jobs" :active-action="activeAction" />
+  <ExperimentRibbon :active-action="activeAction" />
 
   <div v-if="runningJob" class="running-banner">
     <span class="running-mark"><i class="dot"></i>正在运行</span>
@@ -83,7 +90,7 @@ onMounted(() => {
   </div>
 
   <div class="dashboard-grid">
-    <section class="panel">
+    <section v-panel-size data-layout-id="recent" class="panel">
       <header class="panel-head">
         <span class="panel-title">最近运行</span>
         <RouterLink to="/jobs" class="quiet-link">全部记录</RouterLink>
@@ -93,7 +100,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="panel">
+    <section v-panel-size data-layout-id="outputs" class="panel">
       <header class="panel-head">
         <span class="panel-title">产物</span>
         <span class="mono muted">local artifacts</span>

@@ -4,7 +4,8 @@ import torch
 from torch.utils.data import DataLoader, Subset
 
 from ...config import snapshot
-from ...data.dataset import dataset, split
+from ...hub import local_path
+from ...data.dataset import camera_keys, dataset, split
 from .model import BC
 
 
@@ -13,7 +14,9 @@ def train(c):
     ds = dataset(c)
     parts = split(ds, c)
     sample = ds[0]
-    keys = list(c.camera['keys'])
+    keys = camera_keys(ds, sample)
+    if not keys and c.camera['keys']:
+        raise ValueError('缺少相机 feature：数据集没有 image 或 video 字段')
     dims = (sample['observation.state'].numel(), sample['action'].numel(), keys)
     model = BC(*dims).to(c.train.device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=c.train.lr)
@@ -28,7 +31,7 @@ def train(c):
     (path / 'split.json').write_text(json.dumps(parts))
 
     if c.train.resume:
-        checkpoint = torch.load(c.train.resume, map_location=c.train.device, weights_only=True)
+        checkpoint = torch.load(local_path(c.train.resume), map_location=c.train.device, weights_only=True)
         if checkpoint['dims'] != dims or checkpoint['split'] != parts:
             raise ValueError('resume mismatch')
         model.load_state_dict(checkpoint['weights'])

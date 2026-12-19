@@ -207,3 +207,71 @@ def test_jobs_rejects_unknown_filter(tmp_path):
     client, _, _, _ = build(tmp_path)
     assert client.get('/api/jobs', params={'action': 'bogus'}).status_code == 400
     assert client.get('/api/jobs', params={'status': 'bogus'}).status_code == 400
+
+
+def test_record_phase_tokens_disable_priority_and_no_second_camera(tmp_path):
+    import json
+    import os
+    from ilbench.runtime.record_session import frame_path
+
+    client, service, runner, _ = build(tmp_path)
+    job = service.launch('record', confirm=True)
+    ident = job['id']
+    folder = service.store.folder(ident)
+    url = f'/api/jobs/{ident}/record'
+    assert client.get(url).json()['phase'] == 'starting'
+    assert client.post(url, json={'action': 'hold'}).status_code == 400
+    assert client.get('/api/cameras/scan').status_code == 409
+    assert client.post('/api/cameras/test', json={'device': 'fake'}).status_code == 409
+
+    def phase(name):
+        (folder / 'control_state.json').write_text(json.dumps({'phase': name, 'token': name}))
+
+    phase('active')
+    camera = client.get(url).json()['cameras'][0]
+    frame = frame_path(folder, camera)
+    frame.write_bytes(b'jpeg')
+    endpoint = f'/api/jobs/{ident}/frame'
+    assert client.get(endpoint, params={'camera': camera}).content == b'jpeg'
+    assert client.get(endpoint, params={'camera': '../job.json'}).status_code == 404
+    os.utime(frame, (0, 0))
+    assert client.get(endpoint, params={'camera': camera}).status_code == 404
+    assert client.post(url, json={'action': 'hold', 'token': 'active'}).is_success
+    assert client.post(f'/api/jobs/{ident}/gripper', json={'command': 'open'}).status_code == 400
+    phase('holding')
+    for body in [{'action': 'return', 'token': 'holding'}, {'action': 'return', 'token': 'active', 'confirm': True}]:
+        assert client.post(url, json=body).status_code == 400
+    request = {'action': 'return', 'token': 'holding', 'confirm': True}
+    assert client.post(url, json=request).is_success
+    assert json.loads((folder / 'control.json').read_text())['action'] == 'return'
+    phase('returning')
+    assert client.post(url, json={'action': 'cancel', 'token': 'holding'}).status_code == 400
+    assert client.post(url, json={'action': 'cancel', 'token': 'returning'}).is_success
+    assert json.loads((folder / 'control.json').read_text())['action'] == 'cancel'
+    phase('holding')
+    assert client.post(url, json={'action': 'disable'}).is_success
+    assert (folder / 'disable').exists()
+    assert client.post(url, json=request).status_code == 400
+    runner.stop(ident)
+    assert client.get(url).json()['phase'] == 'ended'
+    assert client.post(url, json={'action': 'disable'}).status_code == 400
+
+
+def test_episode_commands_cannot_cross_phases_or_override_hold(tmp_path):
+    import json
+    client, service, runner, _ = build(tmp_path)
+    job = service.launch('record', confirm=True)
+    folder = service.store.folder(job['id'])
+    url = f"/api/jobs/{job['id']}/record"
+    (folder / 'control_state.json').write_text(json.dumps(dict(phase='active', token='active')))
+    progress = dict(stage='recording', token='first', episode=4, index=1, total=5)
+    (folder / 'progress.json').write_text(json.dumps(progress))
+    assert client.get(url).json()['progress'] == progress
+    for action, key in [('next', 'right'), ('retry', 'left'), ('finish', 'esc')]:
+        assert client.post(url, json=dict(action=action, token='active')).status_code == 400
+        assert client.post(url, json=dict(action=action, token='first')).is_success
+        assert json.loads((folder / 'episode_command.json').read_text())['key'] == key
+        assert not (folder / 'control.json').exists()
+    assert client.post(url, json=dict(action='hold', token='active')).is_success
+    assert client.post(url, json=dict(action='next', token='first')).status_code == 400
+    runner.stop(job['id'])

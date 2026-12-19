@@ -74,7 +74,7 @@ def test_robot_and_teleoperator_ports_must_differ():
     config['teleoperator']['args']['port'] = config['robot']['args']['port']
     errors = collect_errors(config)
     assert [error['path'] for error in errors] == ['teleoperator.args.port']
-    assert '/dev/com-7-tty' in errors[0]['message']
+    assert config['robot']['args']['port'] in errors[0]['message']
 
 
 def test_plugin_mismatch_is_rejected():
@@ -109,7 +109,7 @@ def test_errors_are_structured():
     config['teleoperator']['args']['port'] = config['robot']['args']['port']
     error = collect_errors(config)[0]
     assert set(error) == {'path', 'value', 'expected', 'message'}
-    assert error['value'] == '/dev/com-7-tty'
+    assert error['value'] == config['robot']['args']['port']
 
 
 def test_validate_api_reports_cross_field_errors(tmp_path):

@@ -4,3 +4,10 @@ token: ""
 timeout_s: 10.0
 # 留空表示发送 camera.keys 里的全部相机
 image_keys: []
+# 独立策略服务只加载模型，不启动 Studio 或设备。建议通过 SSH 隧道访问。
+server:
+  host: 127.0.0.1
+  port: 9000
+  max_request_bytes: 16777216
+  max_image_pixels: 8294400
+  max_cameras: 8

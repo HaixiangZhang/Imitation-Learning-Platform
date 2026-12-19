@@ -7,9 +7,14 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 import urllib.error
 import urllib.request
+import uuid
+from urllib.parse import urlsplit
+
+from ..config.snapshot import redact
 
 
 class RemoteClient:
@@ -17,6 +22,14 @@ class RemoteClient:
         self.url = str(url or '').strip().rstrip('/')
         self.token = str(token or '')
         self.timeout_s = float(timeout_s)
+        if not math.isfinite(self.timeout_s) or self.timeout_s <= 0:
+            raise ValueError('远程超时必须为有限正数')
+        if self.url:
+            parsed = urlsplit(self.url)
+            if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username is not None:
+                raise ValueError('请使用 HTTP(S) 推理地址，凭据请单独填写')
+        self._session = uuid.uuid4().hex
+        self._step = 0
         self._opener = opener or urllib.request.urlopen
 
     def health_url(self) -> str:
@@ -54,12 +67,13 @@ class RemoteClient:
             data = json.loads(response['body'] or b'null')
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             return _failed_predict(latency, f'响应不是合法 JSON：{exc}')
+        data = redact(data)
         action = data.get('action') if isinstance(data, dict) else None
         if not _is_number_list(action):
             return {'ok': False, 'action': None, 'latency_ms': latency,
-                    'message': '响应缺少数字数组 action', 'raw': data}
+                    'message': '响应缺少数字数组 action', 'raw': None if self.token else data}
         return {'ok': True, 'action': [float(value) for value in action], 'latency_ms': latency,
-                'message': 'ok', 'raw': data}
+                'message': 'ok', 'raw': {'action': action} if self.token else data}
 
     def _require_url(self) -> None:
         if not self.url:
@@ -70,20 +84,32 @@ class RemoteClient:
         headers = {'Accept': 'application/json'}
         if body is not None:
             headers['Content-Type'] = 'application/json'
-        if self.token:
-            headers['Authorization'] = 'Bearer ' + self.token
+            headers['X-Ilbench-Session'] = self._session
+            headers['X-Ilbench-Step'] = str(self._step)
+            self._step += 1
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
+        # Never forward a bearer token to a redirect target.
+        if self.token:
+            request.remove_header('Authorization')
+            request.add_unredirected_header('Authorization', 'Bearer ' + self.token)
         try:
             with self._opener(request, timeout=self.timeout_s) as response:
-                return {'status': int(getattr(response, 'status', 200)), 'body': response.read(),
+                content = response.read()
+                return {'status': int(getattr(response, 'status', 200)), 'body': content,
                         'message': 'ok'}
         except urllib.error.HTTPError as exc:
+            if self.token:
+                return {'status': int(exc.code), 'body': b'', 'message': f'HTTP {exc.code}'}
             detail = _error_detail(exc)
             return {'status': int(exc.code), 'body': b'',
                     'message': f'HTTP {exc.code} {exc.reason}{detail}'}
         except urllib.error.URLError as exc:
+            if self.token:
+                return {'status': 0, 'body': b'', 'message': '远端连接失败'}
             return {'status': 0, 'body': b'', 'message': f'连接失败：{exc.reason}'}
         except Exception as exc:
+            if self.token:
+                return {'status': 0, 'body': b'', 'message': f'请求失败：{type(exc).__name__}'}
             return {'status': 0, 'body': b'', 'message': f'请求失败：{type(exc).__name__}: {exc}'}
 
 
@@ -99,7 +125,7 @@ def _is_number_list(value) -> bool:
     return (
         isinstance(value, list)
         and bool(value)
-        and all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value)
+        and all(isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item) for item in value)
     )
 
 

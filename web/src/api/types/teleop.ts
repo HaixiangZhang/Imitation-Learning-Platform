@@ -1,4 +1,6 @@
-export type TeleopMode = 'leader' | 'keyboard'
+export type TeleopMode = 'leader' | 'keyboard' | 'hybrid'
+
+export type TeleopPhase = 'idle' | 'following' | 'keyboard' | 'holding' | 'returning'
 
 export interface TeleopStartRequest {
   mode: TeleopMode
@@ -10,6 +12,7 @@ export interface TeleopStartRequest {
 export interface TeleopStartResult {
   ok: boolean
   active: boolean
+  phase: TeleopPhase
   mode: TeleopMode | null
   started_at: number | null
   execute: boolean
@@ -24,7 +27,9 @@ export interface TeleopStopResult {
 }
 
 export interface TeleopStatus {
+  return_generation?: number
   active: boolean
+  phase: TeleopPhase
   mode: TeleopMode | null
   /** epoch 秒。 */
   started_at: number | null
@@ -34,6 +39,17 @@ export interface TeleopStatus {
   /** 7 维动作：6 个关节 + 夹爪。 */
   last_action: number[] | null
   last_error: string | null
+  follow_metrics?: {
+    hz: number
+    frames: number
+    read_ms: number
+    send_ms: number
+    retries: number
+    step_clips: number[]
+    travel_clips: number[]
+    peak_error_rad: number[]
+    peak_speed_rad_s: number[]
+  } | null
 }
 
 export interface TeleopStepResult {

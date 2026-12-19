@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import ArmReturnControls from '../components/ArmReturnControls.vue'
+import AppIcon from '../components/AppIcon.vue'
+import TeleopSettings from '../components/TeleopSettings.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { listDocs, readDoc, saveDoc } from '../api/docs'
-import { fetchTeleopStatus, startTeleop, stepTeleop, stopTeleop } from '../api/teleop'
+import { checkTeleop, startTeleop, stepTeleop } from '../api/teleop'
 import type { DocFile } from '../api/types/docs'
-import type { TeleopMode, TeleopStatus } from '../api/types/teleop'
+import type { TeleopMode } from '../api/types/teleop'
+import { useTeleopSession } from '../composables/useTeleopSession'
 import { useToast } from '../composables/useToast'
 import { errorMessage } from '../lib/format'
+import { KEY_JOINTS } from '../lib/teleopKeys'
 import { useStudio } from '../stores/studio'
 
 const toast = useToast()
@@ -119,8 +124,8 @@ const groups = computed(() => [
       },
       {
         title: '遥操作',
-        description: '主臂带动从臂（会驱动真实机械臂，需在终端追加 --yes）',
-        command: 'PYTHONPATH=src python tests/hardware/teleop_probe.py --execute',
+        description: '只读主臂并显示拟下发动作，不连接从臂',
+        command: 'PYTHONPATH=src python tests/hardware/teleop_probe.py',
       },
     ],
   },
@@ -332,9 +337,14 @@ function cancelReload() {
 
 /* ---------- 遥操作 ---------- */
 
-// 键盘单步增量由后端 teleop.step 决定，这里只做初始兜底。
-const teleopStep = ref(0.02)
-const MODE_LABELS: Record<TeleopMode, string> = { leader: '主臂遥操作', keyboard: '键盘遥操作' }
+const {
+  status: teleopStatus, active: teleopActive, error: teleopError, message: teleopMessage,
+  unavailable, pending, holding, returning, confirmSession, canHold, canReturn, now,
+  keyboardReady: teleopKeyboardReady, started, command, refresh,
+} = useTeleopSession()
+const metrics = computed(() => teleopStatus.value?.follow_metrics)
+const teleopStep = computed(() => teleopStatus.value?.step ?? 0.02)
+const MODE_LABELS: Record<TeleopMode, string> = { leader: '主臂遥操作', keyboard: '键盘遥操作', hybrid: '主臂 + 键盘夹爪' }
 // 与后端 ACTION_DIM = 7 一致：6 个关节 + 夹爪。
 const JOINT_ROWS = [
   { index: 0, label: '关节 1', keys: '← / →' },
@@ -345,52 +355,26 @@ const JOINT_ROWS = [
   { index: 5, label: '关节 6', keys: 'Z / X' },
   { index: 6, label: '夹爪', keys: '[ / ]' },
 ]
-const KEY_JOINTS: Record<string, [number, 1 | -1]> = {
-  arrowleft: [0, -1],
-  arrowright: [0, 1],
-  arrowup: [1, 1],
-  arrowdown: [1, -1],
-  a: [2, -1],
-  d: [2, 1],
-  w: [3, 1],
-  s: [3, -1],
-  q: [4, -1],
-  e: [4, 1],
-  z: [5, -1],
-  x: [5, 1],
-  '[': [6, -1],
-  ']': [6, 1],
-}
-
 const teleopPanelEl = ref<HTMLElement | null>(null)
 const teleopMode = ref<TeleopMode>('leader')
 const teleopConfirmed = ref(false)
 const teleopDryRun = ref(true)
 const teleopExecuteConfirm = ref(false)
+const settingsBlocked = ref(false)
+const teleopChecking = ref(false)
 const teleopStarting = ref(false)
-const teleopStopping = ref(false)
 const teleopStepPending = ref(false)
-const teleopStatus = ref<TeleopStatus | null>(null)
-const teleopError = ref('')
-const teleopMessage = ref('')
-const now = ref(Date.now())
-
-let tickTimer: number | undefined
-let refreshing = false
 let keyboardHost: HTMLElement | null = null
-
-const teleopActive = computed(() => Boolean(teleopStatus.value?.active))
-const teleopKeyboardReady = computed(
-  () => teleopActive.value && teleopStatus.value?.mode === 'keyboard',
-)
+const hybrid = computed(() => teleopStatus.value?.mode === 'hybrid')
 const teleopExecute = computed(() => !teleopDryRun.value)
 const teleopNeedsExecuteConfirm = computed(
   () => teleopExecute.value && !teleopExecuteConfirm.value,
 )
 const canStart = computed(
   () =>
+    !settingsBlocked.value && !teleopChecking.value &&
     !teleopStarting.value &&
-    !teleopStopping.value &&
+    !!teleopStatus.value && !unavailable.value && !pending.value &&
     !teleopActive.value &&
     teleopConfirmed.value &&
     !teleopNeedsExecuteConfirm.value,
@@ -422,35 +406,19 @@ function formatDuration(seconds: number) {
   return hours > 0 ? `${hours}:${pad(minutes)}:${pad(rest)}` : `${pad(minutes)}:${pad(rest)}`
 }
 
-async function refreshStatus() {
-  if (refreshing) return
-  refreshing = true
+async function diagnoseTeleop() {
+  teleopChecking.value = true
+  teleopError.value = ''
+  teleopMessage.value = ''
   try {
-    teleopStatus.value = await fetchTeleopStatus()
-    if (teleopStatus.value?.step) teleopStep.value = teleopStatus.value.step
-    teleopError.value = ''
+    const result = await checkTeleop(teleopMode.value)
+    const text = result.checks.map(item => item.message).join('。')
+    if (result.ok) teleopMessage.value = text
+    else teleopError.value = text
   } catch (cause) {
-    teleopError.value = `状态读取失败：${errorMessage(cause)}`
+    teleopError.value = errorMessage(cause)
   } finally {
-    refreshing = false
-  }
-}
-
-function tick() {
-  now.value = Date.now()
-  void refreshStatus()
-}
-
-function startTicking() {
-  if (tickTimer !== undefined) return
-  now.value = Date.now()
-  tickTimer = window.setInterval(tick, 1000)
-}
-
-function stopTicking() {
-  if (tickTimer !== undefined) {
-    window.clearInterval(tickTimer)
-    tickTimer = undefined
+    teleopChecking.value = false
   }
 }
 
@@ -465,7 +433,8 @@ async function startSession() {
       execute: teleopExecute.value,
       confirm: teleopConfirmed.value,
     })
-    teleopStatus.value = {
+    started({
+      phase: result.phase,
       active: result.active,
       mode: result.mode,
       started_at: result.started_at,
@@ -473,41 +442,30 @@ async function startSession() {
       step: result.step,
       last_action: null,
       last_error: null,
-    }
-    if (result.step) teleopStep.value = result.step
+    })
     teleopMessage.value = result.message
     toast.push('ok', result.message)
   } catch (cause) {
     teleopError.value = `启动失败：${errorMessage(cause)}`
+    void refresh()
   } finally {
     teleopStarting.value = false
-  }
-}
-
-async function stopSession() {
-  teleopStopping.value = true
-  teleopError.value = ''
-  try {
-    await stopTeleop()
-    teleopMessage.value = '遥操作已停止'
-    await refreshStatus()
-  } catch (cause) {
-    teleopError.value = `停止失败：${errorMessage(cause)}`
-  } finally {
-    teleopStopping.value = false
   }
 }
 
 async function stepJoint(index: number, direction: 1 | -1) {
   if (!teleopKeyboardReady.value || teleopStepPending.value) return
   teleopStepPending.value = true
+  const session = teleopStatus.value?.started_at
   try {
     const result = await stepTeleop({ [String(index)]: direction * teleopStep.value })
-    if (teleopStatus.value) {
+    if (teleopKeyboardReady.value && teleopStatus.value && teleopStatus.value.started_at === session) {
       teleopStatus.value = { ...teleopStatus.value, last_action: result.action }
     }
   } catch (cause) {
-    teleopError.value = `步进失败：${errorMessage(cause)}`
+    if (teleopKeyboardReady.value && teleopStatus.value?.started_at === session) {
+      teleopError.value = `步进失败：${errorMessage(cause)}`
+    }
   } finally {
     teleopStepPending.value = false
   }
@@ -517,7 +475,10 @@ function onKeydown(event: KeyboardEvent) {
   // 面板聚焦时才监听；在输入框里打字不触发步进。
   const target = event.target as HTMLElement | null
   if (target?.closest('input, textarea, select')) return
-  const mapped = KEY_JOINTS[event.key.toLowerCase()]
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
+  const key = event.key.toLowerCase()
+  const mapped = KEY_JOINTS[hybrid.value && key === 'o' ? '[' : hybrid.value && key === 'c' ? ']' : key]
+  if (hybrid.value && mapped?.[0] !== 6) return
   if (!mapped) return
   event.preventDefault()
   void stepJoint(mapped[0], mapped[1])
@@ -537,8 +498,11 @@ function detachKeyboard() {
 }
 
 watch(teleopActive, (active) => {
-  if (active) startTicking()
-  else stopTicking()
+  if (!active) {
+    teleopConfirmed.value = false
+    teleopDryRun.value = true
+    teleopExecuteConfirm.value = false
+  }
 })
 
 watch(
@@ -551,7 +515,10 @@ watch(
 watch(
   teleopKeyboardReady,
   (ready) => {
-    if (ready) attachKeyboard()
+    if (ready) {
+      attachKeyboard()
+      teleopPanelEl.value?.focus({ preventScroll: true })
+    }
     else detachKeyboard()
   },
   { flush: 'post' },
@@ -560,12 +527,10 @@ watch(
 onMounted(() => {
   if (studio.runtimeStatus === 'idle') void studio.loadRuntime()
   void loadDocList()
-  void refreshStatus()
   attachKeyboard()
 })
 
 onBeforeUnmount(() => {
-  stopTicking()
   detachKeyboard()
 })
 </script>
@@ -580,32 +545,16 @@ onBeforeUnmount(() => {
     </template>
   </PageHeader>
 
-  <section class="panel runtime-panel">
+  <section v-panel-size data-layout-id="runtime" class="panel runtime-panel">
     <header class="panel-head">
       <span class="panel-title">运行时 / 硬件信息</span>
       <div class="runtime-head-actions">
         <button
-          class="btn ghost collapse-toggle"
-          type="button"
-          :aria-expanded="runtimeOpen"
+          class="icon-btn fold-toggle" type="button" :aria-expanded="runtimeOpen"
+          :aria-label="runtimeOpen ? '收起硬件信息' : '展开硬件信息'"
           @click="runtimeOpen = !runtimeOpen"
         >
-          <svg
-            class="chevron"
-            :class="{ folded: !runtimeOpen }"
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-          {{ runtimeOpen ? '收起' : '展开' }}
+          <AppIcon name="chevron" />
         </button>
         <span class="mono muted">GET /api/runtime</span>
         <button
@@ -705,7 +654,7 @@ onBeforeUnmount(() => {
   </section>
 
   <div class="setup-layout">
-    <section class="panel doc-panel">
+    <section v-panel-size data-layout-id="docs" class="panel doc-panel">
       <header class="panel-head">
         <span class="panel-title">文档</span>
         <span class="mono muted">
@@ -795,12 +744,12 @@ onBeforeUnmount(() => {
     </section>
 
     <aside class="wide-aside">
-      <section ref="teleopPanelEl" class="panel teleop-panel" tabindex="0">
+      <section ref="teleopPanelEl" v-panel-size data-layout-id="teleop" class="panel teleop-panel" tabindex="0">
         <header class="panel-head">
           <span class="panel-title">遥操作</span>
           <div class="teleop-head-tags">
-            <span v-if="teleopActive" class="tag" :data-kind="teleopExecute ? 'policy' : 'shared'">
-              {{ teleopExecute ? '真机执行' : '演练' }}
+            <span v-if="teleopActive" class="tag" :data-kind="teleopStatus?.execute ? 'policy' : 'shared'">
+              {{ teleopStatus?.execute ? '真机执行' : '演练' }}
             </span>
           </div>
         </header>
@@ -810,33 +759,46 @@ onBeforeUnmount(() => {
             <div class="teleop-form">
               <span class="group-label">模式</span>
               <label class="check-row">
-                <input v-model="teleopMode" type="radio" value="leader" :disabled="teleopStarting" />
+                <input v-model="teleopMode" type="radio" value="leader" :disabled="teleopStarting || teleopChecking" />
                 <span>主臂遥操作</span>
+              </label>
+              <label class="check-row">
+                <input v-model="teleopMode" type="radio" value="hybrid" :disabled="teleopStarting || teleopChecking" />
+                <span>自定义（主臂 + 键盘夹爪）</span>
               </label>
               <label class="check-row">
                 <input
                   v-model="teleopMode"
                   type="radio"
                   value="keyboard"
-                  :disabled="teleopStarting"
+                  :disabled="teleopStarting || teleopChecking"
                 />
                 <span>键盘遥操作</span>
               </label>
             </div>
 
+            <p v-if="teleopMode !== 'keyboard'" class="note">
+              六轴绝对跟随。请先对齐两臂，点「只读检查连接」核对角差。启动后从臂会主动对齐主臂，即使主臂静止也可能移动。轻微越界时目标限制在行程内，超出容差或角差过大会禁止启动。
+            </p>
+            <p v-if="teleopMode === 'hybrid'" class="note">
+              主臂仅读取 1–6 号关节，跳过 7 号电机。按 O 张开一步，按 C 闭合一步。
+            </p>
+            <TeleopSettings :disabled="teleopStarting || teleopChecking || unavailable"
+              @blocked="settingsBlocked = $event"
+              @saved="teleopConfirmed = false; teleopExecuteConfirm = false; teleopMessage = ''; teleopError = ''" />
             <div class="safety-line teleop-safety">
               <label class="check-row">
-                <input v-model="teleopConfirmed" type="checkbox" :disabled="teleopStarting" />
+                <input v-model="teleopConfirmed" type="checkbox" :disabled="teleopStarting || teleopChecking" />
                 <span>我已确认现场安全、急停可用</span>
               </label>
               <label class="check-row">
-                <input v-model="teleopDryRun" type="checkbox" :disabled="teleopStarting" />
+                <input v-model="teleopDryRun" type="checkbox" :disabled="teleopStarting || teleopChecking" />
                 <span>演练（不下发电机）</span>
               </label>
             </div>
 
             <div v-if="teleopNeedsExecuteConfirm" class="inline-confirm">
-              <span>取消演练后会把动作下发给从臂，请再确认一次。</span>
+              <span>真机启动时从臂会使能，夹爪会自动回零。<template v-if="teleopMode !== 'keyboard'">六轴会主动对齐主臂，请保持主臂静止。</template>请确认夹爪和机械臂周围无人、无障碍物。</span>
               <div class="inline-actions">
                 <button class="btn danger" type="button" @click="teleopExecuteConfirm = true">
                   确认要驱动真实机械臂
@@ -846,7 +808,35 @@ onBeforeUnmount(() => {
             </div>
           </template>
 
+          <div v-if="unavailable" class="inline-confirm" role="alert">
+            无法确认设备状态。请现场核实从臂是否仍在使能，必要时使用硬件急停。
+          </div>
+          <div v-else-if="pending" class="teleop-facts" role="status">
+            <strong v-if="pending === 'return'">已请求回零，从臂可能正在移动。请远离回程路径。</strong>
+            <strong v-else-if="pending === 'cancel'">等待从臂重新保持，请远离回程路径。</strong>
+            <strong v-else-if="pending === 'hold'">等待从臂确认位置保持，请勿移动主臂。</strong>
+            <strong v-else>正在停止，请现场确认从臂状态。</strong>
+          </div>
+          <div v-else-if="holding || returning" class="teleop-facts" role="status">
+            <strong>{{ returning ? '正在回零' : '已解除跟随 · 从臂保持当前位置' }}</strong>
+            <span v-if="returning">六轴向机械零位移动，夹爪保持当前开度。到位后将尝试失能。</span>
+            <span v-else>从臂仍在使能，主臂与键盘已停止控制。请留在现场，回零前确认整个路径安全。</span>
+          </div>
+
           <div class="teleop-actions">
+            <button v-if="canHold" class="btn" type="button" :disabled="!!pending" @click="command('hold')">
+              {{ pending === 'hold' ? '正在解除跟随…' : '解除跟随并保持' }}
+            </button>
+            <button v-if="returning && !unavailable" class="btn" type="button"
+              :disabled="!!pending" @click="command('cancel')">取消回零</button>
+            <button v-if="canReturn && confirmSession === null" class="btn" type="button"
+              :disabled="!!pending" @click="confirmSession = teleopStatus?.started_at ?? null">
+              {{ pending === 'return' ? '正在请求回零…' : '回零并失能' }}
+            </button>
+            <button v-if="!teleopActive" class="btn" type="button"
+              :disabled="teleopStarting || teleopChecking || settingsBlocked" @click="diagnoseTeleop">
+              {{ teleopChecking ? '检查中…' : '只读检查连接' }}
+            </button>
             <button
               v-if="!teleopActive"
               class="btn"
@@ -861,14 +851,19 @@ onBeforeUnmount(() => {
               v-else
               class="btn danger"
               type="button"
-              :disabled="teleopStopping"
-              @click="stopSession"
+              :disabled="pending === 'stop'"
+              @click="command('stop')"
             >
-              {{ teleopStopping ? '停止中…' : '停止遥操作' }}
+              {{ pending === 'stop' ? '停止中…' : teleopStatus?.execute ? '立即停止并失能' : '停止遥操作' }}
             </button>
             <span class="form-message">{{ teleopMessage }}</span>
           </div>
 
+          <ArmReturnControls v-if="canReturn && confirmSession !== null" :disabled="!!pending"
+            @cancel="confirmSession = null" @confirm="command('return')" />
+          <p v-if="teleopActive && teleopStatus?.execute" class="note">
+            立即停止会跳过回零并尝试失能，机械臂可能下坠。遇险请使用硬件急停。
+          </p>
           <dl v-if="teleopActive" class="teleop-facts">
             <div class="teleop-fact">
               <dt>模式</dt>
@@ -884,16 +879,29 @@ onBeforeUnmount(() => {
             </div>
           </dl>
 
+          <details v-if="metrics" class="follow-metrics">
+            <summary>{{ teleopStatus?.phase === 'following' ? '跟随监测' : '上次跟随' }} · {{ metrics.hz }} Hz · 单步限幅 {{ metrics.step_clips.reduce((a, b) => a + b, 0) }} 轴次</summary>
+            <p class="note">最近 {{ metrics.frames }} 帧平均读取 {{ metrics.read_ms }} ms，计算及发送 {{ metrics.send_ms }} ms，主臂重试 {{ metrics.retries }} 次。</p>
+            <table>
+              <thead><tr><th>轴</th><th>峰值误差<br>rad</th><th>峰值速度<br>rad/s</th><th>单步<br>限幅</th><th>行程<br>限幅</th></tr></thead>
+              <tbody>
+                <tr v-for="(value, i) in metrics.peak_error_rad" :key="i">
+                  <td>J{{ i + 1 }}</td><td>{{ value }}</td><td>{{ metrics.peak_speed_rad_s[i] }}</td>
+                  <td>{{ metrics.step_clips[i] }}</td><td>{{ metrics.travel_clips[i] }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </details>
           <p v-if="teleopStatus?.last_error" class="error-text">
             {{ teleopStatus.last_error }}
           </p>
 
           <div v-if="teleopKeyboardReady" class="joint-grid">
             <span class="group-label">步进（每步 {{ teleopStep }}，面板聚焦时可用快捷键）</span>
-            <div v-for="row in JOINT_ROWS" :key="row.index" class="joint-row">
+            <div v-for="row in (hybrid ? JOINT_ROWS.slice(-1) : JOINT_ROWS)" :key="row.index" class="joint-row">
               <span class="joint-name">
                 {{ row.label }}
-                <span class="joint-keys mono">{{ row.keys }}</span>
+                <span class="joint-keys mono">{{ hybrid ? 'O / C' : row.keys }}</span>
               </span>
               <div class="joint-buttons">
                 <button
@@ -902,7 +910,7 @@ onBeforeUnmount(() => {
                   :disabled="teleopStepPending"
                   @click="stepJoint(row.index, -1)"
                 >
-                  −
+                  {{ hybrid ? '张开一步' : '−' }}
                 </button>
                 <button
                   class="btn ghost"
@@ -910,7 +918,7 @@ onBeforeUnmount(() => {
                   :disabled="teleopStepPending"
                   @click="stepJoint(row.index, 1)"
                 >
-                  +
+                  {{ hybrid ? '闭合一步' : '+' }}
                 </button>
               </div>
             </div>
@@ -920,7 +928,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section class="panel">
+      <section v-panel-size data-layout-id="commands" class="panel">
         <header class="panel-head">
           <span class="panel-title">快捷命令</span>
           <span class="mono muted">点击复制</span>
@@ -951,6 +959,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.follow-metrics { overflow-x: auto; }
+.follow-metrics summary { cursor: pointer; }
+.follow-metrics table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
+.follow-metrics th { text-align: right; }
 .runtime-panel {
   margin-bottom: 20px;
 }
@@ -965,14 +977,6 @@ onBeforeUnmount(() => {
   min-height: 28px;
   padding: 5px 10px;
   font-size: 11.5px;
-}
-
-.collapse-toggle .chevron {
-  transition: transform 160ms ease;
-}
-
-.collapse-toggle .chevron.folded {
-  transform: rotate(-90deg);
 }
 
 .runtime-body {
@@ -1239,6 +1243,7 @@ onBeforeUnmount(() => {
 
 .teleop-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }

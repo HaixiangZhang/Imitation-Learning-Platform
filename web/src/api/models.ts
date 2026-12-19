@@ -6,7 +6,13 @@
  */
 
 import { api } from './client'
-import type { ModelApplyRequest, ModelApplyResult, ModelScanResult } from './types/model'
+import type {
+  ModelApplyRequest, ModelApplyResult, ModelScanResult, ModelCandidate, TrainingInputs, TrainingRecommendation,
+} from './types/model'
+
+export function openModelsFolder() {
+  return api.post<{ ok: boolean }>('/models/open-folder', {}, { silent: true })
+}
 
 export function scanModels(policy: string) {
   return api.get<ModelScanResult>(`/models/scan?policy=${encodeURIComponent(policy)}`, {
@@ -16,4 +22,19 @@ export function scanModels(policy: string) {
 
 export function applyModel(payload: ModelApplyRequest) {
   return api.post<ModelApplyResult>('/models/apply', payload, { silent: true })
+}
+
+export function scanCheckpoints(policy: string) {
+  return api.get<{ policy: string; candidates: ModelCandidate[] }>(
+    `/models/checkpoints?policy=${encodeURIComponent(policy)}`, { silent: true },
+  )
+}
+
+export function recommendTraining(inputs: TrainingInputs) {
+  return api.post<TrainingRecommendation>('/models/recommend', inputs, { silent: true })
+}
+
+export function saveModelDependency(base: string, dependency: string) {
+  return api.post<{ path: string; backup: string | null }>('/models/dependency',
+    { base, dependency }, { silent: true })
 }

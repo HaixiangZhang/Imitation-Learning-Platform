@@ -12,6 +12,7 @@ export interface FieldSpec {
   placeholder?: string
   options?: string[]
   wide?: boolean
+  blank?: boolean
 }
 
 export type FieldTag = 'policy' | 'tune' | 'shared'
@@ -35,7 +36,7 @@ export function useConfigForm(fields: FieldSpec[], config: Ref<Record<string, an
 
   function reset() {
     for (const field of fields) {
-      const raw = getByPath(config.value, field.key)
+      const raw = field.blank ? '' : getByPath(config.value, field.key)
       values[field.key] = field.type === 'json' ? JSON.stringify(raw ?? {}, null, 2) : raw ?? ''
     }
   }

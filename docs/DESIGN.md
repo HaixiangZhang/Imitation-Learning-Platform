@@ -165,7 +165,7 @@ upper: [2.094, 3.142, 4.712, 1.571, 1.571, 3.142, 1.0]
 max_delta: [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1]
 ```
 
-其他独立配置的字段约定：robot（`type`/`plugin`/`args`：串口、波特率、速度缩放、夹爪零位与力矩）；teleoperator（串口、`freq`、夹爪开合、`direction`/`offset`、`keyboard_gripper`）；camera（`keys` 与 `devices`，含 `index_or_path`、宽高、fps、backend）；task（`instruction`）；record（episodes、fps、单条/复位时长、`resume`、`dataset_name`、`auto_inspect`、夹爪命令文件、元数据、质量阈值）；evaluation（`trials`）；logging（`output`）；hub（`offline`、`cache_dir`）；stream（`mode`/`fps`/`quality`/`max_width`/`ingest_token`/`remote`）；remote（`url`/`token`/`timeout_s`/`image_keys`）；teleop（`mode`/`rate_hz`/`execute`/`step`/`max_delta`）；backend（`train_command`/`record_command`）。
+其他独立配置的字段约定：robot（`type`/`plugin`/`args`：串口、波特率、速度缩放、夹爪零位与力矩）；teleoperator（串口、`freq`、夹爪开合、`direction`/`offset`、`keyboard_gripper`）；camera（`keys` 与 `devices`，含 `index_or_path`、宽高、fps、backend）；task（`instruction`）；record（episodes、fps、单条/复位时长、`resume`、`dataset_name`、`auto_inspect`、夹爪命令文件、元数据、质量阈值）；evaluation（`trials`）；logging（`output`）；hub（`offline`、`cache_dir`）；stream（`mode`/`fps`/`quality`/`max_width`/`ingest_token`/`remote`）；remote（`url`/`token`/`timeout_s`/`image_keys`）；teleop（`mode`/`execute`/`step`/`max_delta`）；backend（`train_command`/`record_command`）。
 
 | 参数 | BC | ACT | SmolVLA | π0.5 / GR00T N1.5 |
 |---|---|---|---|---|
@@ -535,3 +535,9 @@ python -m ilbench.evaluate --policy act --checkpoint PATH --episodes 30 --execut
 - SmolVLA base checkpoint: https://huggingface.co/lerobot/smolvla_base
 - SmolVLA paper: https://arxiv.org/abs/2506.01844
 - ACT paper: https://arxiv.org/abs/2304.13705
+
+### DM 机械臂控制边界
+
+- `hardware/dm_arm/homing.py` 提供 `validate_hold_config`、`HoldControl.capture/step/cancel_return` 和 `disable/verify_disconnect`。保持、六轴回零、到位判定和失能核验由环境准备、采集和复位工具共用。参数源为 `configs/homing/default.yaml`，由 teleop 组合进原有命名空间。
+- `following.py` 实现绝对跟随和逐帧限幅，`motion_safety.py` 校验读数和主从映射，`diagnostics.py` 执行只读检查。采集适配器负责 LeRobot 帧序，遥操作会话负责控制线程。
+- `server/services/arm_settings.py` 统一参数版本和保存校验。HTTP 层只向当前设备持有者提交命令。采集使用阶段 token，遥操作使用会话时间和回零轮次。取消后重新读取反馈并保持，旧确认失效。失能优先，不能通过取消恢复跟随。

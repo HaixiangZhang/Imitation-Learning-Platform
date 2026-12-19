@@ -1,0 +1,14 @@
+# 训练起点估算，容量单位 MiB。保留系统和分配器余量，不替代实测。
+usable_fraction: 0.80
+cpu_batch_cap: 2
+checkpoint_count: 10
+# 基准为单路 640×480。fixed 包含框架开销，weight_factor 估算权重、梯度与优化器。
+reference_pixels: 307200
+profiles:
+  bc:        {fixed: 512,  weight_factor: 4, sample: 100,  batch_cap: 32, epochs: 20, lr: 0.0001}
+  act:       {fixed: 1024, weight_factor: 4, sample: 360,  batch_cap: 16, epochs: 30, lr: 0.00001}
+  smolvla:   {fixed: 1280, weight_factor: 3, sample: 850,  batch_cap: 8,  epochs: 10, lr: 0.0001}
+  pi05:      {fixed: 2048, weight_factor: 4, sample: 2500, batch_cap: 4,  epochs: 10, lr: 0.000025}
+  groot_n15: {fixed: 2048, weight_factor: 4, sample: 2048, batch_cap: 4,  epochs: 10, lr: 0.0001}
+# 仅列出达到阈值的当前用户 NVIDIA 计算进程
+gpu_cleanup_min_mib: 1024

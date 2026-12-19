@@ -1,11 +1,19 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
+import { parametersFolded } from '../lib/layout'
+import type { JobSummary } from '../api/types'
+import RecordSession from '../components/RecordSession.vue'
+import RecordPreview from '../components/RecordPreview.vue'
+import { ApiError } from '../api/client'
+import { deleteRecordHistory, loadRecordSettings, saveRecordSettings, type RecordSettings } from '../api/record'
 import { preflightHardware } from '../api/cameras'
 import type { HardwareCheck } from '../api/types/camera'
+import AppIcon from '../components/AppIcon.vue'
 import CameraStream from '../components/CameraStream.vue'
 import CameraTestDialog from '../components/CameraTestDialog.vue'
 import ConfigForm from '../components/ConfigForm.vue'
+import RecordHistoryInput from '../components/RecordHistoryInput.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage, formatValue } from '../lib/format'
@@ -13,16 +21,17 @@ import { fieldTag, getByPath, tagText, useConfigForm, type FieldSpec } from '../
 
 /** 常用参数：渲染在顶部操作区之后，顺序固定。 */
 const primaryFields: FieldSpec[] = [
+  { key: 'teleop.mode', label: '遥操作类型', type: 'select', wide: true },
   { key: 'task.instruction', label: '任务指令', wide: true, placeholder: '例如：把方块放进盒子' },
   {
-    key: 'record.dataset_name',
+    key: 'record.dataset_name', blank: true,
     label: '数据集文件名',
     placeholder: 'pick_place_v2',
     help: '填写后采集写入 data/recordings/<名称>；只允许字母、数字、点、下划线、短横线。',
   },
   { key: 'record.resume', label: '续录已有数据集', type: 'boolean', help: 'dataset.root 已存在时必须开启，否则拒绝覆盖。' },
   {
-    key: 'dataset.root',
+    key: 'dataset.root', blank: true,
     label: '本地路径',
     wide: true,
     placeholder: 'data/recordings/pick_place_v1',
@@ -30,18 +39,24 @@ const primaryFields: FieldSpec[] = [
   },
 ]
 
-const restFields: FieldSpec[] = [
-  { key: 'robot.type', label: '机器人类型', placeholder: 'LeRobot 已注册类型' },
-  { key: 'robot.plugin', label: '驱动包', placeholder: 'ilbench.hardware.dm_arm', help: '第三方设备通过 LeRobot 插件路径加载。' },
-  { key: 'teleoperator.type', label: '遥操作类型', placeholder: 'LeRobot 已注册类型' },
+const timingFields: FieldSpec[] = [
   { key: 'record.fps', label: '采集频率', type: 'number', help: '必须与相机 fps 一致。' },
   { key: 'record.episodes', label: '轨迹数量', type: 'number' },
   { key: 'record.episode_time_s', label: '单条时长（秒）', type: 'number', help: '每条 episode 自动录制的时长。' },
-  { key: 'record.reset_time_s', label: '复位时长（秒）', type: 'number', help: '换场景或复位阶段的时长。' },
-  { key: 'record.auto_inspect', label: '采集后自动检查', type: 'boolean', help: '生成 quality.json、split.json 和 manifest.json。' },
+  { key: 'record.reset_time_s', label: '恢复场景时长（秒）', type: 'number', help: '换场景或复位阶段的时长。' },
+  { key: 'record.auto_inspect', label: '采集后自动划分数据集', type: 'boolean', help: '始终生成质量报告。开启后额外生成数据划分，质量不合格时标记失败。' },
+]
+
+const metadataFields: FieldSpec[] = [
   { key: 'record.operator', label: '操作者', placeholder: '例如：张三' },
   { key: 'record.scene', label: '场景', placeholder: '例如：桌面左侧光照' },
   { key: 'record.notes', label: '备注', wide: true, placeholder: '异常情况、物体位置等' },
+]
+
+// 新采集直接使用共享设备配置。旧版保存过的覆盖项仍可查看、修改并恢复。
+const deviceFields: FieldSpec[] = [
+  { key: 'robot.type', label: '机器人类型', placeholder: 'LeRobot 已注册类型' },
+  { key: 'robot.plugin', label: '驱动包', placeholder: 'ilbench.hardware.dm_arm', help: '第三方设备通过 LeRobot 插件路径加载。' },
   {
     key: 'robot.args',
     label: '机器人参数',
@@ -49,7 +64,6 @@ const restFields: FieldSpec[] = [
     wide: true,
     help: '串口、速度缩放、夹爪零位等设备参数。',
   },
-  { key: 'teleoperator.args', label: '遥操作参数', type: 'json', wide: true },
   {
     key: 'camera.keys',
     label: '相机数据键',
@@ -66,25 +80,145 @@ const restFields: FieldSpec[] = [
   },
 ]
 
-const fields = [...primaryFields, ...restFields]
+const fields = [...primaryFields, ...timingFields, ...metadataFields, ...deviceFields]
 
 const { studio, busy, message, validate, launch } = useExperiment('record')
-const { values, collect } = useConfigForm(fields, computed(() => studio.config))
+const { values, collect, reset } = useConfigForm(fields, computed(() => studio.config))
 const confirmed = ref(false)
 const stream = ref<InstanceType<typeof CameraStream> | null>(null)
 const cameraTestOpen = ref(false)
+const previewVersion = ref(0)
+const stoppedCameras = new Set<string>()
+
+function rememberPreview(name: string, enabled: boolean) {
+  if (enabled) stoppedCameras.delete(name)
+  else stoppedCameras.add(name)
+}
+
 const checking = ref(false)
 const checks = ref<HardwareCheck[]>([])
 
 const datasetName = computed(() => String(values['record.dataset_name'] ?? '').trim())
 
-// 数据集文件名与 dataset.root 互斥：填了名称就清空路径，避免后端校验直接失败。
-watch(
-  () => values['record.dataset_name'],
-  (value) => {
-    if (String(value ?? '').trim()) values['dataset.root'] = ''
-  },
-)
+const settings = ref<RecordSettings>()
+const savedDevices = computed(() => deviceFields.filter(field => Object.hasOwn(settings.value?.values ?? {}, field.key)))
+const loading = ref(true)
+const saving = ref(false)
+const session = ref<JobSummary>()
+const closing = ref(false)
+const recording = computed(() => session.value?.status === 'running')
+const cameras = ref<string[]>([])
+const folded = ref(parametersFolded.value)
+function toggleParameters() {
+  folded.value = !folded.value
+  parametersFolded.value = folded.value
+}
+watch(parametersFolded, value => { folded.value = value })
+
+function monitor(job: JobSummary) {
+  if (session.value?.id === job.id) return
+  session.value = job
+  closing.value = false
+  cameras.value = []
+  folded.value = true
+  confirmed.value = false
+  cameraTestOpen.value = false
+  message.value = ''
+  checks.value = []
+}
+
+function finish(job: JobSummary) {
+  if (job.id !== session.value?.id) return
+  session.value = job
+  previewVersion.value++
+  if (job.status === 'failed') folded.value = true
+  if (job.status === 'stopped') folded.value = false
+  confirmed.value = false
+  void studio.loadJobs()
+}
+
+watch(() => studio.running.find(job => job.action === 'record'), job => {
+  if (job) monitor(job)
+}, { immediate: true })
+
+const locked = computed(() => recording.value || busy.value || checking.value || loading.value || saving.value || !studio.config.record)
+const savedForm = ref('')
+const dirty = computed(() => savedForm.value !== JSON.stringify(values))
+const savedMessage = '采集参数已保存，仅用于数据采集。'
+watch(dirty, changed => {
+  if (changed && message.value === savedMessage) message.value = ''
+})
+
+// 表单以磁盘配置为基线，保存和启动都提交相对磁盘的完整差异。
+watch([() => studio.config, settings], () => {
+  reset()
+  const overrides = settings.value?.values ?? {}
+  for (const { key, type } of fields) {
+    if (!Object.hasOwn(overrides, key)) continue
+    const raw = overrides[key]
+    values[key] = type === 'json' ? JSON.stringify(raw, null, 2) : raw ?? ''
+  }
+  savedForm.value = JSON.stringify(values)
+}, { immediate: true })
+
+onMounted(async () => {
+  void studio.loadJobs()
+  try {
+    settings.value = await loadRecordSettings()
+  } catch (cause) {
+    message.value = `读取采集参数失败，当前使用共享配置，请刷新后再保存：${errorMessage(cause)}`
+  } finally {
+    loading.value = false
+  }
+})
+
+async function removeHistory(field: string, option: string) {
+  if (!settings.value || locked.value) return
+  saving.value = true
+  try {
+    const next = await deleteRecordHistory(settings.value.revision, field, option)
+    // 仅同步历史及被删除的值，不触发整张表单的重置。
+    Object.assign(settings.value, next)
+    const baseline = JSON.parse(savedForm.value)
+    for (const form of [baseline, values]) {
+      if (String(form[field] ?? '').trim() !== option) continue
+      form[field] = ''
+      if (field === 'record.dataset_name') form['record.resume'] = false
+    }
+    savedForm.value = JSON.stringify(baseline)
+    message.value = '历史项已删除。'
+  } catch (cause) {
+    message.value = errorMessage(cause)
+  } finally {
+    saving.value = false
+  }
+}
+
+function updateHistoryField(key: string, value: string) {
+  values[key] = value
+  if (key === 'record.dataset_name' && value.trim()) values['dataset.root'] = ''
+}
+
+function updateRoot(event: Event) {
+  const root = (event.target as HTMLInputElement).value
+  values['dataset.root'] = root
+  if (root.trim()) values['record.dataset_name'] = ''
+}
+
+async function save() {
+  if (!settings.value || locked.value) return
+  saving.value = true
+  try {
+    settings.value = await saveRecordSettings(settings.value.revision, collectOverrides())
+    message.value = savedMessage
+  } catch (cause) {
+    message.value = cause instanceof ApiError && cause.status === 409
+      ? '采集参数已被其他页面修改，请保留当前输入，刷新后再保存。'
+      : `保存失败：${errorMessage(cause)}`
+  } finally {
+    saving.value = false
+  }
+}
 
 const cameraDevices = computed(() => {
   const devices = getByPath(studio.config, 'camera.devices')
@@ -98,10 +232,19 @@ const defaultCameraFps = computed(() => {
   return Number.isFinite(fps) && fps > 0 ? fps : 30
 })
 
-/** 空的数据集文件名不下发覆盖，只在真正填写时传给后端。 */
 function collectOverrides(): Record<string, unknown> {
   const overrides = collect()
-  if (overrides['record.dataset_name'] === null) delete overrides['record.dataset_name']
+  for (const field of deviceFields) {
+    if (!savedDevices.value.includes(field)) delete overrides[field.key]
+  }
+  // 通用表单会把空字符串转换为 null，保留采集备注等字段原本的字符串类型。
+  for (const key of ['record.operator', 'record.scene', 'record.notes']) {
+    if (overrides[key] === null) {
+      if (getByPath(studio.config, key) === '') delete overrides[key]
+      else overrides[key] = ''
+    }
+  }
+  if (!String(values['task.instruction'] ?? '').trim()) throw new Error('请填写任务指令')
   return overrides
 }
 
@@ -147,7 +290,10 @@ async function start() {
     checking.value = false
   }
 
-  await launch(overrides, { confirm: true })
+  stream.value?.stopAll()
+  const job = await launch(overrides, { confirm: true })
+  if (job) monitor(job)
+  else previewVersion.value++
 }
 
 /** 测试前先停止所有 MJPEG 预览，避免测试相机被占用。 */
@@ -156,21 +302,21 @@ function openCameraTest() {
   cameraTestOpen.value = true
 }
 
-async function onCameraBound() {
+async function onCameraChanged() {
+  // 绑定操作已写入共享配置，只更新相机字段，保留其余未保存的编辑。
+  const draft = { ...values }
+  loading.value = true
   try {
     await stream.value?.refresh()
     await studio.loadConfig()
+    Object.assign(values, draft)
+    for (const key of ['camera.devices', 'camera.keys']) {
+      values[key] = JSON.stringify(getByPath(studio.config, key), null, 2)
+    }
   } catch (cause) {
-    message.value = `相机已保存，但刷新配置失败：${errorMessage(cause)}`
-  }
-}
-
-async function onCameraUnbound() {
-  try {
-    await stream.value?.refresh()
-    await studio.loadConfig()
-  } catch (cause) {
-    message.value = `相机已解绑，但刷新配置失败：${errorMessage(cause)}`
+    message.value = `相机已更新，但刷新配置失败：${errorMessage(cause)}`
+  } finally {
+    loading.value = false
   }
 }
 </script>
@@ -185,17 +331,26 @@ async function onCameraUnbound() {
     </template>
   </PageHeader>
 
-  <div class="wide-layout">
-    <section class="panel">
+  <div class="wide-layout record-layout">
+    <div class="record-main" :class="{ failed: session?.status === 'failed' }">
+    <section v-panel-size data-layout-id="record-parameters" class="panel parameters" :class="{ folded }">
       <header class="panel-head">
         <span class="panel-title">采集参数</span>
-        <span class="tag" data-kind="shared">共用配置</span>
+        <span v-if="!recording" class="tag" data-kind="shared">{{ loading ? '正在读取…' : dirty ? '有未保存的修改' : '采集专用' }}</span>
+        <button type="button" class="icon-btn fold-toggle" :aria-expanded="!folded"
+          :aria-label="folded ? '展开参数' : '收起参数'" aria-controls="record-parameters" @click="toggleParameters">
+          <AppIcon name="chevron" />
+        </button>
       </header>
-      <div class="panel-body">
-        <div class="top-actions">
+      <div v-show="!folded" id="record-parameters" class="panel-body">
+        <div v-if="!recording" class="top-actions">
+          <p v-if="session?.status === 'stopped'" class="note" role="status">
+            采集已停止，请现场确认从臂失能状态。
+            <RouterLink :to="{ path: '/jobs', query: { id: session.id } }">查看运行记录</RouterLink>
+          </p>
           <div class="safety-line">
             <label class="check-row">
-              <input v-model="confirmed" type="checkbox" />
+              <input v-model="confirmed" type="checkbox" :disabled="locked" />
               <span>我已确认急停可用、工作区无人，并准备好随时停止采集。</span>
             </label>
           </div>
@@ -208,12 +363,15 @@ async function onCameraUnbound() {
           </ul>
 
           <div class="form-actions">
-            <span class="form-message">{{ message }}</span>
-            <button class="btn" type="button" :disabled="busy || checking" @click="check">校验配置</button>
+            <span class="form-message" role="status">{{ message }}</span>
+            <button class="btn" type="button" :disabled="locked || !settings" @click="save">
+              {{ saving ? '保存中…' : '保存参数' }}
+            </button>
+            <button class="btn" type="button" :disabled="locked" @click="check">校验配置</button>
             <button
               class="btn primary"
               type="button"
-              :disabled="busy || checking || !confirmed"
+              :disabled="locked || !confirmed"
               @click="start"
             >
               {{ checking ? '正在预检…' : busy ? '正在提交…' : '开始采集' }}
@@ -222,67 +380,113 @@ async function onCameraUnbound() {
         </div>
 
         <p v-if="!getByPath(studio.config, 'robot.type')" class="error-text robot-warning">
-          robot.type 尚未配置。请先填写已注册的 LeRobot 机器人类型。
+          请先在配置中心设置已注册的 LeRobot 机器人类型。
         </p>
 
         <div class="form-grid primary-grid">
-          <label
+          <div
             v-for="field in primaryFields"
             :key="field.key"
             class="field"
             :class="{ wide: field.wide }"
           >
-            <span class="field-label">
+            <label class="field-label" :for="field.key">
               {{ field.label }}
               <span class="tag" :data-kind="fieldTag(field.key)">{{ tagText(field.key) }}</span>
-            </span>
+            </label>
 
             <span v-if="field.type === 'boolean'" class="check-row">
-              <input v-model="values[field.key]" type="checkbox" :disabled="busy" />
+              <input :id="field.key" v-model="values[field.key]" type="checkbox" :disabled="locked" />
               <span>{{ values[field.key] ? '已开启' : '已关闭' }}</span>
             </span>
+            <template v-else-if="field.key === 'teleop.mode'">
+              <select :id="field.key" v-model="values[field.key]" :disabled="locked">
+                <option value="leader">主臂遥操作</option>
+                <option value="hybrid">自定义（主臂 + 键盘夹爪）</option>
+                <option value="keyboard">键盘遥操作</option>
+              </select>
+              <span v-if="values[field.key] === 'hybrid'" class="field-hint">
+                采集开始后，点击下方键盘控制区，按 O 张开夹爪，按 C 闭合。
+              </span>
+              <span v-else-if="values[field.key] === 'keyboard'" class="field-hint">
+                采集开始后，点击下方键盘控制区，用键盘控制机械臂。
+              </span>
+            </template>
+            <RecordHistoryInput
+              v-else-if="field.key === 'task.instruction' || field.key === 'record.dataset_name'"
+              :id="field.key"
+              :model-value="values[field.key]"
+              :label="field.label"
+              :placeholder="field.placeholder"
+              :options="(field.key === 'task.instruction' ? settings?.history.instructions : settings?.history.dataset_names) ?? []"
+              :disabled="locked"
+              @remove="removeHistory(field.key, $event)"
+              @update:model-value="updateHistoryField(field.key, $event)"
+            />
             <input
               v-else
-              v-model="values[field.key]"
+              :id="field.key"
+              :value="values[field.key]"
+              @input="updateRoot"
               type="text"
               :placeholder="field.placeholder"
-              :disabled="busy"
+              :disabled="locked"
             />
 
             <span v-if="field.help" class="field-hint">{{ field.help }}</span>
             <span v-if="field.key === 'record.dataset_name' && datasetName" class="field-hint derived-path">
               将写入 <code>data/recordings/{{ datasetName }}</code>
             </span>
-          </label>
+          </div>
         </div>
 
-        <ConfigForm :fields="restFields" :values="values" :disabled="busy" />
+        <ConfigForm :fields="timingFields" :values="values" :disabled="locked" />
+        <details class="optional-fields">
+          <summary>采集备注（选填）</summary>
+          <ConfigForm :fields="metadataFields" :values="values" :disabled="locked" />
+        </details>
+        <details v-if="savedDevices.length" class="optional-fields" open>
+          <summary>已保存的设备覆盖项</summary>
+          <ConfigForm :fields="savedDevices" :values="values" :disabled="locked" />
+        </details>
       </div>
     </section>
 
+    <RecordSession
+      v-if="session && session.status !== 'stopped'" :key="session.id" :job="session"
+      @closing="closing = true" @end="finish" @cameras="cameras = $event"
+    />
+    </div>
+
     <div class="wide-aside">
-      <section class="panel">
+      <p v-if="recording && closing" class="note">等待采集进程释放相机后恢复预览。</p>
+      <RecordPreview v-else-if="session && recording" :id="session.id" :cameras="cameras" />
+      <section v-else v-panel-size data-layout-id="record-preview" class="panel">
         <header class="panel-head">
           <span class="panel-title">实时画面</span>
           <div class="panel-tools">
             <span class="tag" data-kind="shared">MJPEG</span>
-            <button class="btn ghost camera-test" type="button" @click="openCameraTest">
+            <button class="btn ghost camera-test" type="button" :disabled="locked" @click="openCameraTest">
               测试相机
             </button>
           </div>
         </header>
         <div class="panel-body">
-          <CameraStream ref="stream" />
+          <CameraStream
+            :key="previewVersion" ref="stream" :resume="previewVersion > 0"
+            :excluded="stoppedCameras" :paused="busy || checking || cameraTestOpen"
+            @preview="rememberPreview"
+          />
           <p v-if="!cameraDevices.length" class="note stream-note">
             尚未配置相机。点击「测试相机」扫描设备并在弹窗中绑定，绑定结果会写入
             configs/camera 组。
           </p>
-          <p class="note stream-note">采集运行时会自动释放相机，请先停止预览再开始采集。</p>
+          <p class="note stream-note">采集时显示录制画面，结束后自动恢复预览。手动关闭的相机保持关闭。</p>
         </div>
       </section>
 
       <div class="aside-grid">
-        <section class="panel">
+        <section v-panel-size data-layout-id="record-dataset" class="panel">
           <header class="panel-head"><span class="panel-title">数据集</span></header>
           <div class="panel-body">
             <div class="summary-list">
@@ -292,17 +496,17 @@ async function onCameraUnbound() {
               </div>
               <div>
                 <span>root</span>
-                <b class="mono">{{ formatValue(getByPath(studio.config, 'dataset.root')) }}</b>
+                <b class="mono">{{ formatValue(datasetName ? 'data/recordings/' + datasetName : values['dataset.root']) }}</b>
               </div>
               <div>
                 <span>任务</span>
-                <b>{{ formatValue(getByPath(studio.config, 'task.instruction')) }}</b>
+                <b>{{ formatValue(values['task.instruction']) }}</b>
               </div>
             </div>
           </div>
         </section>
 
-        <section class="panel">
+        <section v-panel-size data-layout-id="record-safety" class="panel">
           <header class="panel-head"><span class="panel-title">现场检查</span></header>
           <div class="panel-body">
             <ul class="check-list">
@@ -310,7 +514,7 @@ async function onCameraUnbound() {
               <li>确认急停可用、工作区无人、速度限制已设置。</li>
               <li>首次接臂先运行 <code>ilbench calibrate --side follower</code> 和 <code>--side leader</code>。</li>
               <li>可用 <code>ilbench hardware-check</code> 只读检查串口和电机。</li>
-              <li>录制中可在「运行记录」页控制夹爪，或在终端执行 <code>ilbench gripper close</code>。</li>
+              <li>录制中可在本页控制夹爪、解除跟随或请求失能。</li>
               <li>异常 episode 会被质量检查标记，不要静默补帧。</li>
             </ul>
           </div>
@@ -323,12 +527,40 @@ async function onCameraUnbound() {
     v-if="cameraTestOpen"
     :default-fps="defaultCameraFps"
     @close="cameraTestOpen = false"
-    @bound="onCameraBound"
-    @unbound="onCameraUnbound"
+    @bound="onCameraChanged"
+    @unbound="onCameraChanged"
   />
 </template>
 
 <style scoped>
+.record-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.record-main.failed > .parameters { order: 1; }
+.parameters .panel-title { margin-right: auto; }
+.parameters { container: parameters / inline-size; }
+.parameters.folded { height: auto !important; resize: horizontal; }
+.parameters.folded .panel-head { border-bottom: 0; }
+.parameters :deep(.field) { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.parameters :deep(.field-label) { flex-wrap: wrap; }
+.parameters :deep(input), .parameters :deep(select), .parameters :deep(textarea) { min-width: 0; }
+.parameters :deep(.check-row input) { min-height: 0; flex: none; }
+.form-message { flex: 1 0 100%; overflow-wrap: anywhere; }
+.form-message:empty { display: none; }
+.form-actions .btn { flex: 1 1 auto; padding-inline: 10px; }
+.wide-aside { container: aside / inline-size; overflow-wrap: anywhere; }
+@container aside (max-width: 570px) {
+  .aside-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@container parameters (max-width: 540px) {
+  .parameters :deep(.form-grid) { grid-template-columns: minmax(0, 1fr); }
+  .panel-body { padding: 15px; }
+}
+@container parameters (max-width: 315px) {
+  .form-actions .primary { flex-basis: 100%; }
+}
+@media (min-width: 1081px) {
+  .record-layout { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1fr); }
+}
+
 .top-actions {
   margin-bottom: 18px;
   padding-bottom: 16px;
@@ -340,11 +572,15 @@ async function onCameraUnbound() {
 }
 
 .top-actions .form-actions {
+  flex-wrap: wrap;
   margin-top: 14px;
   padding-top: 0;
   border-top: 0;
 }
 
+.optional-fields { margin-top: 16px; border-top: 1px solid var(--line); }
+.optional-fields summary { cursor: pointer; padding-top: 14px; font-size: 13px; color: var(--ink-soft); }
+.optional-fields[open] summary { margin-bottom: 14px; }
 .primary-grid {
   margin-bottom: 22px;
   padding-bottom: 20px;

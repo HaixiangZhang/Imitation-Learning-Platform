@@ -41,6 +41,14 @@ def validate(config):
     validate_cross_fields(config)
 
 
+def merge_fields(group, fields):
+    """@_here_ 引入的参数归入当前组，禁止静默覆盖已有安全配置。"""
+    duplicate = group.keys() & fields.keys()
+    if duplicate:
+        raise ValueError(f'配置参数重复：{sorted(duplicate)}')
+    group.update(fields)
+
+
 def load(args=None, config_dir=None):
     root = Path(config_dir) if config_dir is not None else CONFIG_DIR
     read = lambda path: yaml.safe_load(path.read_text())
@@ -58,8 +66,14 @@ def load(args=None, config_dir=None):
         for entry in group.pop('defaults', []):
             if isinstance(entry, dict):
                 for child, name in entry.items():
-                    child = child.split('@')[0].strip('/')
-                    config[child] = read(root / child / f'{name}.yaml')
+                    child, _, package = child.strip('/').partition('@')
+                    if not all(str(part).replace('_', '').replace('-', '').isalnum() for part in (child, name)):
+                        raise ValueError('invalid config group')
+                    fields = read(root / child / f'{name}.yaml')
+                    if package == '_here_':
+                        merge_fields(group, fields)
+                    else:
+                        config[child] = fields
         config[key] = group
     for key, value in overrides.items():
         parts = key.lstrip('+').split('.')

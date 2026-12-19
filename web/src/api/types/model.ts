@@ -11,6 +11,8 @@ export interface ModelCheck {
   path: string
   status: 'ok' | 'missing' | 'incomplete'
   detail: string
+  warning?: string
+  size_bytes?: number
 }
 
 export interface ModelCandidate {
@@ -18,11 +20,14 @@ export interface ModelCandidate {
   path: string
   status: 'ok' | 'incomplete'
   detail: string
+  warning?: string
+  size_bytes?: number
 }
 
 /** `GET /api/models/scan?policy=<policy>`：只读扫描，不会写配置。 */
 export interface ModelScanResult {
   policy: string
+  models_dir: string
   expected: string | null
   suggested: string | null
   configured: ModelCheck | null
@@ -46,4 +51,18 @@ export interface ModelApplyResult {
   saved: boolean
   file: string | null
   backup: string | null
+}
+
+export interface TrainingInputs {
+  policy: string
+  pretrained: string | null
+  root: string | null
+  train_fraction?: number
+}
+
+export interface TrainingRecommendation {
+  values: Record<string, number | string>
+  summary: string
+  reasons: string[]
+  warnings: string[]
 }

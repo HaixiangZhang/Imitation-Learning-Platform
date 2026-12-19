@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import RecordKeys from './RecordKeys.vue'
 import type { GripperCommand } from '../api/types'
 import type { JobDetailData, JobResultEnvelope } from '../api/types/job'
 import { actionLabels, formatTime, formatValue } from '../lib/format'
@@ -16,7 +17,7 @@ const props = defineProps<{
   streamedLog?: string
   streaming?: boolean
 }>()
-defineEmits<{ stop: []; gripper: [command: GripperCommand] }>()
+const emit = defineEmits<{ stop: []; gripper: [command: GripperCommand] }>()
 
 const toast = useToast()
 const fullLog = computed(() => (props.detail.log || '') + (props.streamedLog || ''))
@@ -88,12 +89,12 @@ async function copy(text: string) {
 </script>
 
 <template>
-  <section class="panel job-detail">
+  <section v-panel-size data-layout-id="detail" class="panel job-detail">
     <header class="panel-head">
       <div>
         <div class="detail-title">
           {{ actionLabels[detail.job.action] || detail.job.action }}
-          <span class="mono muted">{{ detail.job.policy }}</span>
+          <span v-if="detail.job.action !== 'record'" class="mono muted">{{ detail.job.policy }}</span>
         </div>
         <div class="detail-meta">{{ detail.job.id }} · {{ formatTime(detail.job.created) }}</div>
       </div>
@@ -108,21 +109,27 @@ async function copy(text: string) {
 
     <div class="panel-body job-detail-body">
       <details>
+        <summary>运行版本与数据指纹</summary>
+        <dl class="result-rows">
+          <div><dt>Git 提交</dt><dd>{{ detail.job.git_commit || '未记录' }}</dd></div>
+          <div><dt>启动配置 SHA-256</dt><dd>{{ detail.job.config_hash || payload?.config?.hash || '未记录' }}</dd></div>
+          <div><dt>输入数据指纹</dt><dd>{{ detail.job.dataset_fingerprint || '未记录' }}</dd></div>
+          <div v-if="payload?.dataset?.fingerprint && payload.dataset.fingerprint !== detail.job.dataset_fingerprint">
+            <dt>结果数据指纹</dt><dd>{{ payload.dataset.fingerprint }}</dd>
+          </div>
+        </dl>
+      </details>
+      <details>
         <summary>实际执行命令</summary>
-        <pre class="code-block">{{ detail.job.command.join(' ') }}</pre>
+        <pre class="code-block">{{ detail.job.command?.join(' ') || '未记录命令' }}</pre>
       </details>
 
-      <div v-if="running && detail.job.action === 'record' && detail.job.gripper" class="gripper-bar">
-        <div class="gripper-info">
-          <span class="detail-section-title">夹爪控制</span>
-          <span class="note">写入命令文件，驱动在下一帧读取，不会打断录制按键。</span>
-        </div>
-        <div class="gripper-actions">
-          <button class="btn" type="button" @click="$emit('gripper', 'open')">张开</button>
-          <button class="btn" type="button" @click="$emit('gripper', 'close')">闭合</button>
-          <button class="btn ghost" type="button" @click="$emit('gripper', 'toggle')">切换</button>
-        </div>
-      </div>
+      <RecordKeys
+        v-if="running && detail.job.action === 'record'"
+        :key="detail.job.id"
+        :job="detail.job"
+        @gripper="emit('gripper', $event)"
+      />
 
       <section class="result-card">
         <header class="result-head">
@@ -335,32 +342,6 @@ async function copy(text: string) {
 .artifact-list {
   max-height: 280px;
   overflow: auto;
-}
-
-.gripper-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bone);
-}
-
-.gripper-info {
-  display: grid;
-  gap: 3px;
-}
-
-.gripper-info .detail-section-title {
-  margin-bottom: 0;
-}
-
-.gripper-actions {
-  display: flex;
-  gap: 8px;
 }
 
 @media (max-width: 1180px) {

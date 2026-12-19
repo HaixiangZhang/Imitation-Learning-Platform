@@ -1,10 +1,13 @@
 """YAML 源码读写：保留注释、引号和缩进，并给出每个节点的行列号。"""
 
+import json
 from dataclasses import dataclass
 from io import StringIO
 from typing import Any, Iterator, Sequence
 
+import yaml
 from ruamel.yaml import YAML
+from ruamel.yaml.tokens import ScalarToken
 
 
 def _yaml() -> YAML:
@@ -109,4 +112,25 @@ def patch(text: str, path: Sequence[str], value) -> str:
             node[last] = value
     except (KeyError, IndexError, ValueError, TypeError) as exc:
         raise ValueError('找不到配置路径：' + '.'.join(path)) from exc
+    # 整份序列化会重排无关列表、注释和空白。单行标量只替换原 token。
+    key = int(last) if isinstance(node, list) else last
+    line, column = _position(node, key)
+    if not isinstance(value, (dict, list)):
+        for token in _yaml().scan(text):
+            start, end = token.start_mark, token.end_mark
+            if (start.line, start.column) != (line, column):
+                continue
+            if isinstance(token, ScalarToken) and start.line == end.line:
+                scalar = dump(node[key]).removesuffix('...\n').removesuffix('\n')
+                if isinstance(value, str) and token.style is None:
+                    # 按运行时 PyYAML 的规则核对类型，并防止逗号把行内序列拆成多项。
+                    try:
+                        roundtrip = yaml.safe_load('[' + scalar + ']')
+                    except yaml.YAMLError:
+                        roundtrip = None
+                    if roundtrip != [value]:
+                        scalar = json.dumps(value, ensure_ascii=False)
+                if '\n' not in scalar:
+                    return text[:start.index] + scalar + text[end.index:]
+            break
     return dump(data)

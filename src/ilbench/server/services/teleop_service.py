@@ -5,13 +5,22 @@
 
 from __future__ import annotations
 
-from ...runtime.teleop_session import TeleopSession
+from .arm_settings import settings
+from ...runtime.teleop_session import TeleopSession, without_leader_gripper
 
-_session: TeleopSession | None = None
+_session = TeleopSession()
 
 
 def get_session() -> TeleopSession:
-    global _session
-    if _session is None:
-        _session = TeleopSession()
     return _session
+
+
+def diagnose(mode: str) -> dict:
+    """Independently report both buses without entering motor configuration."""
+    from ...config import load
+    from ...hardware.dm_arm import diagnostics
+
+    config = load([])
+    if mode == 'hybrid':
+        config = without_leader_gripper(config)
+    return diagnostics.diagnose(config, mode)

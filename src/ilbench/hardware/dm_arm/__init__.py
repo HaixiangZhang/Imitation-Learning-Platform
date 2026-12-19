@@ -11,6 +11,8 @@ import importlib
 _EXPORTS = {
     "DMFollowerConfig": ("config", "DMFollowerConfig"),
     "DMLeaderConfig": ("config", "DMLeaderConfig"),
+    "DMKeyboardConfig": ("config", "DMKeyboardConfig"),
+    "DMKeyboard": ("record_keyboard", "DMKeyboard"),
     "DMFollower": ("robot", "DMFollower"),
     "DMLeader": ("teleoperator", "DMLeader"),
 }

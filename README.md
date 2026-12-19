@@ -1,6 +1,14 @@
 # Robot Learning Studio
 
-本地机器人模仿学习工作台。基于 LeRobot 数据集与策略后端，提供 BC、ACT、SmolVLA、π0.5、GR00T N1.5 插件入口，以及 FastAPI 服务和 Vue 前端。当前版本 **v1.5.0**。
+本地机器人模仿学习工作台。基于 LeRobot 数据集与策略后端，提供 BC、ACT、SmolVLA、π0.5、GR00T N1.5 插件入口，以及 FastAPI 服务和 Vue 前端。当前版本 **v1.8.2**。
+
+## v1.8.2 遥操作修复 · 2026-12-18
+
+- Web 与 CLI 统一为六轴绝对跟随，默认 50 Hz。调整快速运动时的追赶距离，保留单帧变化和机械行程限制。启动时从臂会主动对齐，请先核对两臂姿态。
+- 主臂读取增加有限重试和超时处理。Web 支持解除跟随并保持当前位置，现场确认后可让六轴回零再失能。
+- 六轴共用启动越界容差，默认 0.03 rad，在配置中心编辑 `teleop.startup_tolerance_rad`。保持与回零沿用独立的 0.02 rad 反馈容差。
+
+详见[本轮修复与现场验证](docs/TODO.md#teleop-182)和[遥操作说明](docs/USAGE.md)。
 
 ## 能力概览
 
@@ -11,10 +19,10 @@
 | 相机 | 扫描 `/dev/video*`、单帧测试、绑定/解绑写回 `configs/camera/<组>.yaml`（保留注释、备份、原子替换），绑定后预览即时刷新 |
 | 数据 | 质量报告 `quality.json`、划分 `split.json`、清单 `manifest.json`（含 fingerprint、操作者/场景/备注） |
 | 训练 | BC 独立训练器 + ACT/SmolVLA/π0.5/GR00T 原生后端；底模自动检测、「自动检测并保存」写回 `policy.pretrained` |
-| 推理 | 本地离线推理（MSE/延迟）；远程推理（HTTP 远端策略服务，ping/predict、`action=remote`），真机下发需二次确认 |
+| 推理 | 本地离线回放（MSE/延迟）、本地模型和远程 HTTP 模型实时推理，均支持只读演练与真机双重确认 |
 | 评估与记录 | 外部 trials JSON 成功率统计；五类任务统一 `result.json`；SSE 实时日志、指标图表、夹爪控制、批量删除运行记录 |
 | 环境准备 | 运行时诊断、文档阅读/编辑、快捷命令点击复制、主臂/键盘遥操作会话 |
-| 服务 | FastAPI 47 个 HTTP + 1 个 WebSocket 接口，Vue 3 前端 9 个页面 |
+| 服务 | FastAPI 52 个 HTTP + 1 个 WebSocket 接口，Vue 3 前端 9 个页面 |
 
 ## 快速开始
 
@@ -77,7 +85,9 @@ PYTHONPATH=src python tests/hardware/follower_probe.py --seconds 3
 PYTHONPATH=src python tests/hardware/teleop_probe.py --execute --yes --seconds 10
 ```
 
-Web 侧对应「环境准备」页的「测试主臂 / 测试从臂 / 遥操作」快捷命令（点击复制），以及遥操作面板（主臂跟随 / 键盘步进，默认演练）。
+先在「环境准备 → 遥操作」点击「只读检查连接」。主臂模式分别检查两条总线，键盘模式只查从臂。演练不打开串口，不能替代连接检查。真机启动会使能从臂并执行夹爪回零。Web 主臂和自定义模式使用六轴绝对跟随，启动时会主动对齐主臂，支持解除跟随并保持当前位置。保持期间电机仍使能，六轴回零需单独确认，详见 [操作说明](docs/USAGE.md)。
+
+Web 侧对应「环境准备」页的「测试主臂 / 测试从臂 / 遥操作」快捷命令（点击复制），以及遥操作面板（主臂跟随 / 主臂加键盘夹爪 / 键盘步进，默认演练）。
 
 ## 视频流
 
@@ -101,14 +111,14 @@ curl -X POST -H 'Content-Type: image/jpeg' --data-binary @frame.jpg \
 
 ```text
 RobotWorkStation/
-├── AGENTS.md                     # 开发约定：参数归属、分层、安全红线、发布规则
+├── AGENTS.md                     # 项目负责人职责与总览流程
 ├── pyproject.toml                # 包元数据与版本号（三处一致之一）
 ├── configs/                      # 全部可变参数，按组拆分
 │   ├── config.yaml               # 只放 defaults 组选择与 seed
 │   ├── robot/                    # dm_follower.yaml、default.yaml：从臂 type/plugin/args
 │   ├── teleoperator/             # dm_leader.yaml、default.yaml：主臂串口、夹爪、方向
 │   ├── camera/                   # dm_arm.yaml、dual.yaml：keys 与 devices（opencv 设备）
-│   ├── teleop/                   # default.yaml：Web 遥操作 mode/rate_hz/max_delta
+│   ├── teleop/                   # default.yaml：Web 遥操作 mode/step/max_delta
 │   ├── safety/                   # dm_arm.yaml、default.yaml：lower/upper/max_delta（7 维）
 │   ├── task/ record/ dataset/    # 指令；采集参数；数据集 root 与划分
 │   ├── evaluation/ logging/ hub/ # trials；输出根目录；离线开关与模型缓存
@@ -190,7 +200,7 @@ RobotWorkStation/
 
 ## 文档
 
-- [开发约定](AGENTS.md)
+- [开发约定](docs/DEVELOPMENT.md)
 - [交接说明](docs/HANDOFF.md)
 - [设计说明](docs/DESIGN.md)
 - [模型下载与使用教程](docs/MODELS.md)
@@ -201,4 +211,4 @@ RobotWorkStation/
 
 ## 说明
 
-本工程默认离线运行：不自动从 Hugging Face Hub 下载模型或数据集，也不上传。默认硬件配置为 DM 单从臂 + Dynamixel 主臂，串口和相机在 `configs/robot/dm_follower.yaml`、`configs/teleoperator/dm_leader.yaml`、`configs/camera/dm_arm.yaml` 中统一管理；切回通用设备使用 `robot=default teleoperator=default camera=dual`。远程推理只把观测发给外部 HTTP 策略服务，`remote.url` 需显式填写，真机下发还要 `inference.execute=true` 与 `inference.confirm_execute=true`。原生模型兼容性、真实数据集和 GPU 仍需在目标环境验证。
+本工程默认离线运行：不自动从 Hugging Face Hub 下载模型或数据集，也不上传。默认硬件配置为 DM 单从臂 + Dynamixel 主臂，串口和相机在 `configs/robot/dm_follower.yaml`、`configs/teleoperator/dm_leader.yaml`、`configs/camera/dm_arm.yaml` 中统一管理；切回通用设备使用 `robot=default teleoperator=default camera=dual`。远程推理只把观测发给[独立 GPU 策略服务](docs/USAGE.md#6-远程推理)，`remote.url` 需显式填写，Web 真机下发要求 `confirm=true`，本地另需 `local_mode=execute`，远程另需 `execute_remote=true`，CLI 要求 `inference.execute=true` 与 `inference.confirm_execute=true`。原生模型兼容性、真实数据集和 GPU 仍需在目标环境验证。

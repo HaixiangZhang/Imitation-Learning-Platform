@@ -5,11 +5,14 @@ import os
 import shutil
 import tempfile
 import threading
+from copy import deepcopy
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 from ...config import source
-from ...config.loader import validate
+from ...config.loader import merge_fields, validate
+from ...config.snapshot import redact, secret_key
 from ...paths import CONFIG_DIR, VAR_DIR
 from .config_service import PROTECTED, PROTECTED_PREFIXES
 
@@ -25,7 +28,7 @@ class ConfigConflict(RuntimeError):
 
 
 def policies():
-    return sorted(path.stem for path in (CONFIG_DIR / 'policy').glob('*.yaml'))
+    return sorted(path.stem for path in (CONFIG_DIR / 'policy').glob('*.yaml') if not path.name.startswith('.'))
 
 
 def _sha(text: str) -> str:
@@ -66,11 +69,24 @@ def _read(rel: str, drafts: dict[str, str]):
         text = path.read_text()
     try:
         data = source.parse(text)
-    except Exception as exc:
-        raise ValueError(f'configs/{rel}: YAML 解析失败：{exc}') from exc
+    except Exception:
+        raise ValueError(f'configs/{rel}: YAML 解析失败，请检查缩进和字段格式') from None
     if not isinstance(data, dict):
         raise ValueError(f'configs/{rel}: 根节点必须是映射')
+    # The editor exposes both parsed values and original YAML. Hide a file
+    # containing credentials as a whole so saving cannot erase masked values.
+    if redact(data) != data:
+        if rel in drafts:
+            raise ValueError(f'configs/{rel}: 请勿在配置中心写入凭据')
+        return source.parse(source.dump(redact(data)))
     return data
+
+
+def _editor_text(rel: str, text: str) -> str:
+    data = source.parse(text)
+    if redact(data) != data:
+        raise ValueError(f'configs/{rel} 含凭据，只能在本地编辑')
+    return text
 
 
 def _put(items: list, item) -> None:
@@ -107,15 +123,20 @@ def _compose(policy: str, drafts: dict[str, str]):
             if not isinstance(entry, dict):
                 continue
             for child, child_name in entry.items():
-                child_key = child.split('@')[0].strip('/')
+                child_key, _, package = child.strip('/').partition('@')
+                _check_group(child_key)
                 _check_group(child_name)
-                children.append((child_key, f'{child_key}/{child_name}.yaml'))
-        for child_key, child_rel in children:
-            child_data = _read(child_rel, drafts)
-            config[child_key] = _plain(child_data)
-            _put(entries, (child_key, child_rel, child_data, False))
+                children.append((child_key, f'{child_key}/{child_name}.yaml', package))
         config[key] = _plain(data)
         _put(entries, (key, rel, data, False))
+        for child_key, child_rel, package in children:
+            child_data = _read(child_rel, drafts)
+            if package == '_here_':
+                merge_fields(config[key], _plain(child_data))
+                entries.append((key, child_rel, child_data, False))
+                continue
+            config[child_key] = _plain(child_data)
+            _put(entries, (child_key, child_rel, child_data, False))
     return config, entries
 
 
@@ -124,6 +145,11 @@ def _plain(value):
         return {key: _plain(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_plain(item) for item in value]
+    # ruamel 的数值子类带有原始格式，运行时安全校验使用原生 Python 数值。
+    if isinstance(value, float):
+        return float(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return int(value)
     return value
 
 
@@ -136,7 +162,7 @@ def _tag(key: str) -> str:
 
 
 def _protected(path: str) -> bool:
-    return path in PROTECTED or path.startswith(PROTECTED_PREFIXES)
+    return secret_key(path) or path in PROTECTED or path.startswith(PROTECTED_PREFIXES)
 
 
 def _param(rel: str, full: tuple[str, ...], local: tuple[str, ...], node: source.Node, usage) -> dict:
@@ -154,7 +180,7 @@ def _param(rel: str, full: tuple[str, ...], local: tuple[str, ...], node: source
         'editable': not _protected(path),
         'protected': _protected(path),
         'shared': len(used_by) > 1,
-        'used_by': used_by,
+        'used_by': used_by.copy(),
     }
 
 
@@ -176,19 +202,52 @@ def _collect(entries, usage) -> list[dict]:
     return params
 
 
-def _usage() -> dict[str, list[str]]:
+def _disk_index():
+    # 包含目录和文件身份，原子替换、增删策略和同长度修改都会失效。
+    version = []
+    for path in sorted(CONFIG_DIR.rglob('*.yaml')):
+        if path.name.startswith('.'):
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            # 具体读取错误由该策略的组合过程报告。
+            version.append((path, None))
+        else:
+            version.append((path, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino))
+    return _index(tuple(version))
+
+
+@lru_cache(maxsize=1)
+def _index(version):
+    compositions, errors = {}, {}
     usage: dict[str, list[str]] = {}
     for name in policies():
-        _, entries = _compose(name, {})
-        for _, rel, _, _ in entries:
-            used = usage.setdefault(rel, [])
-            if name not in used:
-                used.append(name)
-    return usage
+        try:
+            config, entries = _compose(name, {})
+        except (ValueError, OSError, TypeError, AttributeError, RecursionError) as exc:
+            errors[name] = str(exc)
+            continue
+        compositions[name] = config, entries
+        for rel in _rels(entries):
+            usage.setdefault(rel, []).append(name)
+    return compositions, usage, errors
+
+
+def _selected(policy, compositions, errors):
+    if policy in errors:
+        raise ValueError(f'策略 {policy} 配置组合失败：{errors[policy]}')
+    if policy not in compositions:
+        raise ValueError('未知策略：' + policy)
+    return compositions[policy]
 
 
 def _file_entry(rel: str, drafts: dict[str, str]) -> dict:
     disk = (CONFIG_DIR / rel).read_text()
+    try:
+        _editor_text(rel, disk)
+    except ValueError:
+        disk = '# 文件包含凭据，请在本地编辑。'
     return {
         'path': 'configs/' + rel,
         'name': rel,
@@ -206,15 +265,13 @@ def _rels(entries) -> list[str]:
 
 
 def workspace(policy: str) -> dict:
-    names = policies()
-    if policy not in names:
-        raise ValueError('未知策略：' + policy)
-    config, entries = _compose(policy, {})
-    usage = _usage()
+    compositions, usage, errors = _disk_index()
+    config, entries = _selected(policy, compositions, errors)
     return {
         'policy': policy,
-        'policies': names,
-        'config': config,
+        'policies': sorted(compositions.keys() | errors.keys()),
+        'policy_errors': errors.copy(),
+        'config': deepcopy(config),
         'params': _collect(entries, usage),
         'files': [_file_entry(rel, {}) for rel in _rels(entries)],
     }
@@ -230,9 +287,13 @@ def _drafts(files: dict[str, str] | None) -> dict[str, str]:
 
 
 def preview(policy: str, files: dict[str, str] | None = None) -> dict:
-    config, entries = _compose(policy, _drafts(files))
+    compositions, usage, errors = _disk_index()
+    if files:
+        config, entries = _compose(policy, _drafts(files))
+    else:
+        config, entries = _selected(policy, compositions, errors)
     validate(config)
-    return {'config': config, 'params': _collect(entries, _usage())}
+    return {'config': deepcopy(config), 'params': _collect(entries, usage), 'policy_errors': errors.copy()}
 
 
 def patch(file: str, path: str, value, content: str | None = None) -> dict:
@@ -241,7 +302,8 @@ def patch(file: str, path: str, value, content: str | None = None) -> dict:
     parts = [part for part in str(path).split('.') if part]
     if not parts:
         raise ValueError('缺少参数路径')
-    updated = source.patch(text, parts, value)
+    _editor_text(rel, text)
+    updated = _editor_text(rel, source.patch(text, parts, value))
     line, column = _locate(updated, parts)
     return {'content': updated, 'line': line, 'column': column}
 
@@ -261,23 +323,27 @@ def _locate(text: str, parts: list[str]) -> tuple[int, int]:
 
 
 def _backup(entries) -> Path:
+    return backup_files(entries, CONFIG_DIR, BACKUP_DIR)
+
+
+def backup_files(entries, root: Path, backup_dir: Path) -> Path:
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-    folder = BACKUP_DIR / stamp
+    folder = backup_dir / stamp
     suffix = 1
     while folder.exists():
-        folder = BACKUP_DIR / f'{stamp}-{suffix}'
+        folder = backup_dir / f'{stamp}-{suffix}'
         suffix += 1
     for rel, _ in entries:
         target = folder / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(CONFIG_DIR / rel, target)
+        shutil.copy2(root / rel, target)
     return folder
 
 
-def _stage(rel: str, content: str) -> Path:
+def _stage(root: Path, rel: str, content: str) -> Path:
     """把内容写入目标同目录的临时文件，沿用原文件权限，返回临时文件路径。"""
-    target = CONFIG_DIR / rel
-    handle, temp = tempfile.mkstemp(dir=target.parent, prefix='.config-', suffix='.yaml')
+    target = root / rel
+    handle, temp = tempfile.mkstemp(dir=target.parent, prefix='.config-', suffix=target.suffix)
     path = Path(temp)
     try:
         with os.fdopen(handle, 'w', encoding='utf-8') as stream:
@@ -298,7 +364,8 @@ def _discard(path: Path) -> None:
 
 def _prepare(policy: str, files) -> tuple[list[tuple[str, str]], dict[str, str], dict]:
     """保存前统一校验：workspace 允许范围、YAML 结构、hash 冲突和组合后配置。"""
-    allowed = set(_rels(_compose(policy, {})[1]))
+    previous, sources = _compose(policy, {})
+    allowed = set(_rels(sources))
     entries: list[tuple[str, str]] = []
     originals: dict[str, str] = {}
     conflicts = []
@@ -309,39 +376,45 @@ def _prepare(policy: str, files) -> tuple[list[tuple[str, str]], dict[str, str],
         if not isinstance(item.content, str):
             raise ValueError('文件内容必须是文本：configs/' + rel)
         disk = (CONFIG_DIR / rel).read_text()
+        _editor_text(rel, disk)
         if _sha(disk) != item.hash:
             conflicts.append('configs/' + rel)
         try:
             data = source.parse(item.content)
-        except Exception as exc:
-            raise ValueError(f'configs/{rel}: YAML 解析失败：{exc}') from exc
+        except Exception:
+            raise ValueError(f'configs/{rel}: YAML 解析失败，请检查缩进和字段格式') from None
         if not isinstance(data, dict):
             raise ValueError(f'configs/{rel}: 根节点必须是映射')
+        if redact(data) != data:
+            raise ValueError(f'configs/{rel}: 请勿在配置中心写入凭据')
         entries.append((rel, item.content))
         originals[rel] = disk
     if conflicts:
         raise ConfigConflict(conflicts)
     config, _ = _compose(policy, dict(entries))
+    for key in ('live', 'execute', 'confirm_execute'):
+        if config['inference'].get(key) is not previous['inference'].get(key):
+            raise ValueError('Protected field: inference.' + key)
     validate(config)
     return entries, originals, config
 
 
-def _commit(entries, originals) -> Path:
+def commit_files(entries, originals, root: Path, backup_dir: Path | None = None) -> Path:
     """两阶段写入：全部临时文件就绪并备份后逐个替换；失败时清理临时文件并回滚已替换文件。"""
     staged: list[tuple[Path, str]] = []
     replaced: list[str] = []
     try:
         for rel, content in entries:
-            staged.append((_stage(rel, content), rel))
-        backup = _backup(entries)
+            staged.append((_stage(root, rel, content), rel))
+        backup = _backup(entries) if backup_dir is None else backup_files(entries, root, backup_dir)
         for temp, rel in staged:
-            os.replace(temp, CONFIG_DIR / rel)
+            os.replace(temp, root / rel)
             replaced.append(rel)
     except BaseException:
         for temp, _ in staged:
             _discard(temp)
         for rel in reversed(replaced):
-            os.replace(_stage(rel, originals[rel]), CONFIG_DIR / rel)
+            os.replace(_stage(root, rel, originals[rel]), root / rel)
         raise
     return backup
 
@@ -351,7 +424,7 @@ def save(policy: str, files) -> dict:
         raise ValueError('没有需要保存的文件')
     with SAVE_LOCK:
         entries, originals, config = _prepare(policy, files)
-        backup = _commit(entries, originals)
+        backup = commit_files(entries, originals, CONFIG_DIR)
     return {
         'policy': policy,
         'config': config,
@@ -362,5 +435,7 @@ def save(policy: str, files) -> dict:
 
 def impact(file: str) -> dict:
     rel = _rel(file)
-    used = _usage().get(rel, [])
-    return {'path': 'configs/' + rel, 'policies': used, 'shared': len(used) > 1}
+    _, usage, errors = _disk_index()
+    used = usage.get(rel, [])
+    return {'path': 'configs/' + rel, 'policies': used.copy(), 'shared': len(used) > 1,
+            'policy_errors': errors.copy()}

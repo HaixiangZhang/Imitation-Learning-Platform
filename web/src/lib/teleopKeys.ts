@@ -1,0 +1,16 @@
+export const KEY_JOINTS: Record<string, [number, 1 | -1]> = {
+  arrowleft: [0, -1],
+  arrowright: [0, 1],
+  arrowup: [1, 1],
+  arrowdown: [1, -1],
+  a: [2, -1],
+  d: [2, 1],
+  w: [3, 1],
+  s: [3, -1],
+  q: [4, -1],
+  e: [4, 1],
+  z: [5, -1],
+  x: [5, 1],
+  '[': [6, -1],
+  ']': [6, 1],
+}

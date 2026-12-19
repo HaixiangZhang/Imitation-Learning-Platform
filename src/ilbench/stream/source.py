@@ -49,6 +49,10 @@ class LocalCameraSource:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+            if self._thread.is_alive():
+                self.state = 'error'
+                self.message = f'相机 {self.name} 预览线程尚未释放设备，请稍后重试或检查 USB 连接'
+                raise ValueError(self.message)
             self._thread = None
         self.state = 'idle'
         self.message = ''
@@ -74,7 +78,12 @@ class LocalCameraSource:
             try:
                 while not self._stop.is_set():
                     started = time.perf_counter()
-                    ok, image = capture.read()
+                    try:
+                        ok, image = capture.read()
+                    except cv2.error as exc:
+                        self.state = 'error'
+                        self.message = f'相机 {self.name} 读取失败，正在重试：{exc}'
+                        break
                     if not ok or image is None:
                         self.state = 'error'
                         self.message = 'camera read failed'
@@ -97,15 +106,20 @@ class LocalCameraSource:
         except Exception as exc:
             logger.warning('open camera %s failed: %s', target, exc)
             return None
-        if not capture.isOpened():
+        try:
+            if not capture.isOpened():
+                capture.release()
+                return None
+            if self.device.get('width'):
+                capture.set(cv2.CAP_PROP_FRAME_WIDTH, int(self.device['width']))
+            if self.device.get('height'):
+                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, int(self.device['height']))
+            if self.device.get('fps'):
+                capture.set(cv2.CAP_PROP_FPS, float(self.device['fps']))
+        except Exception as exc:
             capture.release()
+            logger.warning('configure camera %s failed: %s', target, exc)
             return None
-        if self.device.get('width'):
-            capture.set(cv2.CAP_PROP_FRAME_WIDTH, int(self.device['width']))
-        if self.device.get('height'):
-            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, int(self.device['height']))
-        if self.device.get('fps'):
-            capture.set(cv2.CAP_PROP_FPS, float(self.device['fps']))
         return capture
 
     def _publish(self, cv2, image) -> None:

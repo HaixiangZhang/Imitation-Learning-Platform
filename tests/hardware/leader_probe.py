@@ -92,11 +92,14 @@ def probe(port: str, baudrate: int, has_gripper: bool, seconds: float) -> int:
             print(f"{elapsed:5.1f}s  " + "  ".join(row), flush=True)
             tick = time.monotonic() - started - elapsed
             time.sleep(max(0.0, period - tick))
+    except Exception as exc:
+        print(f"主臂读取失败（{port} @ {baudrate}），请检查串口、波特率、供电和 ID：{exc}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("\n已中断探测", flush=True)
     finally:
         if bus.is_connected:
-            bus.disconnect()
+            bus.disconnect(disable_torque=False)
 
     print("\n汇总（Present_Position 原始值）：")
     found = False

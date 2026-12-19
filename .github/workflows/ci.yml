@@ -69,8 +69,18 @@ jobs:
       - name: Run server tests
         run: python -m pytest -q tests/server
 
-      - name: Run stream tests
-        run: python -m pytest -q tests/test_stream.py
+      - name: Run stream and Studio HTTP tests
+        run: python -m pytest -q tests/test_stream.py tests/test_studio.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Check generated Studio job API types
+        working-directory: web
+        run: npm ci && npm run api:check
 
   robot:
     # 可选档：需要 lerobot / pyserial / dynamixel-sdk，安装失败时降级为仅测纯参数逻辑。
@@ -112,6 +122,16 @@ jobs:
         working-directory: web
         run: npm ci
 
+      - name: Run frontend unit tests
+        working-directory: web
+        run: npm test
+
       - name: Build frontend
         working-directory: web
         run: npm run build
+
+      - name: Run Studio smoke tests with mocked APIs
+        working-directory: web
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e

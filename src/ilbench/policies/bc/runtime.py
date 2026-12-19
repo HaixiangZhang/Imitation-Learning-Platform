@@ -1,10 +1,11 @@
 import torch
 
+from ...hub import local_path
 from .model import BC
 
 
 def load_runtime(c):
-    checkpoint = torch.load(c.inference.checkpoint, map_location=c.inference.device, weights_only=True)
+    checkpoint = torch.load(local_path(c.inference.checkpoint), map_location=c.inference.device, weights_only=True)
     model = BC(*checkpoint['dims']).to(c.inference.device)
     model.load_state_dict(checkpoint['weights'])
     model.eval()
@@ -17,4 +18,5 @@ def load_runtime(c):
             }
             return model(batch)[0].cpu().numpy()
 
+    predict.camera_keys = tuple(model.cameras)
     return predict
