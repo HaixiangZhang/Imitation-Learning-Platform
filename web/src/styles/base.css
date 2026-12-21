@@ -215,7 +215,7 @@ p {
   z-index: 2;
 }
 
-.resize-grip::before {
+.column-grip::before {
   position: absolute;
   inset: 0 5px;
   border-radius: 2px;
@@ -224,7 +224,7 @@ p {
   opacity: 0.55;
 }
 
-.resize-grip:is(:hover, :focus-visible, :active)::before {
+.column-grip:is(:hover, :focus-visible, :active)::before {
   opacity: 1;
   background: var(--clay);
 }
@@ -234,10 +234,15 @@ p {
   width: 9px;
 }
 
-.sidebar-grip::before {
-  inset: 0 0 0 auto;
-  width: 2px;
-  opacity: 0;
+/* 侧栏拖动不绘制分隔线，仅在键盘导航时显示短焦点标记。 */
+.sidebar-grip:focus { outline: none; }
+.sidebar-grip:focus-visible:not(:active)::after {
+  content: '';
+  position: absolute;
+  inset: 50% 3px auto;
+  height: 32px;
+  border-radius: 2px;
+  background: var(--steel);
 }
 
 .sidebar .layout-actions .icon-btn {

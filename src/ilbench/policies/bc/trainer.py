@@ -103,8 +103,11 @@ def train(c):
             target = checkpoints / f'{step:06d}'
             target.mkdir()
             staged.replace(target / 'bc.pt')
-        with (path / 'metrics.jsonl').open('a') as file:
-            file.write(json.dumps({'step': step, 'val_mse': total / count}) + '\n')
+        # 作业日志用于实时显示。模型目录只保留本次训练的记录，续训时不混入旧指标。
+        line = json.dumps({'step': step, 'val_mse': total / count}) + '\n'
+        for directory in (path, checkpoints.parent):
+            with (directory / 'metrics.jsonl').open('a', encoding='utf-8') as file:
+                file.write(line)
         model.train()
 
     while step < c.train.steps:

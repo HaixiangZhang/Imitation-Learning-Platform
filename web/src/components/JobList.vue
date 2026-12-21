@@ -164,9 +164,12 @@ function goPage(next: number) {
   border-bottom: 0;
 }
 
-.job-item .job-row {
-  padding-left: 0;
-  border-bottom: 0;
+.job-item .job-row { border-bottom: 0; }
+
+.job-title {
+  min-width: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .job-toolbar select {

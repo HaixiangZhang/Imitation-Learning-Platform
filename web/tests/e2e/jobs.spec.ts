@@ -28,6 +28,30 @@ async function mockStudio(page: Page) {
   return calls
 }
 
+test('窄屏选中短线不遮挡文字，删除仅在勾选后显示红框', async ({ page }) => {
+  const calls = await mockStudio(page)
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.goto('/jobs?id=latest')
+  const row = page.getByRole('button', { name: /older/ })
+  await row.click()
+  await expect(row).toHaveClass(/active/)
+  const title = row.locator('.job-title')
+  await expect(title).toBeVisible()
+  expect((await title.boundingBox())!.x - (await row.boundingBox())!.x).toBeGreaterThanOrEqual(10)
+  expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+
+  const remove = page.getByRole('button', { name: /删除选中的/ })
+  await expect(remove).toBeDisabled()
+  const red = 'rgb(186, 39, 55)' // 浅色主题 --danger
+  await expect(remove).not.toHaveCSS('border-color', red)
+  await page.getByTitle('选择 older', { exact: true }).check()
+  await expect(remove).toBeEnabled()
+  await expect(remove).toHaveCSS('border-color', red)
+  page.once('dialog', dialog => dialog.dismiss())
+  await remove.click()
+  expect(calls).not.toContain('/api/jobs/delete')
+})
+
 test('completed jobs stop refreshing, and a hidden tab pauses its list', async ({ page }) => {
   const calls = await mockStudio(page)
   await page.clock.install()

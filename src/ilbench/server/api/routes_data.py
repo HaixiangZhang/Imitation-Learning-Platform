@@ -10,9 +10,11 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from ..deps import dataset_lock, get_jobs
 
 from ...data import catalog, history
+from ...metrics import read_metrics
 from ...policies.training_output import saved_weights
 from ...paths import CONFIG_DIR, JOBS_DIR, PROJECT_ROOT, display_path, resolve_path
 from ..services.config_service import resolve
+from ..services.training_runs import model_folders, training_runs
 from ..services.dataset_integrity import inspect_datasets, quarantine, remove_empty
 from .schemas import DatasetPreviewRequest
 from .schemas_data import DatasetQualityResponse
@@ -32,10 +34,25 @@ def _mtime(path: Path) -> float:
 
 
 def _weight_items(root: Path) -> list[Path]:
-    if any(p.is_symlink() for p in (root, *root.parents)) or not root.is_dir():
-        return []
-    return [weight for model in root.iterdir() if not model.is_symlink() and model.is_dir()
-            for weight in saved_weights(model)]
+    return [weight for model in model_folders(root) for weight in saved_weights(model)]
+
+
+def _train_root() -> Path:
+    return resolve_path(resolve('bc')[0]['logging']['train_root'])
+
+
+@router.get('/training-runs')
+def list_training_runs(jobs=Depends(get_jobs)) -> list[dict]:
+    return training_runs(_train_root(), jobs.list(action='train'))
+
+
+@router.get('/training-runs/metrics')
+def training_metrics(folder: str) -> dict:
+    # Match a directory from the scan, never join the supplied value to the root.
+    model = next((path for path in model_folders(_train_root()) if path.name == folder), None)
+    if model is None:
+        raise HTTPException(404, '训练目录不存在或不可用，请重新扫描')
+    return {'metrics': read_metrics(model)}
 
 
 @router.get('/dataset/scan')

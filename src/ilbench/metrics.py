@@ -21,7 +21,7 @@ def parse_metrics(lines: Iterable[str | bytes]) -> list[dict]:
 
 
 def read_metrics(output: Path) -> list[dict]:
-    """只读取作业自己的指标文件，不从检查点或控制台推测损失值。"""
+    """读取指定作业或模型目录的指标文件，不跟随文件链接。"""
     path = output / 'metrics.jsonl'
     if path.is_symlink() or not path.is_file():
         return []

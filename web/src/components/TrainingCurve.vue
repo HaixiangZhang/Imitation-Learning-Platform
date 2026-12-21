@@ -5,7 +5,7 @@ import AppIcon from './AppIcon.vue'
 import { useTrainingCurve } from '../composables/useTrainingCurve'
 import { statusLabels } from '../lib/format'
 
-const { jobs, id, running, loading, error, load, keys, selected, active, series } = useTrainingCurve()
+const { runs, run, id, loading, error, load, keys, selected, active, series } = useTrainingCurve()
 const cursor = ref(0)
 const plot = computed(() => {
   const { points } = series.value
@@ -50,17 +50,18 @@ function showNearest(event: PointerEvent) {
   <section v-panel-size class="panel training-curve" data-layout-id="training-curve" aria-label="训练结果">
     <header class="panel-head">
       <h2 class="panel-title">训练结果</h2>
-      <button type="button" class="btn ghost" :disabled="loading" @click="load(true)">
+      <button type="button" class="btn ghost" title="重新扫描模型目录和训练任务" :disabled="loading" @click="load(true)">
         <AppIcon name="refresh" />刷新训练结果
       </button>
     </header>
     <div class="panel-body">
-      <div v-if="jobs.length" class="selectors">
+      <div v-if="runs.length" class="selectors">
         <label class="field">
           <span class="field-label">训练任务</span>
           <select v-model="id" @change="load()">
-            <option v-for="job in jobs" :key="job.id" :value="job.id">
-              {{ job.policy?.toUpperCase() }} · {{ job.id }} · {{ statusLabels[job.status] || job.status }}
+            <option v-for="job in runs" :key="job.id" :value="job.id">
+              {{ job.policy ? job.policy.toUpperCase() + ' · ' : '' }}{{ job.folder || job.job_id }} ·
+              {{ job.status === 'folder' ? '模型目录' : statusLabels[job.status] || job.status }}
             </option>
           </select>
         </label>
@@ -73,14 +74,17 @@ function showNearest(event: PointerEvent) {
       </div>
       <p v-if="loading" role="status" class="panel-note">正在读取训练结果…</p>
       <p v-else-if="error" role="alert" class="panel-note">读取训练结果失败，请刷新重试。{{ error }}</p>
-      <p v-else-if="!jobs.length" class="panel-note">还没有训练任务。启动训练后可在此查看结果。</p>
+      <p v-else-if="!runs.length" class="panel-note">还没有训练任务或模型目录。训练结束后点击「刷新训练结果」重新扫描。</p>
+      <p v-else-if="!plot && run?.folder" class="panel-note">
+        已找到模型目录，但没有可绘制的指标。仅凭检查点无法还原训练曲线，请检查模型目录中的 metrics.jsonl。
+      </p>
       <p v-else-if="!plot" class="panel-note">此任务暂无可绘制的数值指标。请确认作业生成了指标文件，或日志末段包含可识别的训练损失。</p>
       <template v-else-if="current && marker">
         <div class="readout">
           <span>{{ series.axis }} {{ current.x }}</span>
           <strong>{{ active }}　{{ current.y }}</strong>
           <span v-if="series.log">日志末段 · 数值精度以日志为准</span>
-          <span v-else-if="running">运行中，仅展示近期记录</span>
+          <span v-else-if="run?.status === 'running'">运行中，仅展示近期记录</span>
         </div>
         <p v-if="plot.coords.length === 1" class="panel-note">目前只有一个数据点，记录更多指标后可绘制折线。</p>
         <div v-else class="chart">

@@ -267,6 +267,21 @@
 }
 ```
 
+### GET /api/training-runs
+
+返回按时间倒序排列的训练作业和模型目录。扫描 `logging.train_root`（默认 `outputs/train`）下直接包含 `checkpoints/` 的一级非隐藏目录，跳过符号链接，不加载模型。通过作业的 `training-output.json` 合并同一模型。未关联的作业保留原 ID，未关联的目录用 `folder:` 前缀生成选择器 ID。
+
+```json
+[
+  {"id":"ab12","job_id":"ab12","folder":"bc_run","policy":"bc","status":"completed"},
+  {"id":"folder:imported","job_id":null,"folder":"imported","policy":"","status":"folder"}
+]
+```
+
+### GET /api/training-runs/metrics?folder=imported
+
+只接受扫描结果中的模型目录名。读取该目录的 `metrics.jsonl`，返回 `{"metrics":[{"step":1000,"val_mse":0.12}]}`。无文件或无有效行时返回空数组。目录不存在或路径越界返回 404。关联作业有可绘制指标时，前端优先使用作业详情。
+
 ### GET /api/jobs
 
 返回按创建时间倒序的任务列表。服务重启后，未被追踪的 `running` 任务显示为 `interrupted`。支持 `action`、`status`、`policy`、`limit`、`offset` 查询参数；不带 `limit`/`offset` 时返回数组，带分页参数时返回：

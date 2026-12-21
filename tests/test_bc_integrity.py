@@ -72,6 +72,8 @@ def test_cpu_resume_saves_once_per_step(one_step, tmp_path):
     trainer.train(c)
     metrics = (tmp_path / 'metrics.jsonl').read_text().splitlines()
     assert [json.loads(row)['step'] for row in metrics] == [1, 2]
+    assert (checkpoint.parents[2] / 'metrics.jsonl').read_text().splitlines() == metrics[:1]
+    assert (model_directory(tmp_path) / 'metrics.jsonl').read_text().splitlines() == metrics[1:]
     assert torch.load(checkpoint, weights_only=True)['step'] == 1
     checkpoint = model_directory(tmp_path) / 'checkpoints/000002/bc.pt'
     state = torch.load(checkpoint, weights_only=True)
