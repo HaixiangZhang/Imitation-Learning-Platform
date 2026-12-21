@@ -1,19 +1,19 @@
 {
-  "start": "/jobs",
-  "width": 168,
+  "start": "/config",
+  "width": 205,
   "collapsed": false,
   "pages": {
     "/train": {
-      "split": 280,
+      "split": 371,
       "tuningWidth": 385,
       "panels": {}
     },
     "/record": {
-      "split": 493,
+      "split": 372,
       "panels": {}
     },
     "/inspect": {
-      "split": 446,
+      "split": 454,
       "panels": {}
     },
     "/jobs": {
@@ -21,15 +21,33 @@
       "panels": {}
     },
     "/evaluate": {
+      "split": 888,
       "panels": {}
     },
     "/inference": {
-      "split": 474,
+      "split": 417,
       "panels": {}
     },
     "/setup": {
-      "split": 638,
-      "panels": {}
+      "split": 506,
+      "panels": {
+        "doc-files": {
+          "width": 224,
+          "height": 626
+        },
+        "teleop": {
+          "width": 508,
+          "height": 560
+        },
+        "commands": {
+          "width": 696,
+          "height": 557
+        },
+        "runtime": {
+          "width": 596,
+          "height": 611
+        }
+      }
     },
     "/": {
       "split": 503,
