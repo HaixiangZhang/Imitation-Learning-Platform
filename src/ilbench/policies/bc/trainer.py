@@ -8,6 +8,7 @@ from torch.utils.data import DataLoader, Subset
 
 from ...config import snapshot
 from ...data.dataset import camera_keys, dataset, split, validate_split
+from ..training_output import new_model_directory
 from .model import BC
 from .runtime import load_checkpoint
 
@@ -65,6 +66,8 @@ def train(c):
     step = _resume(c, dims, parts, model, optimizer) if c.train.resume else 0
     model.train()
     path = snapshot(c)
+    checkpoints = new_model_directory(c, path) / 'checkpoints'
+    checkpoints.mkdir(parents=True)
     (path / 'split.json').write_text(json.dumps(parts))
 
     val_ids = set(parts['val'])
@@ -87,8 +90,8 @@ def train(c):
         weights = model.state_dict()
         if any(not torch.isfinite(value).all() for value in weights.values()):
             raise ValueError('BC 模型权重包含非有限值，未保存权重')
-        # 在同一文件系统完成序列化，成功后再替换上一次可用断点。
-        with TemporaryDirectory(dir=path) as folder:
+        # 同一文件系统内原子发布，扫描时跳过未写完的隐藏目录。
+        with TemporaryDirectory(dir=checkpoints, prefix='.tmp-') as folder:
             staged = Path(folder) / 'bc.pt'
             torch.save({
                 'dims': dims,
@@ -97,7 +100,9 @@ def train(c):
                 'step': step,
                 'split': parts,
             }, staged)
-            staged.replace(path / 'bc.pt')
+            target = checkpoints / f'{step:06d}'
+            target.mkdir()
+            staged.replace(target / 'bc.pt')
         with (path / 'metrics.jsonl').open('a') as file:
             file.write(json.dumps({'step': step, 'val_mse': total / count}) + '\n')
         model.train()

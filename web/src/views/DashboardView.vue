@@ -35,7 +35,7 @@ const datasetMeta = computed(() => {
   return parts.join(' · ') || '已发现数据集'
 })
 const weightsPath = computed(
-  () => artifacts.value?.weights.latest || artifacts.value?.weights.path || 'var/jobs',
+  () => artifacts.value?.weights.latest || artifacts.value?.weights.path || studio.config.logging?.train_root || '—',
 )
 const weightsMeta = computed(() => {
   const item = artifacts.value?.weights

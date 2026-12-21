@@ -3,6 +3,7 @@ import subprocess
 import sys
 
 from .base import PolicyPlugin
+from .training_output import new_model_directory
 from .. import hub
 from ..config import snapshot
 from ..data.dataset import camera_keys, dataset, split
@@ -33,7 +34,7 @@ def train_args(c, output, parts, keys):
     command = c.backend.train_command
     args = [sys.executable, '-m', 'lerobot.scripts.lerobot_train'] if command == 'lerobot-train' else [command]
     args += [f'--dataset.video_backend={video_backend()}', f'--steps={c.train.steps}',
-             f'--output_dir={output / "native"}', f'--save_freq={c.train.checkpoint_every}',
+             f'--output_dir={output}', f'--save_freq={c.train.checkpoint_every}',
              '--policy.push_to_hub=false', f'--policy.device={c.train.device}']
     if c.train.resume:
         args.extend(_resume_args(c, parts, keys))
@@ -64,7 +65,8 @@ class Native(PolicyPlugin):
         keys = camera_keys(ds)
         if not keys and c.camera['keys']:
             raise ValueError('数据集没有可用的视觉字段')
-        args = train_args(c, output, parts, keys)
+        model_dir = new_model_directory(c, output)
+        args = train_args(c, model_dir, parts, keys)
         print(f'训练相机 {keys}，视频解码 {video_backend()}', flush=True)
         (output / 'split.json').write_text(json.dumps(parts))
         subprocess.run(args, check=True, env=hub.env(c))

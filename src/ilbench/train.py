@@ -6,6 +6,7 @@ from .data.quality import fingerprint
 from .hub import disable, local_path
 from .models import require
 from .policies.registry import load_plugin
+from .policies.training_output import model_directory, saved_weights
 
 MODEL_SUFFIXES = ('.pt', '.safetensors', '.bin')
 
@@ -35,8 +36,11 @@ def best_val(rows):
 
 def checkpoint(path):
     """返回输出目录里最新的权重文件；原生后端没产出权重时返回 None。"""
-    files = [item for item in path.rglob('*') if item.is_file() and item.suffix in MODEL_SUFFIXES]
-    return max(files, key=lambda item: item.stat().st_mtime) if files else None
+    model = model_directory(path)
+    if model is None:
+        files = [item for item in path.rglob('*') if item.is_file() and item.suffix in MODEL_SUFFIXES]
+        return max(files, key=lambda item: item.stat().st_mtime) if files else None
+    return next(iter(saved_weights(model)), None)
 
 
 def main(argv=None):

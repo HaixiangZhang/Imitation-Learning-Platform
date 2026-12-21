@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-from ...paths import PROJECT_ROOT
+from ...paths import PROJECT_ROOT, display_path
 
 TAIL_BYTES = 60000
 READ_CHUNK = 65536
@@ -119,6 +119,11 @@ def artifacts(output: Path, limit: int = 300) -> list[str]:
     if not output.exists():
         return []
     result = []
+    payload, _ = read_result(output)
+    if payload and payload.get('action') == 'train' and isinstance(payload.get('artifacts'), list):
+        for item in payload['artifacts']:
+            if isinstance(item, dict) and item.get('name') == 'checkpoint' and isinstance(item.get('path'), str):
+                result.append(display_path(Path(item['path'])))
     for path in output.rglob('*'):
         if path.is_file():
             try:

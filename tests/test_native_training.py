@@ -52,3 +52,31 @@ def test_selected_ratio_and_fixed_split_reach_native_training(tmp_path, monkeypa
     for value in ['0', '0.9', 'true', 'null']:
         with pytest.raises(ValueError, match='比例'):
             load(['dataset.train_fraction=' + value])
+
+
+def test_native_training_receives_fresh_model_directory(tmp_path, monkeypatch):
+    from ilbench.policies.training_output import model_directory
+
+    log_dir = tmp_path / 'job'
+    root = tmp_path / 'outputs/train'
+    c = load(['policy=act', f'logging.output={log_dir}', f'logging.train_root={root}'])
+    monkeypatch.setattr(native, 'require', lambda *_: None)
+    monkeypatch.setattr(native, 'dataset', lambda _: object())
+    monkeypatch.setattr(native, 'split', lambda *_: {'train': [0]})
+    monkeypatch.setattr(native, 'camera_keys', lambda _: ['observation.images.front'])
+    monkeypatch.setattr(native, 'video_backend', lambda: 'pyav')
+    monkeypatch.setattr(native.hub, 'env', lambda _: {})
+    outputs = []
+
+    def fake_train(args, **kwargs):
+        path = model_directory(log_dir)
+        assert path.parent == root and path.name.startswith('act_')
+        assert not path.exists() and f'--output_dir={path}' in args
+        (path / 'checkpoints/000001/pretrained_model').mkdir(parents=True)
+        outputs.append(path)
+
+    monkeypatch.setattr(native.subprocess, 'run', fake_train)
+    for _ in range(2):
+        native.Native().train(c)
+    assert len(set(outputs)) == 2
+    assert (log_dir / 'split.json').is_file()

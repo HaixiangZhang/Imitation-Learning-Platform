@@ -3,6 +3,9 @@ import { expect, test } from '@playwright/test'
 test('环境页保留离线命令，复制提示只出现一次', async ({ page }) => {
   await page.route('**/api/**', route => route.fulfill({ status: 503, json: { error: 'offline' } }))
   await page.goto('/setup')
+  await expect(page.locator('.setup-index a')).toHaveCount(4)
+  await expect(page.locator('.commands-page, .teleop-panel, .diagnostics, .docs-page')).toHaveCount(0)
+  await page.getByRole('link', { name: '快捷命令' }).click()
   await expect(page.getByText('点击复制', { exact: true })).toHaveCount(1)
   await expect(page.getByRole('button', { name: /前端、采集与测试/ }))
     .toHaveAttribute('title', 'python scripts/check_env.py --web --robot --test')
@@ -27,20 +30,69 @@ test('扫描由用户触发，文档以安全阅读模式打开，折叠不丢�
   })
   await page.goto('/setup')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const link = (name: string) => page.getByRole('link', { name, exact: true })
+  await link('环境与硬件').click()
   await expect(page.getByText('缓存结果')).toBeVisible()
-  await button('收起硬件信息').click()
-  await button('展开硬件信息').click()
+  await expect(page.locator('.diagnostics h2')).toHaveText(['环境信息', '硬件信息'])
+  await expect(button('手动扫描')).toHaveClass(/primary/)
+  await page.goBack()
+  await link('环境与硬件').click()
   expect(scans).toBe(0)
   await button('手动扫描').click()
   await expect(page.getByText('已扫描')).toBeVisible()
   expect(scans).toBe(1)
+  await link('返回环境准备').click()
+  await link('文档').click()
+  await button('收起文件列表').click()
   await button('展开文件列表').click()
   await page.getByRole('button', { name: /ENVIRONMENT.md/ }).click()
   await expect(page.getByRole('heading', { name: '环境手册' })).toBeVisible()
   await expect(page.locator('article img')).toHaveCount(0)
   await button('编辑').click()
   await page.locator('.doc-textarea').fill('草稿')
-  await button('收起文档 · 已修改').click()
-  await button('展开文档 · 已修改').click()
+  await link('返回环境准备').click()
+  await link('文档').click()
   await expect(page.locator('.doc-textarea')).toHaveValue('草稿')
+})
+
+test('离开遥操作先停止并核实会话，未确认时不能隐去控制面板', async ({ page }) => {
+  let stops = 0
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/teleop/stop')) stops++
+    if (path.endsWith('/teleop/status')) return route.fulfill({ json: {
+      active: stops < 2, phase: stops < 2 ? 'keyboard' : 'idle', mode: 'keyboard', step: 0.02, execute: false,
+    } })
+    return route.fulfill({ json: {} })
+  })
+  await page.goto('/setup')
+  await page.getByRole('link', { name: '遥操作' }).click()
+  await expect(page.getByRole('button', { name: '停止遥操作' })).toBeVisible()
+  const back = page.getByRole('link', { name: '返回环境准备' })
+  await back.click()
+  await expect(page.getByText('尚未确认停止，请核实设备状态。')).toBeVisible()
+  await expect(page.locator('.teleop-panel')).toBeVisible()
+  await back.click()
+  await expect(page.locator('.setup-index')).toBeVisible()
+  await expect(page.locator('.teleop-panel')).toHaveCount(0)
+  expect(stops).toBe(2)
+})
+
+test('真机活动时导航不能触发自动失能或隐藏控制面板', async ({ page }) => {
+  const writes: string[] = []
+  await page.route('**/api/**', route => {
+    const request = route.request()
+    if (request.method() !== 'GET') writes.push(request.url())
+    if (request.url().endsWith('/teleop/status')) return route.fulfill({ json: {
+      active: true, phase: 'following', mode: 'leader', step: 0.02, execute: true,
+    } })
+    return route.fulfill({ json: {} })
+  })
+  await page.goto('/setup?section=teleop')
+  const stop = page.getByRole('button', { name: '立即停止并失能' })
+  await expect(stop).toBeVisible()
+  await page.getByRole('link', { name: '返回环境准备' }).click()
+  await expect(page.getByText('请先安全结束真机会话并确认失能，再离开遥操作。')).toBeVisible()
+  await expect(stop).toBeVisible()
+  expect(writes).toEqual([])
 })

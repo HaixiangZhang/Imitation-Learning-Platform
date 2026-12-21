@@ -18,6 +18,8 @@ from PIL import Image
 from ilbench import policy_server
 from ilbench.config import load
 from ilbench.policies.bc import trainer
+from ilbench.paths import PROJECT_ROOT
+from ilbench.train import checkpoint
 from ilbench.policies.remote_client import RemoteClient
 
 
@@ -76,16 +78,19 @@ def test_trained_bc_over_loopback(tmp_path, monkeypatch):
 
     monkeypatch.setattr(trainer, 'dataset', lambda _: Synthetic())
     config = load(['train.device=cpu', 'train.steps=1', 'train.batch_size=2',
-                   'dataset.train_fraction=0.6', 'dataset.val_fraction=0.2', f'logging.output={tmp_path}'])
+                   'dataset.train_fraction=0.6', 'dataset.val_fraction=0.2', f'logging.output={tmp_path}',
+                   f'logging.train_root={tmp_path}/train'])
     trainer.train(config)
+    weights = checkpoint(tmp_path)
+    assert weights.relative_to(tmp_path / 'train').parts[1:] == ('checkpoints', '000001', 'bc.pt')
     assert [len(v) for v in json.loads((tmp_path / 'split.json').read_text()).values()] == [6, 2, 2]
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     token = secrets.token_hex(16)
     process = subprocess.Popen(
-        [sys.executable, '-m', 'ilbench.policy_server', 'policy=bc', f'inference.checkpoint={tmp_path}/bc.pt',
-         'inference.device=cpu', f'remote.server.port={port}'],
+        [sys.executable, str(PROJECT_ROOT / 'scripts/serve_remote.py'), '--policy', 'bc',
+         '--checkpoint', str(weights), '--device', 'cpu', '--port', str(port)],
         env={**os.environ, 'ILBENCH_REMOTE_TOKEN': token, 'OMP_NUM_THREADS': '1'},
     )
     try:

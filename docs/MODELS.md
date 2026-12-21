@@ -160,4 +160,4 @@ PYTHONPATH=src python -m ilbench.models policy=smolvla
 - **重新下载后又提示缺少 SmolVLM2**，检查下载工具是否覆盖了第 3.2 节修改的两个 JSON 文件。使用旧 checkpoint 推理时，也要检查其中保存的引用。
 - **下载中断或返回 401 / 403**，核对网络、磁盘空间、仓库访问权限和许可，再重试原命令。不要删除整个 `models/` 目录，其中可能包含机械臂标定。
 - **显存不足**，先减小 `train.batch_size`，再按[训练步骤](USAGE.md#4-训练)小步数试跑。
-- **找不到 checkpoint**，在 `logging.output/native/checkpoints/` 下查找实际步数目录，使用其中的 `pretrained_model/` 目录。
+- **找不到 checkpoint**，在 `outputs/train/<模型运行名>/checkpoints/` 下查找实际步数目录，使用其中的 `pretrained_model/` 目录。

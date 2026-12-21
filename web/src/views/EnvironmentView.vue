@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
+import AppIcon from '../components/AppIcon.vue'
 import ArmReturnControls from '../components/ArmReturnControls.vue'
 import DocReader from '../components/DocReader.vue'
 import FoldPanel from '../components/FoldPanel.vue'
@@ -21,11 +23,17 @@ const studio = useStudio()
 
 /* ---------- 运行时 / 硬件信息 ---------- */
 
-const hardwareOpen = ref(true)
-const docsOpen = ref(false)
-const filesOpen = ref(false)
+const route = useRoute()
+const sections = [
+  { key: 'runtime', label: '环境与硬件', icon: 'monitor', detail: '检查运行环境、绑定解释器和扫描设备。' },
+  { key: 'docs', label: '文档', icon: 'jobs', detail: '阅读与编辑项目文档。' },
+  { key: 'teleop', label: '遥操作', icon: 'config', detail: '先演练再执行。真机会话请先安全停止，再离开此页。' },
+  { key: 'commands', label: '快捷命令', icon: 'terminal', detail: '复制安装、启动与检查命令到终端。' },
+]
+const current = computed(() => sections.find(item => item.key === route.query.section))
+const section = computed(() => current.value?.key)
+const filesOpen = ref(true)
 const editing = ref(false)
-const runtimeOpen = ref(true)
 
 const runtime = computed(() => studio.runtime)
 const interpreter = computed(() => runtime.value?.python?.executable || '—')
@@ -188,7 +196,6 @@ async function openDoc(name: string) {
 
 function selectDoc(name: string) {
   if (docLoading.value || docSaving.value || !docFiles.value.some(file => file.name === name)) return
-  docsOpen.value = true
   if (name === activeDoc.value) return
   if (!activeDoc.value || !docDirty.value) {
     void openDoc(name)
@@ -374,7 +381,7 @@ async function startSession() {
 }
 
 async function stepJoint(index: number, direction: 1 | -1) {
-  if (!teleopKeyboardReady.value || teleopStepPending.value) return
+  if (section.value !== 'teleop' || !teleopKeyboardReady.value || teleopStepPending.value) return
   teleopStepPending.value = true
   const session = teleopStatus.value?.started_at
   try {
@@ -432,49 +439,101 @@ watch(
   },
 )
 
-watch(
-  teleopKeyboardReady,
-  (ready) => {
-    if (ready) {
-      attachKeyboard()
-      teleopPanelEl.value?.focus({ preventScroll: true })
+watch([section, teleopKeyboardReady], ([page, ready]) => {
+  if (page === 'teleop' && ready) {
+    attachKeyboard()
+    teleopPanelEl.value?.focus({ preventScroll: true })
+  } else detachKeyboard()
+}, { flush: 'post' })
+
+watch(section, page => {
+  if (page === 'docs' && docsStatus.value === 'idle') void loadDocList()
+  if (page === 'teleop') void refresh()
+}, { immediate: true })
+
+async function leaveSection() {
+  if (section.value !== 'teleop') return true
+  if (teleopStarting.value || pending.value === 'stop') {
+    toast.push('info', '请等待遥操作状态确认后再离开。')
+    return false
+  }
+  if (teleopActive.value) {
+    // 真机立即失能有下坠风险，导航不能代替操作员决定回零或急停。
+    if (teleopStatus.value?.execute !== false) {
+      toast.push('error', '请先安全结束真机会话并确认失能，再离开遥操作。')
+      return false
     }
-    else detachKeyboard()
-  },
-  { flush: 'post' },
-)
+    await command('stop')
+    if (teleopActive.value || unavailable.value) {
+      toast.push('error', '尚未确认停止，请核实设备状态。')
+      return false
+    }
+  }
+  detachKeyboard()
+  teleopConfirmed.value = false
+  teleopDryRun.value = true
+  teleopExecuteConfirm.value = false
+  confirmSession.value = null
+  return true
+}
+
+onBeforeRouteUpdate(to => to.query.section === section.value || leaveSection())
+onBeforeRouteLeave(() => {
+  if (docSaving.value) {
+    toast.push('info', '请等待文档保存完成。')
+    return false
+  }
+  if (docDirty.value && !window.confirm('文档有未保存的修改，确定放弃并离开？')) return false
+  return leaveSection()
+})
+
+function guardUnload(event: BeforeUnloadEvent) {
+  if (docDirty.value || docSaving.value || (section.value === 'teleop' && (teleopStarting.value || teleopActive.value))) {
+    event.preventDefault()
+    event.returnValue = ''
+  }
+}
 
 onMounted(() => {
   if (studio.runtimeStatus === 'idle') void studio.loadRuntime()
-  void loadDocList()
-  attachKeyboard()
+  window.addEventListener('beforeunload', guardUnload)
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', guardUnload)
   detachKeyboard()
 })
 </script>
 
 <template>
-  <PageHeader
-    title="环境准备"
-    description="检查 Python 环境、依赖、串口、相机和文档，先演练遥操作，确认无误后再开始采集。"
-  >
+  <PageHeader :title="current?.label ?? '环境准备'"
+    :description="current?.detail ?? '选择一个项目，查看环境或准备实验。'">
     <template #actions>
-      <RouterLink to="/record" class="btn ghost">下一步：数据采集</RouterLink>
+      <RouterLink v-if="current" to="/setup" class="btn ghost">返回环境准备</RouterLink>
+      <RouterLink v-else to="/record" class="btn ghost">下一步：数据采集</RouterLink>
+      <button v-if="section === 'runtime'" class="btn primary" type="button"
+        :disabled="studio.runtimeStatus === 'loading'" @click="studio.loadRuntime('scan')">
+        {{ studio.runtimeStatus === 'loading' ? '读取中…' : '手动扫描' }}
+      </button>
     </template>
   </PageHeader>
 
-  <div class="setup-shelf">
-    <FoldPanel v-model:open="runtimeOpen" title="环境检查" v-panel-size data-layout-id="runtime">
-      <template #actions>
-        <button class="btn ghost" type="button" :disabled="studio.runtimeStatus === 'loading'" @click="studio.loadRuntime('scan')">
-          {{ studio.runtimeStatus === 'loading' ? '读取中…' : '手动扫描' }}
-        </button>
-      </template>
+  <nav v-if="!current" aria-label="环境准备项目" class="setup-index">
+    <RouterLink v-for="item in sections" :key="item.key" :to="{ query: { section: item.key } }"
+      class="panel setup-link" :aria-label="item.label">
+      <AppIcon :name="item.icon" :size="20" />
+      <span class="panel-title">{{ item.label }}</span>
+      <small v-if="item.key === 'docs' && docDirty">已修改</small>
+      <small v-if="item.key === 'teleop' && teleopActive">会话中</small>
+      <AppIcon name="chevron" class="next" />
+    </RouterLink>
+  </nav>
+
+  <section v-else-if="section === 'runtime'" class="panel diagnostics">
       <div class="panel-body">
+        <h2 class="panel-title">环境信息</h2>
         <p v-if="studio.runtimeStatus === 'unavailable'" class="note">
-          {{ studio.runtimeError }}，运行时信息暂不可用。下方快捷命令可直接复制到终端执行。
+          {{ studio.runtimeError }}，运行时信息暂不可用。快捷命令页可直接复制到终端执行。
         </p>
         <p v-else-if="studio.runtimeStatus === 'error'" class="note error-text">
           读取运行时信息失败：{{ studio.runtimeError }}
@@ -531,10 +590,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-    </FoldPanel>
-
-    <FoldPanel v-model:open="hardwareOpen" title="硬件信息" v-panel-size data-layout-id="hardware">
       <div class="panel-body runtime-body">
+        <h2 class="panel-title">硬件信息</h2>
         <span class="note">串口与相机为可选设备，仅在连接真机时需要。</span>
         <span v-if="runtime?.checked_at" class="note">上次扫描 {{ new Date(runtime.checked_at).toLocaleString() }}</span>
         <span v-if="!runtime" class="note">{{ studio.runtimeError || '读取中…' }}</span>
@@ -577,9 +634,10 @@ onBeforeUnmount(() => {
           <span v-else class="note">未发现相机设备</span>
         </div>
       </div>
-    </FoldPanel>
+  </section>
 
-    <FoldPanel v-model:open="filesOpen" title="文件列表" class="files-panel" v-panel-size data-layout-id="doc-files">
+  <div v-else-if="section === 'docs'" class="docs-page">
+    <FoldPanel v-model:open="filesOpen" title="文件列表" class="files-panel">
         <aside class="doc-list">
           <p v-if="docsStatus === 'loading' && !docFiles.length" class="note">正在读取 docs/…</p>
           <div v-else-if="docsStatus === 'error'" class="doc-empty">
@@ -605,8 +663,7 @@ onBeforeUnmount(() => {
           </button>
         </aside>
     </FoldPanel>
-    <FoldPanel v-model:open="docsOpen" :title="docDirty ? '文档 · 已修改' : '文档'" v-panel-size data-layout-id="docs" class="doc-panel">
-
+    <section class="panel doc-panel">
         <div class="doc-editor">
           <div class="doc-toolbar">
             <span class="doc-title">
@@ -664,11 +721,10 @@ onBeforeUnmount(() => {
             :placeholder="activeDoc ? '编辑 Markdown 内容' : '选择左侧文档后在这里编辑'"
           ></textarea>
         </div>
-    </FoldPanel>
+    </section>
   </div>
 
-  <div class="setup-layout">
-      <section ref="teleopPanelEl" v-panel-size data-layout-id="teleop" class="panel teleop-panel" tabindex="0">
+      <section v-else-if="section === 'teleop'" ref="teleopPanelEl" class="panel teleop-panel" tabindex="0">
         <header class="panel-head">
           <span class="panel-title">遥操作</span>
           <div class="teleop-head-tags">
@@ -852,7 +908,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section v-panel-size data-layout-id="commands" class="panel">
+      <section v-else-if="section === 'commands'" class="panel commands-page">
         <header class="panel-head">
           <span class="panel-title">快捷命令</span>
           <span class="mono muted">点击复制</span>
@@ -876,7 +932,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
-  </div>
 </template>
 
 <style scoped>
@@ -884,24 +939,23 @@ onBeforeUnmount(() => {
 .follow-metrics summary { cursor: pointer; }
 .follow-metrics table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
 .follow-metrics th { text-align: right; }
-.setup-shelf {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: start;
-  margin-bottom: 16px;
+.setup-index { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 228px), 1fr)); }
+.setup-link { display: flex; align-items: center; gap: 12px; padding: 18px; color: var(--ink); text-decoration: none; }
+.setup-link .icon, .setup-link small { color: var(--clay); }
+.setup-link .next { margin-left: auto; transform: rotate(-90deg); }
+.setup-link:hover { border-color: var(--accent); }
+.panel { resize: none; }
+.diagnostics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.diagnostics h2 { margin: 0 0 14px; }
+.diagnostics > .panel-body { min-width: 0; overflow-wrap: anywhere; }
+.diagnostics > .runtime-body { align-content: start; border-left: 1px solid var(--line); }
+.diagnostics > .runtime-body h2 { margin: 0; }
+.docs-page { display: grid; grid-template-columns: 230px minmax(0, 1fr); align-items: start; gap: 14px; }
+.docs-page:has(.is-collapsed) { grid-template-columns: max-content minmax(0, 1fr); }
+@container main (max-width: 800px) {
+  .diagnostics, .docs-page, .docs-page:has(.is-collapsed) { grid-template-columns: minmax(0, 1fr); }
+  .diagnostics > .runtime-body { border-left: 0; border-top: 1px solid var(--line); }
 }
-.setup-shelf:has(.is-collapsed):has(.fold-panel:not(.is-collapsed))::before,
-.setup-shelf:has([data-layout-id="runtime"]:not(.is-collapsed), [data-layout-id="hardware"]:not(.is-collapsed)):has(.doc-panel:not(.is-collapsed))::after {
-  content: ''; flex-basis: 100%; height: 0; margin-top: -12px;
-}
-.setup-shelf::after { order: 1; }
-.setup-shelf :is(.files-panel, .doc-panel):not(.is-collapsed) { order: 2; }
-.setup-shelf .fold-panel:not(.is-collapsed) { flex: 1 1 min(360px, 100%); }
-.setup-shelf .files-panel:not(.is-collapsed) { flex: 0 1 220px; }
-.setup-shelf .doc-panel:not(.is-collapsed) { flex-basis: min(640px, 100%); }
-.setup-shelf .fold-panel[style*="width:"]:not(.is-collapsed) { flex: 0 1 auto; }
-.setup-shelf .is-collapsed { order: -1; }
 .check-log { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-mono); }
 .runtime-group, .runtime-body { min-width: 0; }
 .runtime-group .btn { justify-self: start; }
@@ -980,13 +1034,6 @@ onBeforeUnmount(() => {
   border-color: var(--danger-line);
   background: var(--danger-soft);
   color: var(--danger);
-}
-
-.setup-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(320px, 0.9fr);
-  gap: 20px;
-  align-items: start;
 }
 
 /* 文档 */
@@ -1246,19 +1293,16 @@ onBeforeUnmount(() => {
 /* 快捷命令 */
 
 .quick-body {
-  max-height: 620px;
-  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 22px;
+  align-items: start;
 }
 
 .quick-group {
   display: grid;
   gap: 8px;
-}
-
-.quick-group + .quick-group {
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
+  min-width: 0;
 }
 
 .quick-label {
@@ -1321,10 +1365,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1080px) {
-  .setup-layout {
-    grid-template-columns: 1fr;
-  }
-
   .doc-list {
     max-height: 220px;
     border-right: 0;

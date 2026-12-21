@@ -230,7 +230,7 @@
 ```json
 {
   "dataset": {"path": "data/recordings/pick_place", "exists": false, "episodes": null, "frames": null},
-  "weights": {"path": "var/jobs", "exists": true, "count": 0, "latest": null},
+  "weights": {"path": "outputs/train", "exists": true, "count": 0, "latest": null},
   "jobs": {"path": "var/jobs", "count": 33},
   "configs": {"path": "configs", "files": 25}
 }
@@ -291,7 +291,7 @@
   "log": "console.log 尾部内容",
   "log_size": 12345,
   "metrics": [{"step": 100, "val_mse": 0.12}],
-  "artifacts": ["var/jobs/.../output/bc.pt"]
+  "artifacts": ["outputs/train/bc_example/checkpoints/050000/bc.pt"]
 }
 ```
 
@@ -367,6 +367,12 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 - `GET /health` 返回 ok、policy、device、camera_keys。
 - `POST /predict` 接收 `{"observations":{"state":[0,0,0,0,0,0,0],"images":{"observation.images.front":"<base64 JPEG>"}}}`，返回 `{"action":[0,0,0,0,0,0,0]}`。状态和动作均为七个有限数值。
 - 连续任务由客户端携带 `X-Ilbench-Session` 与从 0 递增的 `X-Ilbench-Step`，第 0 帧重置策略。不传头部按独立单帧处理。服务只保留一个连续会话，过期或乱序帧返回 409。
+
+### 本机连接管理
+
+- `GET /api/inference/connection` 返回 `{running, role, url, error}`，仅指当前 Studio 管理的进程，不保证远程服务已就绪。
+- `POST /api/inference/connection/start` 接受 `{role:"host", target:"user@gpu"}` 或 `{role:"server", policy, checkpoint, device, token}`。令牌仅传入服务子进程环境，不保存或回显。服务器只监听回环地址。主机以非交互 SSH 连接，必须已信任目标指纹。
+- `POST /api/inference/connection/stop` 接受 `{role}`。角色不一致、重复启动、远程作业期间断开隧道都会被拒绝。管理接口限本机，POST 使用 JSON。
 
 ### POST /api/inference/remote/ping
 
@@ -538,7 +544,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ### GET /api/models/checkpoints?policy=bc
 
-返回 `{policy, candidates}`，按修改时间从新到旧排列。候选项含 name、path、status、detail 和 size_bytes。BC 使用 .pt，原生策略使用 pretrained_model/train_config.json。未通过快检的候选保留原因，不能直接选择。
+返回 `{policy, candidates}`，优先扫描 `logging.train_root` 下的 `<模型运行名>/checkpoints/<步数>/`，再扫描兼容目录，各组按修改时间从新到旧排列。候选项含 name、path、status、detail 和 size_bytes。BC 使用 .pt，原生策略使用 pretrained_model/train_config.json。未通过快检的候选保留原因，不能直接选择。
 
 ### GET /api/models/scan?policy=smolvla
 
@@ -773,7 +779,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ### GET /api/version
 
-返回后端版本 `{"version": "1.8.6"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。`pyproject.toml`、`__init__.py`、`web/package.json` 与 `web/package-lock.json` 的项目版本必须一致（`tests/server/test_version.py` 校验）。
+返回后端版本 `{"version": "1.8.7"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。`pyproject.toml`、`__init__.py`、`web/package.json` 与 `web/package-lock.json` 的项目版本必须一致（`tests/server/test_version.py` 校验）。
 
 ### POST /api/gpu/preview 和 /api/gpu/terminate
 

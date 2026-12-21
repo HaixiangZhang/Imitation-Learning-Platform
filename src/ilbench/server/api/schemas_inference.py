@@ -1,6 +1,6 @@
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import Field, StrictBool
+from pydantic import BaseModel, Field, SecretStr, StrictBool
 
 from .schemas import RemoteSettingsRequest
 
@@ -8,3 +8,20 @@ from .schemas import RemoteSettingsRequest
 class RemotePredictRequest(RemoteSettingsRequest):
     capture: StrictBool = False
     observations: dict[str, Any] = Field(default_factory=dict)
+
+
+class HostConnection(BaseModel, extra='forbid'):
+    role: Literal['host']
+    target: str = Field(min_length=1, max_length=255)
+
+
+class ServerConnection(BaseModel, extra='forbid'):
+    role: Literal['server']
+    policy: str = Field(pattern='^[a-zA-Z0-9_-]+$', max_length=80)
+    checkpoint: str = Field(min_length=1, max_length=4096)
+    device: Literal['cpu', 'cuda']
+    token: SecretStr = Field(max_length=4096)
+
+
+class StopConnection(BaseModel, extra='forbid'):
+    role: Literal['server', 'host']

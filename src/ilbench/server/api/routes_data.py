@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from ..deps import dataset_lock, get_jobs
 
 from ...data import catalog, history
+from ...policies.training_output import saved_weights
 from ...paths import CONFIG_DIR, JOBS_DIR, PROJECT_ROOT, display_path, resolve_path
 from ..services.config_service import resolve
 from ..services.dataset_integrity import inspect_datasets, quarantine, remove_empty
@@ -30,23 +31,11 @@ def _mtime(path: Path) -> float:
         return 0
 
 
-def _weight_items() -> list[Path]:
-    if not JOBS_DIR.is_dir():
+def _weight_items(root: Path) -> list[Path]:
+    if any(p.is_symlink() for p in (root, *root.parents)) or not root.is_dir():
         return []
-    items: dict[Path, None] = {}
-    for output in JOBS_DIR.glob('*/output'):
-        for pattern in ('*.pt', '*.safetensors'):
-            for path in output.glob(pattern):
-                items[path] = None
-        native = output / 'native'
-        if native.is_dir():
-            for child in native.iterdir():
-                if child.is_dir() or child.suffix in {'.pt', '.safetensors'}:
-                    items[child] = None
-        pretrained = output / 'pretrained_model'
-        if pretrained.is_dir():
-            items[pretrained] = None
-    return list(items)
+    return [weight for model in root.iterdir() if not model.is_symlink() and model.is_dir()
+            for weight in saved_weights(model)]
 
 
 @router.get('/dataset/scan')
@@ -184,13 +173,14 @@ def artifacts(policy: str = 'bc'):
             dataset['episodes'] = info.get('total_episodes')
             dataset['frames'] = info.get('total_frames')
 
-    weights = _weight_items()
+    train_root = resolve_path(config['logging']['train_root'])
+    weights = _weight_items(train_root)
     latest = max(weights, key=_mtime) if weights else None
     return {
         'dataset': dataset,
         'weights': {
-            'path': display_path(JOBS_DIR),
-            'exists': JOBS_DIR.is_dir(),
+            'path': display_path(train_root),
+            'exists': train_root.is_dir(),
             'count': len(weights),
             'latest': display_path(latest) if latest is not None else None,
         },

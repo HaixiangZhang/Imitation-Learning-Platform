@@ -9,7 +9,7 @@
 | 路径 | 页面 | 职责 |
 |---|---|---|
 | `/` | 工作台 | 产物卡片（`/api/artifacts`）、采集→检查→训练→推理→评估流程条、最近运行记录 |
-| `/setup` | 环境准备 | 运行时/硬件信息（可收起）、文档面板、遥操作面板、快捷命令（点击复制） |
+| `/setup` | 环境准备 | 默认仅显示环境与硬件、文档、遥操作、快捷命令四个入口。点开单独显示，环境信息在左，硬件信息在右，蓝色按钮手动扫描 |
 | `/record` | 数据采集 | 采集参数、实时 MJPEG 预览、测试相机、现场确认、硬件预检、启动采集 |
 | `/inspect` | 数据集检查 | 数据集扫描/路径预览、结构树、质量面板（`quality.json`/`manifest.json`/`split.json`）、启动 inspect |
 | `/train` | 模型训练 | 策略切换、训练参数、底模目录指引、扫描与保存、命令预览、启动训练 |
@@ -168,16 +168,22 @@ BC 默认 50000 步、batch 8、lr 0.0001、CPU；仅为初始参数。ACT/SmolV
 
 需要底模时，在「模型训练」点击「扫描底模」，选中与策略匹配的权重目录。视觉语言模型可能还需要独立的处理器或配套模型，详见 [MODELS.md](MODELS.md)。
 
-训练页点击「收至顶部」可隐藏中间调参栏，在页面顶部点「展开训练调参」即可恢复草稿。拖动调参与建议之间的分隔线可调整列宽，双击恢复默认比例。「保存当前布局」会记住栏宽与收起状态。右侧命令行可直接编辑，操作按钮集中在卡片顶部。点右上角「复制」获取完整文本，激活安装了 ilbench 的环境后，从项目根目录粘贴到 Bash 执行。默认输出到 `var/outputs/run`。如需保留历史记录，可在复制前将 ` logging.output=var/outputs/leaves_01` 追加到最后一行，使用新的目录名。手动编辑后，表单变化会保留命令草稿。点「恢复表单命令」可重新同步。「打开终端」和「开始训练」始终使用表单参数。启动前先填写 repo_id 并核对数据来源。
+训练页点击「收至顶部」可隐藏中间调参栏，在页面顶部点「展开训练调参」即可恢复草稿。拖动调参与建议之间的分隔线可调整列宽，双击恢复默认比例。「保存当前布局」会记住栏宽与收起状态。右侧命令行可直接编辑，操作按钮集中在卡片顶部。点右上角「复制」获取完整文本，激活安装了 ilbench 的环境后，从项目根目录粘贴到 Bash 执行。CLI 日志默认输出到 `var/outputs/run`。如需保留历史记录，可在复制前将 ` logging.output=var/outputs/leaves_01` 追加到最后一行，使用新的目录名。手动编辑后，表单变化会保留命令草稿。点「恢复表单命令」可重新同步。「打开终端」和「开始训练」始终使用表单参数。启动前先填写 repo_id 并核对数据来源。
 
 **释放 GPU 显存**。在「命令行」下点击「关闭高显存进程」。工作台通过 `nvidia-smi` 列出本机当前普通用户的 NVIDIA 计算进程，按 PID 汇总各卡显存，默认筛选至少 1024 MiB，阈值见 `configs/recommend/default.yaml` 的 `gpu_cleanup_min_mib`。请先保存训练进度并核对列表，其他项目也可能被列出。确认后仅向仍符合条件的进程发送 SIGTERM，进程可延迟或拒绝退出。工作台自身及其上级进程会跳过。该功能需要支持 pidfd 的 Linux 环境，Studio 正在遥操作、采集或设备推理时禁止执行。不会操作远程 GPU 电脑。
 
-BC 产物：config.yaml、split.json、bc.pt、metrics.jsonl。bc.pt 为最新权重而非最佳验证权重。每次保存记录 val_mse。原生训练输出在 logging.output/native 下；实际 checkpoint 目录由 LeRobot 决定。
+训练权重默认写到项目根目录的 `outputs/train/<策略>_<日期>_<时间>_<运行ID>/checkpoints/<步数>/`。根目录可在 `configs/logging/default.yaml` 的 `train_root` 调整。每次新训练或续训创建独立目录。BC 每个保存步保留一份 `bc.pt`，按需要检查磁盘余量。原生推理选 `pretrained_model/`，续训选其中的 `train_config.json`。自动扫描优先显示新目录，旧作业中的权重仍可选择。没有自动搬移旧文件。
+
+作业日志目录保留配置、划分、指标和结果，`training-output.json` 的 `path` 指向本次模型目录。删除 Studio 作业不会删除新目录中的权重。下例先设置实际的 BC 路径，替换示例运行名和步数。
+
+```bash
+BC_WEIGHT=outputs/train/bc_example/checkpoints/050000/bc.pt
+```
 
 BC 续训示例（steps 是总目标步数）：
 
 ```bash
-python -m ilbench.train policy=bc train.resume=var/outputs/bc/bc.pt train.steps=60000 dataset.split_file=var/outputs/splits/split.json logging.output=var/outputs/bc_resume
+python -m ilbench.train policy=bc train.resume="$BC_WEIGHT" train.steps=60000 dataset.split_file=var/outputs/splits/split.json logging.output=var/outputs/bc_resume
 ```
 
 恢复模型、优化器和步数，不保证逐位确定性；优化器恢复可能覆盖新 lr。原生续训选择检查点中的 pretrained_model/train_config.json，沿用存档的批量、优化器和原训练集划分。请使用相同数据集、划分和更大的目标总步数，结果写入新作业目录。
@@ -185,7 +191,7 @@ python -m ilbench.train policy=bc train.resume=var/outputs/bc/bc.pt train.steps=
 ## 5. 本地推理
 
 ```bash
-python -m ilbench.inference policy=bc inference.checkpoint=var/outputs/bc/bc.pt inference.device=cpu inference.max_steps=100000 dataset.split_file=var/outputs/splits/split.json logging.output=var/outputs/bc_test
+python -m ilbench.inference policy=bc inference.checkpoint="$BC_WEIGHT" inference.device=cpu inference.max_steps=100000 dataset.split_file=var/outputs/splits/split.json logging.output=var/outputs/bc_test
 ```
 
 原生策略使用相同命令，替换 policy 与实际 pretrained_model 路径，必要时设置 inference.device=cuda。原生 processor 与 select_action 尚未实际验证；按 episode reset。默认 split=test、max_steps=300，正式评估必须覆盖全部测试帧（100000 仅示例，按数据量调整）。输出 predictions.json，含 episode、index、action、target、mse、latency_ms。终端输出均值。检查帧数及动作形状。延迟包含当前调用过程，不代表完整机器人控制延迟；GPU 基准需额外规范同步与预热。
@@ -200,27 +206,33 @@ python -m ilbench.inference policy=bc inference.checkpoint=var/outputs/bc/bc.pt 
 
 工作站采集关节状态和相机图像，经 SSH 隧道发送给 GPU 电脑。独立策略服务在启动时加载一个训练好的模型，逐帧返回七维动作。工作站负责限幅、时效检查和可选下发。GPU 端无需连接机械臂，也无需运行 Studio。
 
+### 双端界面
+
+两台机器分别启动 ILBench，进入「模型推理 → 远程推理」。使用相同的 `remote.server.port`。界面和终端脚本任选一种方式启动，避免重复占用端口。
+
+1. 服务器端选择策略、本机训练权重与设备，输入强随机可打印 ASCII 令牌，点「一键启动服务」。仅从请求读取观测，无需连接本地设备。
+2. 主机端预先验证 SSH 主机指纹并配置密钥登录。输入 `user@GPU_HOST` 或 SSH 别名，点「一键连接」。地址自动填入后再输入相同令牌并测试连接。进程运行中只代表进程尚未退出，模型加载完成后才会通过健康检查。
+3. 先停止远程推理作业，再断开隧道、停止策略服务。关闭网页不会自动关闭进程，退出 Studio 后端会清理其启动的进程。终端手动启动的进程用 Ctrl+C 停止。
+
 ### 在 GPU 电脑上部署
 
-将同版本项目的 `src/`、不含凭据的 `configs/` 和 `pyproject.toml` 放到同一目录。在该目录激活与训练时匹配的 CUDA 版 PyTorch 环境。仅加载自己信任的训练产物。
+将同版本项目的 `src/`、`scripts/`、不含凭据的 `configs/` 和 `pyproject.toml` 放到同一目录。在该目录激活与训练时匹配的 CUDA 版 PyTorch 环境。仅加载自己信任的训练产物。
 
 ```bash
 python -m pip install -e '.[inference]'
 python -c "import torch; print(torch.cuda.is_available())"
 ```
 
-确认输出为 `True`。以第 4 节的 BC 为例，把工作站的 `var/outputs/bc/bc.pt` 复制到 GPU 项目下的 `models/run/bc.pt`。用 Bash 输入一串随机的无空白 ASCII 令牌，保留终端运行。
+确认输出为 `True`。以第 4 节的 BC 为例，把工作站选中的 `bc.pt` 复制到 GPU 项目下的 `models/run/bc.pt`。按脚本提示输入一串随机的无空白 ASCII 令牌，保留终端运行。
 
 ```bash
-read -rsp 'Token: ' ILBENCH_REMOTE_TOKEN
-export ILBENCH_REMOTE_TOKEN
-python -m ilbench.policy_server policy=bc inference.checkpoint=models/run/bc.pt inference.device=cuda
+python scripts/serve_remote.py --policy bc --checkpoint models/run/bc.pt --device cuda
 ```
 
 如使用 ACT、SmolVLA 等原生策略，请安装训练时相同版本的 LeRobot 和策略依赖，复制对应步骤的整个 `pretrained_model/` 目录，包括权重、配置及处理器。按训练配置同步所需离线底模和分词器，核对 GPU 端的 `task.instruction`。例如 SmolVLA 改用以下启动命令。
 
 ```bash
-python -m ilbench.policy_server policy=smolvla inference.checkpoint=models/run/pretrained_model inference.device=cuda
+python scripts/serve_remote.py --policy smolvla --checkpoint models/run/pretrained_model --device cuda
 ```
 
 ### 从工作站连接并验收
@@ -231,7 +243,7 @@ python -m ilbench.policy_server policy=smolvla inference.checkpoint=models/run/p
 python scripts/bind_remote.py user@GPU_HOST
 ```
 
-1. 在「模型推理 → 远程推理」展开「从工作站连接」，点「填入隧道地址」或填写 `http://127.0.0.1:9000/predict`，输入同一令牌。先点「连通性测试」，只请求 `/health`。
+1. 在「模型推理 → 远程推理」展开「从工作站连接」，点「填入隧道地址」或填写 `http://127.0.0.1:9000/predict`，输入同一令牌。先点「测试连接」，只请求 `/health`。
 2. 核对目标机器、相机绑定及关节顺序。确认后点「单帧预测」，会外发真实观测，不驱动机械臂。再跑只读任务，检查 `predictions.json`、`result.json`、动作范围和延迟。单相机可自动匹配，多相机须覆盖模型要求的键。
 3. 每个服务同一时间只运行一个任务。新任务或单帧预测会重置模型状态。确认只读结果和现场条件后，才可勾选真机下发并二次确认。真机请求超时还受 `safety.max_action_age_s` 限制。
 

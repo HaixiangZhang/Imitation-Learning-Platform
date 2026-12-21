@@ -103,7 +103,7 @@ test('setup diagnoses hardware separately and defaults to a dry run', async ({ p
     route.fulfill({ json: { ok: false, checks: [
       { ok: true, message: '从臂全部关节有反馈' }, { ok: false, message: '主臂缺少有效位置反馈' },
     ] } }))
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   await page.getByRole('button', { name: '只读检查连接' }).click()
   await expect(page.locator('.teleop-panel')).toContainText('主臂缺少有效位置反馈')
   await page.getByLabel('我已确认现场安全、急停可用').check()
@@ -141,7 +141,7 @@ test('hybrid mode only maps gripper keys', async ({ page }) => {
     if (req.url().endsWith('/step')) steps.push(req.postDataJSON().joints)
     return route.fulfill({ json: { active, phase: active ? 'following' : 'idle', mode: 'hybrid', step: 0.02, execute: false, message: '演练', action: [] } })
   })
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   await page.getByLabel('自定义（主臂 + 键盘夹爪）').check()
   await page.getByLabel('我已确认现场安全、急停可用').check()
   await page.getByRole('button', { name: '开始（演练）' }).click()
@@ -206,7 +206,7 @@ test('live hybrid detaches before a separately confirmed return, and stop interr
         peak_error_rad: [0.12, 0, 0.13, 0, 0, 0], peak_speed_rad_s: [1, 0, 2, 0, 0, 0] },
       mode: 'hybrid', step: 0.02, execute: true, last_error: null, last_action: null } })
   })
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   await expect(page.getByRole('button', { name: '回零并失能' })).toHaveCount(0)
   await page.getByText('跟随监测 · 49.8 Hz · 单步限幅 3 轴次').click()
   await expect(page.locator('.follow-metrics tbody tr')).toHaveCount(6)
@@ -243,7 +243,7 @@ test('lost leader never triggers return and stale confirmations cannot authorize
     return route.fulfill({ json: { active: true, phase: 'holding', started_at: session, mode: 'hybrid',
       step: 0.02, execute: true, last_error: '主臂位置读取超时', last_action: null } })
   })
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   const start = page.getByRole('button', { name: '回零并失能' })
   const confirm = page.getByRole('button', { name: '确认路径安全，开始回零' })
   await expect(page.getByText('主臂位置读取超时', { exact: true })).toBeVisible()
@@ -281,7 +281,7 @@ test('stopping supersedes a return request still waiting for its response', asyn
     active = false
     return route.fulfill({ json: { active: false, ok: true } })
   })
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   await page.getByRole('button', { name: '回零并失能' }).click()
   const response = page.waitForResponse('**/api/teleop/return-zero')
   await page.getByRole('button', { name: '确认路径安全，开始回零' }).click()
@@ -316,7 +316,7 @@ test('idle teleop edits speed without changing follow frequency and resets confi
     }
     return route.fulfill({ json: { revision: (saved ? 'b' : 'a').repeat(64), values } })
   })
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   const confirm = page.getByLabel('我已确认现场安全、急停可用')
   await confirm.check()
   await page.getByText('遥操作参数', { exact: true }).click()

@@ -1,36 +1,28 @@
-"""Forward a remote policy server to the Studio host without handling tokens."""
+"""主机端：保持只绑定回环地址的 SSH 隧道，不接触推理令牌。"""
 import argparse
-import re
-import subprocess
+import os
 from pathlib import Path
+import sys
 
-import yaml
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-
-def tunnel(target, port):
-    if not re.fullmatch(r'(?:[\w.][\w.-]*@)?[\w][\w.-]*', target, re.ASCII):
-        raise ValueError('请填写 SSH 主机别名或 user@host')
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise ValueError('remote.server.port 必须为 1 至 65535')
-    return ['ssh', '-N', '-T', '-o', 'ExitOnForwardFailure=yes', '-L',
-            f'127.0.0.1:{port}:127.0.0.1:{port}', target]
+from ilbench.config import load
+from ilbench.remote_connection import tunnel
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', help='user@host or SSH alias')
+    parser.add_argument('target', help='user@host 或 SSH 别名')
     args = parser.parse_args()
-    config = Path(__file__).resolve().parents[1] / 'configs/remote/default.yaml'
-    port = yaml.safe_load(config.read_text('utf-8'))['server']['port']
+    port = load([]).remote.server.port
     try:
         command = tunnel(args.target, port)
-        print(f'连接后在 Studio 使用 http://127.0.0.1:{port}/predict ，Ctrl+C 断开', flush=True)
-        return subprocess.call(command)
+        print(f'连接后在 ILBench 使用 http://127.0.0.1:{port}/predict ，Ctrl+C 断开', flush=True)
+        os.execvp(command[0], command)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    except KeyboardInterrupt:
-        return 130
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    main()

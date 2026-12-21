@@ -28,3 +28,24 @@ export function predictRemote(payload: RemotePredictRequest) {
     silent: true,
   })
 }
+
+export type ConnectionRole = 'host' | 'server'
+export interface ConnectionStatus {
+  running: boolean
+  role: ConnectionRole | null
+  url: string
+  error?: string
+}
+
+type ConnectionStart =
+  | { role: 'host'; target: string }
+  | { role: 'server'; policy: string; checkpoint: string; device: 'cpu' | 'cuda'; token: string }
+
+const connectionPath = '/inference/connection'
+const options = { timeoutMs: REMOTE_TIMEOUT_MS, silent: true }
+
+export const connection = {
+  status: () => api.get<ConnectionStatus>(connectionPath, options),
+  start: (body: ConnectionStart) => api.post<ConnectionStatus>(connectionPath + '/start', body, options),
+  stop: (role: ConnectionRole) => api.post<ConnectionStatus>(connectionPath + '/stop', { role }, options),
+}

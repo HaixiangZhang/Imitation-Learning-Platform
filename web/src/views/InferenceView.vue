@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
-import { pingRemoteInference, predictRemote } from '../api/inference'
+import RemoteConnection from '../components/RemoteConnection.vue'
+import { pingRemoteInference, predictRemote, type ConnectionRole } from '../api/inference'
 import { api } from '../api/client'
 import { scanCheckpoints } from '../api/models'
 import FoldPanel from '../components/FoldPanel.vue'
@@ -45,6 +46,9 @@ const remoteFields: FieldSpec[] = [
 ]
 
 const mode = ref<Mode>('local')
+const role = ref<ConnectionRole>('host')
+const server = computed(() => mode.value === 'remote' && role.value === 'server')
+const connecting = ref(false)
 const { studio, busy, message, validate, launch } = useExperiment('inference')
 const config = computed(() => studio.config)
 const parametersOpen = ref(true)
@@ -160,7 +164,24 @@ const predictText = ref('')
 const remoteError = ref('')
 
 const liveLocal = ref(false)
-const deviceMode = computed(() => mode.value === 'remote' || liveLocal.value)
+const deviceMode = computed(() => !server.value && (mode.value === 'remote' || liveLocal.value))
+const locked = computed(() => busy.value || saving.value || pinging.value || predicting.value || connecting.value || cameraTestOpen.value)
+function resetConnection() {
+  executeArm.value = false
+  confirmSafety.value = false
+  remote.values['remote.token'] = ''
+  pingText.value = ''
+  predictText.value = ''
+  remoteError.value = ''
+}
+function switchRole(next: ConnectionRole) {
+  if (locked.value || role.value === next) return
+  stream.value?.stopAll()
+  resetConnection()
+  message.value = ''
+  parametersOpen.value = true
+  role.value = next
+}
 const visibleLocalFields = computed(() => localFields.filter(f =>
   !f.key.startsWith('dataset.') && f.key !== 'inference.checkpoint' && (!liveLocal.value || f.key !== 'inference.split')))
 const executeArm = ref(false)
@@ -180,6 +201,7 @@ const isRealRobot = computed(() => executeArm.value && confirmSafety.value)
 const description = computed(() =>
   mode.value === 'local'
     ? '使用本机模型回放数据集，或接入从臂和相机，先只读演练再执行。'
+    : server.value ? '加载本机模型，接收主机端的观测并返回预测动作。服务器端不连接机械臂或相机。'
     : '把观测发到远端推理服务，先验证连通性，再决定是否把动作下发给从臂。',
 )
 
@@ -196,7 +218,7 @@ const defaultCameraFps = computed(() => {
 })
 
 function switchMode(next: Mode) {
-  if (busy.value || saving.value) return
+  if (locked.value) return
   parametersOpen.value = true
   mode.value = next
   message.value = ''
@@ -372,13 +394,13 @@ async function onCameraUnbound() {
 <template>
   <PageHeader title="模型推理" :description="description">
     <template #actions>
-      <PolicySelect v-if="mode === 'local'" />
+      <PolicySelect v-if="mode === 'local' || server" :inert="connecting" />
       <div class="mode-switch" role="group" aria-label="推理模式">
         <button
           class="btn"
           :class="{ active: mode === 'local' }"
           type="button"
-          :disabled="busy"
+          :disabled="locked"
           @click="switchMode('local')"
         >
           本地推理
@@ -387,7 +409,7 @@ async function onCameraUnbound() {
           class="btn"
           :class="{ active: mode === 'remote' }"
           type="button"
-          :disabled="busy"
+          :disabled="locked"
           @click="switchMode('remote')"
         >
           远程推理
@@ -397,16 +419,25 @@ async function onCameraUnbound() {
     </template>
   </PageHeader>
 
+  <div v-if="mode === 'remote'" class="role-bar">
+    <span>本机角色</span>
+    <div class="mode-switch" role="group" aria-label="本机角色">
+      <button class="btn" :class="{ active: !server }" :aria-pressed="!server" type="button"
+        :disabled="locked" @click="switchRole('host')">主机端</button>
+      <button class="btn" :class="{ active: server }" :aria-pressed="server" type="button"
+        :disabled="locked" @click="switchRole('server')">服务器端</button>
+    </div>
+  </div>
   <div class="wide-layout">
     <FoldPanel v-panel-size data-layout-id="parameters" v-model:open="parametersOpen"
-      :title="mode === 'local' ? '推理参数' : '远程推理参数'">
+      :title="mode === 'local' ? '推理参数' : server ? '服务器端参数' : '远程推理参数'">
       <div class="panel-body">
-        <div v-show="mode === 'local'" class="paths">
-          <label class="check-row local-source">
+        <div v-show="mode === 'local' || server" class="paths" :inert="connecting">
+          <label v-if="!server" class="check-row local-source">
             <input v-model="liveLocal" type="checkbox" :disabled="busy" />
             <span>接入从臂和相机（默认只读）</span>
           </label>
-          <DatasetFields v-show="!liveLocal" ref="dataset" :values="local.values" :ready="ready"
+          <DatasetFields v-if="!server" v-show="!liveLocal" ref="dataset" :values="local.values" :ready="ready"
             :disabled="busy" hide-fractions @loaded="restore" />
           <div class="field">
             <div class="path-head">
@@ -420,9 +451,14 @@ async function onCameraUnbound() {
               :placeholder="studio.selectedPolicy ? 'bc.pt 或 pretrained_model 目录' : '请先选择策略'"
               empty-text="暂无记录，可扫描权重或手动填写" />
           </div>
-          <ConfigForm :fields="visibleLocalFields" :values="local.values" :disabled="busy" />
+          <ConfigForm :fields="server ? visibleLocalFields.filter(f => f.key === 'inference.device') : visibleLocalFields" :values="local.values" :disabled="busy" />
         </div>
-        <div v-if="mode === 'remote'" class="paths">
+        <RemoteConnection v-if="mode === 'remote'" :key="role" v-model:pending="connecting"
+          :role="role" :disabled="busy || saving || predicting || pinging || studio.loading"
+          :policy="studio.selectedPolicy" :checkpoint="local.values['inference.checkpoint'] || ''"
+          :device="local.values['inference.device']" @reset="resetConnection"
+          @connected="remote.values['remote.url'] = $event" />
+        <div v-if="mode === 'remote' && !server" class="paths" :inert="connecting">
           <div class="field">
             <label class="field-label" for="remote.url">远端推理地址</label>
             <RecordHistoryInput id="remote.url" label="远端推理地址" read-only-list
@@ -432,9 +468,9 @@ async function onCameraUnbound() {
           </div>
           <ConfigForm :fields="remoteFields.slice(1)" :values="remote.values" :disabled="busy || predicting || pinging" />
         </div>
-        <button type="button" class="btn save" :disabled="saving || busy || !loaded || (mode === 'local' && !studio.selectedPolicy)"
+        <button v-if="!server" type="button" class="btn save" :disabled="connecting || saving || busy || !loaded || (mode === 'local' && !studio.selectedPolicy)"
           @click="savePaths">{{ mode === 'local' ? '保存路径' : '保存地址' }}</button>
-          <div v-if="deviceMode" class="safety-line">
+          <div v-if="deviceMode" class="safety-line" :inert="connecting">
             <label class="check-row">
               <input v-model="executeArm" type="checkbox" :disabled="busy" />
               <span>真机推理（把动作下发给从臂）</span>
@@ -454,6 +490,7 @@ async function onCameraUnbound() {
             {{ busy ? '正在提交…' : !liveLocal ? '开始离线回放' : isRealRobot ? '开始本地推理（真机）' : '开始本地推理（只读）' }}
           </button>
         </div>
+        <p v-else-if="server" class="form-message">{{ message }}</p>
         <template v-else>
           <div v-if="pingText || predictText || remoteError" class="remote-result">
             <p v-if="pingText" class="note">连接：<b class="mono">{{ pingText }}</b></p>
@@ -463,17 +500,17 @@ async function onCameraUnbound() {
 
           <div class="form-actions">
             <span class="form-message">{{ message }}</span>
-            <button class="btn" type="button" :disabled="busy || pinging" @click="pingRemote">
+            <button class="btn" type="button" :disabled="locked" @click="pingRemote">
               {{ pinging ? '测试中…' : '测试连接' }}
             </button>
-            <button class="btn" type="button" :disabled="busy || predicting" @click="predictSingleFrame">
+            <button class="btn" type="button" :disabled="locked" @click="predictSingleFrame">
               {{ predicting ? '预测中…' : '单帧预测' }}
             </button>
             <button
               class="btn"
               :class="isRealRobot ? 'danger' : 'primary'"
               type="button"
-              :disabled="busy || pinging || predicting || (executeArm && !confirmSafety)"
+              :disabled="locked || (executeArm && !confirmSafety)"
               @click="startRemote"
             >
               {{
@@ -490,7 +527,19 @@ async function onCameraUnbound() {
     </FoldPanel>
 
     <div class="wide-aside">
-      <section v-panel-size data-layout-id="stream" class="panel">
+      <section v-if="server" class="panel">
+        <header class="panel-head"><span class="panel-title">服务器端部署</span></header>
+        <div class="panel-body deployment">
+          <p>选择训练时的策略、可信的本机权重和设备，设置强随机令牌。主机端需使用同一令牌，令牌不会写入历史。</p>
+          <p>启动后保持服务运行，由主机端连接本机 SSH。每次只接受一个推理作业，关闭页面不会停止服务。</p>
+          <details>
+            <summary>使用终端启动</summary>
+            <p>安装推理依赖和对应策略后端，在项目根目录执行。替换示例中的策略、路径和设备。</p>
+            <pre>python scripts/serve_remote.py --policy bc --checkpoint models/run/bc.pt --device cpu</pre>
+          </details>
+        </div>
+      </section>
+      <section v-else v-panel-size data-layout-id="stream" class="panel">
         <header class="panel-head">
           <span class="panel-title">实时画面</span>
           <div class="panel-tools">
@@ -510,21 +559,14 @@ async function onCameraUnbound() {
         </div>
       </section>
 
-      <div v-if="mode === 'remote'" class="aside-grid">
+      <div v-if="mode === 'remote' && !server" class="aside-grid">
         <section v-panel-size data-layout-id="remote" class="panel">
-          <header class="panel-head"><span class="panel-title">部署到 GPU 电脑</span></header>
+          <header class="panel-head"><span class="panel-title">连接服务器</span></header>
           <div class="panel-body deployment">
-            <p>GPU 电脑只运行策略服务，本机负责相机、关节反馈、限幅和下发。</p>
+            <p>在服务器上选择「服务器端」并启动服务。本机填写 SSH 目标后点「一键连接」，地址自动填入后再输入令牌。</p>
             <details>
-              <summary>1 · 准备模型并启动服务</summary>
-              <p>复制同版本的 src/、configs/ 和 pyproject.toml，在项目根目录使用与训练一致的 CUDA 版 PyTorch 环境。先验证输出为 True。</p>
-              <pre>python -c "import torch; print(torch.cuda.is_available())"
-python -m pip install -e '.[inference]'</pre>
-              <p>BC 示例：复制训练生成的 bc.pt 到 models/run/bc.pt。在 Bash 中输入自设的高强度令牌，启动后保持终端运行。</p>
-              <pre>read -rsp 'Token: ' ILBENCH_REMOTE_TOKEN
-export ILBENCH_REMOTE_TOKEN
-python -m ilbench.policy_server policy=bc inference.checkpoint=models/run/bc.pt inference.device=cuda</pre>
-              <p>ACT、SmolVLA 等需另装训练所用版本的 LeRobot 和策略依赖。替换 policy，checkpoint 填完整 pretrained_model 目录。同步离线底模、处理器和任务指令。</p>
+              <summary>1 · 准备服务器</summary>
+              <p>在服务器安装训练时使用的依赖，复制对应权重和处理器，并核对相机键、任务和归一化设置。</p>
             </details>
             <details>
               <summary>2 · 从工作站连接</summary>
@@ -532,7 +574,7 @@ python -m ilbench.policy_server policy=bc inference.checkpoint=models/run/bc.pt 
               <pre>python scripts/bind_remote.py user@GPU_HOST</pre>
               <p>在左侧填写以下地址和同一令牌，依次测试连接、单帧预测和只读推理。每台服务同时只运行一个推理作业。</p>
               <pre>{{ tunnel }}</pre>
-              <button class="btn" type="button" :disabled="busy || predicting || pinging"
+              <button class="btn" type="button" :disabled="locked"
                 @click="remote.values['remote.url'] = tunnel">填入隧道地址</button>
             </details>
           </div>
@@ -564,6 +606,7 @@ python -m ilbench.policy_server policy=bc inference.checkpoint=models/run/bc.pt 
 </template>
 
 <style scoped>
+.role-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; color: var(--muted); font-size: 13px; }
 .deployment { display: grid; gap: 12px; font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
 .deployment > *, .deployment p { margin: 0; min-width: 0; }
 .deployment summary { cursor: pointer; font-weight: 600; }
