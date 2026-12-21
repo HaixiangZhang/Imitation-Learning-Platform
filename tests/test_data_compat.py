@@ -55,12 +55,14 @@ def test_bc_uses_dataset_camera_order_even_with_different_hardware(monkeypatch):
     from ilbench.policies.bc import trainer
 
     class Samples:
+        hf_dataset = {"episode_index": [0, 1]}
         features = {
             'observation.images.USB Camera': {'dtype': 'video'},
             'observation.images.arm': {'dtype': 'image'},
         }
 
         def __getitem__(self, index):
+            assert index == 1
             vector = SimpleNamespace(numel=lambda: 7)
             return {'observation.state': vector, 'action': vector}
 
@@ -73,7 +75,7 @@ def test_bc_uses_dataset_camera_order_even_with_different_hardware(monkeypatch):
         raise ModelCreated
 
     monkeypatch.setattr(trainer, 'dataset', lambda c: Samples())
-    monkeypatch.setattr(trainer, 'split', lambda ds, c: {})
+    monkeypatch.setattr(trainer, 'split', lambda ds, c: {'train': [1]})
     monkeypatch.setattr(trainer, 'BC', capture)
     with pytest.raises(ModelCreated):
         trainer.train(load([]))

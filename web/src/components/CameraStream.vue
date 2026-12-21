@@ -21,7 +21,10 @@ const info = ref<StreamInfo | null>(null)
 const live = reactive<Record<string, boolean>>({})
 const sessions = reactive<Record<string, number>>({})
 const message = ref('')
-let timer: ReturnType<typeof setInterval> | undefined
+const visible = ref(!document.hidden)
+let timer: number | undefined
+let request = 0
+let refreshing = false
 
 const cameras = computed(() => info.value?.cameras ?? [])
 const views = computed(() => cameras.value.slice(0, MAX_VIEWS))
@@ -40,20 +43,38 @@ function ageText(item: StreamCamera) {
   return age < 1 ? '刚刚' : `${age.toFixed(1)}s 前`
 }
 
+function schedule() {
+  window.clearTimeout(timer)
+  if (!visible.value || refreshing) return
+  const busy = (pendingResume && views.value.length > 0) || info.value?.occupied ||
+    views.value.some(camera => isLive(camera.name))
+  timer = window.setTimeout(refresh, busy || !info.value ? 2000 : 15000)
+}
+
 async function refresh() {
+  window.clearTimeout(timer)
+  const version = ++request
+  refreshing = true
   try {
     const next = await api.get<StreamInfo>('/stream')
+    if (version !== request) return
     info.value = next
     message.value = next.remote.error || ''
-    if (pendingResume && !props.paused && next.enabled && !next.occupied && views.value.length) {
+    if (visible.value && pendingResume && !props.paused && next.enabled && !next.occupied && views.value.length) {
       pendingResume = false
       for (const camera of views.value) {
         if (!props.excluded?.has(camera.name) && !live[camera.name]) start(camera.name)
       }
     }
   } catch (cause) {
+    if (version !== request) return
     message.value = errorMessage(cause)
     emit('availability', 0)
+  } finally {
+    if (version === request) {
+      refreshing = false
+      schedule()
+    }
   }
 }
 
@@ -92,13 +113,23 @@ watch(
   { immediate: true },
 )
 
+watch(live, schedule)
+
+function visibilityChanged() {
+  visible.value = !document.hidden
+  if (visible.value) void refresh()
+  else window.clearTimeout(timer)
+}
+
 onMounted(() => {
-  refresh()
-  timer = setInterval(refresh, 2000)
+  document.addEventListener('visibilitychange', visibilityChanged)
+  visibilityChanged()
 })
 
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
+  document.removeEventListener('visibilitychange', visibilityChanged)
+  ++request
+  window.clearTimeout(timer)
   stopAll()
 })
 
@@ -123,7 +154,7 @@ defineExpose({ stopAll, refresh })
 
         <div class="stream-frame">
           <img
-            v-if="isLive(item.name)"
+            v-if="visible && isLive(item.name)"
             :key="sessions[item.name]"
             :src="srcFor(item.name)"
             :alt="item.name"

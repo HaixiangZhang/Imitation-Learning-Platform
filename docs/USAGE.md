@@ -1,25 +1,20 @@
-# Robot Learning Studio v1.5.1 使用说明
-
-本文依据当前源码编写，区分已实现功能和待开发功能。默认接入 DM 单从臂 + Dynamixel 主臂；其他硬件通过切换 `robot`、`teleoperator` 配置组接入，真机在线控制仍以显式 opt-in 为前提。页面与接口细节见 [STUDIO.md](STUDIO.md)、[API.md](API.md)。
+# Robot Learning Studio 操作手册
 
 ## 1. 安装与检查
 
-解压源码，在项目根目录执行：
+按[环境指南](ENVIRONMENT.md)安装并检查依赖，在项目根目录执行 `ilbench-studio`，打开 <http://127.0.0.1:8765>。快捷命令只复制文本。请求字段与错误处理见 [API](API.md)。
 
-```bash
-conda create -n lerobot python=3.12 -y
-conda activate lerobot
-pip install -e '.[robot,test,server]'
-PYTHONPATH=src pytest -q          # 当前 319 passed
-lerobot-record --help
-lerobot-train --help
-python -c 'import torch; print(torch.cuda.is_available())'
-pip freeze > requirements-lock.txt
-```
-
-`PYTHONPATH=src` 必须带：`pyproject.toml` 没有配 pytest 段，否则会 import 不到 `ilbench`。
-
-当前依赖未锁定 LeRobot 版本；安装成功不代表所有策略兼容。先验证目标版本 CLI、模型依赖及 processor API，再锁定环境。不同模型可使用独立环境。
+| 路径 | 页面 | 职责 |
+|---|---|---|
+| `/` | 工作台 | 产物卡片（`/api/artifacts`）、采集→检查→训练→推理→评估流程条、最近运行记录 |
+| `/setup` | 环境准备 | 运行时/硬件信息（可收起）、文档面板、遥操作面板、快捷命令（点击复制） |
+| `/record` | 数据采集 | 采集参数、实时 MJPEG 预览、测试相机、现场确认、硬件预检、启动采集 |
+| `/inspect` | 数据集检查 | 数据集扫描/路径预览、结构树、质量面板（`quality.json`/`manifest.json`/`split.json`）、启动 inspect |
+| `/train` | 模型训练 | 策略切换、训练参数、底模目录指引、扫描与保存、命令预览、启动训练 |
+| `/inference` | 模型推理 | 离线回放、本地设备与远程推理、远端 ping 与单帧预测、真机下发二次确认 |
+| `/evaluate` | 实验评估 | trials JSON 路径 + 启动评估，展示成功率 |
+| `/jobs` | 运行记录 | 列表分页与筛选、详情、SSE 日志、结果卡、指标图表、夹爪、停止、批量删除 |
+| `/config` | 配置中心 | 参数树 ↔ YAML 源码双向联动、定位行号、冲突恢复、影响范围确认、保存 |
 
 ## 2. 配置中心
 
@@ -57,7 +52,7 @@ val_fraction: 0.1
 split_file: null
 ```
 
-如需采集，先确认 `configs/robot/dm_follower.yaml`、`configs/teleoperator/dm_leader.yaml` 的串口和参数，以及 `configs/camera/dm_arm.yaml` 的相机设备。相机参数统一放在 `camera.devices`，`camera.keys` 必须与设备名对应；`record.fps` 必须等于相机 fps。`configs/record/default.yaml` 控制单条时长、复位时长、续录、夹爪命令文件和自动检查阈值；`configs/safety/dm_arm.yaml` 的限位会下发到从臂驱动，超出范围的动作会被拒绝。配置 task 指令及 record.fps、record.episodes 后执行：
+如需采集，先确认 `configs/robot/dm_follower.yaml`、`configs/teleoperator/dm_leader.yaml` 的串口和参数，以及 `configs/camera/dm_arm.yaml` 的相机设备。相机参数统一放在 `camera.devices`，`camera.keys` 必须与设备名对应；`record.fps` 必须等于相机 fps。`configs/record/default.yaml` 控制单条时长、复位时长、续录、夹爪命令文件和自动检查阈值；`configs/safety/dm_arm.yaml` 的限位会下发到从臂驱动，超出范围的动作会被拒绝。配置 task 指令及 record.fps、record.episodes。以下为独立命令，逐项按需选择。标定会写设备，遥操作、复位和采集可能驱动真机，须先确认现场安全。只读探测见[手动诊断](../tests/hardware/README.md)。
 
 ```bash
 ilbench hardware-check --side all
@@ -124,6 +119,23 @@ python -m ilbench.data.inspect logging.output=var/outputs/splits
 
 保存 split.json；所有策略和随机种子复用它。不要重新划分或在训练中使用测试集。当前清单校验 episode ID 覆盖及重叠；数据版本用 `manifest.json` 中的 `dataset.fingerprint`（meta 目录哈希）固定。默认 80/10/10，150 条约为 120/15/15。
 
+### 采集故障、布局和空目录清理
+
+- DM 主臂与混合模式在使能前只读核对主从姿态，首帧再次检查。角差过大时先停止并核对零位、映射和姿态。日志中的 joint_1 至 joint_6 使用弧度，gripper 是归一化开度。采集与环境准备共用 safety.max_delta 和 safety.follow_max_lead_rad。六轴单帧指令最多变化 0.1 rad，仅在连续新鲜反馈确认同向运动时允许目标逐步领先实测位置，最多 0.30 rad。夹爪仍按实测开度限幅。
+- 启动采集会等待预览线程释放设备。采集期间只展示作业提供的帧，结束或失败后自动恢复预览，手动关闭的相机保持关闭。若仍被外部程序占用，请关闭该程序并检查设备绑定。
+- 侧栏底部的保存图标把侧栏宽度、折叠状态、采集参数手动折叠状态和各页调整过的分栏、卡片尺寸写入项目的 `web/src/layout.defaults.json`。再次从工作台根地址打开会进入上次保存的页面，直接访问特定页面会使用该页布局。恢复按钮先恢复初始尺寸，再点保存即可覆盖已保存的布局。
+- 在“数据集检查”点击“检查完整性”，查看项目 data 目录中的 LeRobot v3 数据集。检查逐集帧数、字段、分片、任务及视频引用，核对视频容器可用的帧数并试解码首帧，不逐帧判定画质。缺依赖或格式未知时显示“无法判定”。
+- “一键清理不完整数据集”先显示待清理路径。确认后只永久移除 data/recordings 直属、零集零帧且仅有 meta/info.json 的采集目录。明确不完整且含标准数据文件的直属采集目录会整体移入 `data/recordings/.incomplete/<唯一编号>/`，可从提示路径移回空闲的原位置。未知格式、含链接、额外非数据文件或嵌套数据集的目录留在原位。
+
+### 逐条采集进度和快捷键
+
+进度从第 1 条开始。续录沿用已有数据集编号，旁边的计数只统计本次任务。恢复场景时本条尚未写入完成，等待“正在保存”结束后再判断是否落盘。重录会清空本条缓冲区并沿用编号。
+
+- 主臂和混合模式启用 LeRobot 本机监听时，按 → 提前完成本条，恢复场景时按 → 跳过剩余等待。按 ← 重录本条，按 Esc 正常结束采集。也可点击进度下方的对应按钮。
+- 纯键盘模式或无本机监听时，点击键盘控制区，用 N、R、Esc 执行上述操作。方向键和 Q 保留给关节步进。移开焦点后页面不再处理快捷键。
+- 正常结束仍需等待编码和写盘。解除跟随、失能或急停与正常结束的用途不同，危险时请立即使用硬件急停。
+- 采集页默认沿用共享设备配置，已有的旧版设备覆盖项可继续编辑。操作者、场景和备注收纳在“采集备注”中。
+
 ## 4. 训练
 
 先用真实小数据做 BC CPU 冒烟测试：
@@ -131,6 +143,8 @@ python -m ilbench.data.inspect logging.output=var/outputs/splits
 ```bash
 python -m ilbench.train policy=bc train.steps=100 train.batch_size=4 train.device=cpu dataset.split_file=var/outputs/splits/split.json logging.output=var/outputs/bc_smoke
 ```
+
+所有策略默认使用 CPU。需要 GPU 时显式设置 `train.device=cuda` 或 `inference.device=cuda`，先核对模型依赖和显存。应用训练建议前也要检查设备选项。
 
 正式训练：
 
@@ -140,7 +154,7 @@ python -m ilbench.train policy=act dataset.split_file=var/outputs/splits/split.j
 python -m ilbench.train policy=smolvla dataset.split_file=var/outputs/splits/split.json logging.output=var/outputs/smolvla
 ```
 
-BC 默认 50000 步、batch 8、lr 0.0001、CUDA；仅为初始参数。ACT/SmolVLA 原生后端传入 train episode 列表、batch、steps、policy.optimizer_lr、device、seed 等。SmolVLA 默认底模为本地目录 `models/smolvla_base`（离线模式不会自动下载，见 [MODELS.md](MODELS.md)）。pi05/groot_n15 仅通用适配，未验收，不应直接用于正式实验。
+BC 默认 50000 步、batch 8、lr 0.0001、CPU；仅为初始参数。ACT/SmolVLA 原生后端传入 train episode 列表、batch、steps、policy.optimizer_lr、device、seed 等。SmolVLA 默认底模为本地目录 `models/smolvla_base`（离线模式不会自动下载，见 [MODELS.md](MODELS.md)）。pi05/groot_n15 仅通用适配，未验收，不应直接用于正式实验。
 
 在「数据集检查」运行「检查完整性」，或完成「检查数据集」并成功生成划分。结果保存在 `var/dataset-history.json`。直接进入检查、训练和本地推理页面时，数据集标识与路径默认留空。点击「本地路径」可从已检查记录中选择或手动输入。训练底模、恢复权重及推理检查点也需主动选择或填写。文件变动后需重新检查。完整性通过只表示文件结构可用，正式训练前还应检查质量和划分。
 
@@ -175,6 +189,8 @@ python -m ilbench.inference policy=bc inference.checkpoint=var/outputs/bc/bc.pt 
 原生策略使用相同命令，替换 policy 与实际 pretrained_model 路径，必要时设置 inference.device=cuda。原生 processor 与 select_action 尚未实际验证；按 episode reset。默认 split=test、max_steps=300，正式评估必须覆盖全部测试帧（100000 仅示例，按数据量调整）。输出 predictions.json，含 episode、index、action、target、mse、latency_ms。终端输出均值。检查帧数及动作形状。延迟包含当前调用过程，不代表完整机器人控制延迟；GPU 基准需额外规范同步与预热。
 
 在「本地推理」选择训练策略并填写 checkpoint，勾选「接入从臂和相机」切换到实时观测。先运行只读演练，核对模型与相机视角、关节顺序、预测和延迟。单相机名称差异记录在 `predictions.json` 的 `camera_aliases`，多相机按键匹配。CLI 在上面的命令中增加 `inference.live=true` 切换到只读设备模式。
+
+本地 CPU 真机执行前先用只读连接试算一帧，超出 `safety.max_action_age_s` 拒绝使能。试算动作会丢弃，正式执行仍逐帧检查时效。
 
 本地与远程均只在显式开启真机并确认现场安全后下发。CLI 另需同时指定 `inference.execute=true inference.confirm_execute=true`。真机连接会使能电机并让夹爪回零。每步校验七维动作、限位和单步变化，采样至下发超过 `safety.max_action_age_s`（默认 0.5 秒）时丢弃动作并退出。在运行记录中可停止作业。软件停止不能替代现场急停。
 
@@ -228,7 +244,9 @@ unset ILBENCH_REMOTE_TOKEN
 
 连接失败先检查 SSH 隧道和服务启动日志。HTTP 401 请核对令牌，409 请停止冲突任务后重新启动推理，413 请减小图像请求，422 请检查状态维度和相机键、JPEG 格式与分辨率。协议见 [API.md](API.md#独立策略服务)。
 
-## 7. 遥操作（主臂 / 键盘）
+## 7. 遥操作（主臂、自定义与键盘）
+
+先在环境准备页只读检查连接。键盘真机模式只连接从臂，确认使能后仍会执行夹爪回零。自定义模式忽略主臂第七电机，面板聚焦后用 O 张开、C 闭合。遇到短包请参阅[双 USB 排障](DESIGN.md#双-usb-通信排障)。
 
 Web 和 CLI 共用 `hardware/dm_arm/following.py` 的六轴绝对跟随循环。真机使能和夹爪回零期间保持主臂静止。初始化结束后，六轴目标直接取校准后的主臂角度。主臂即使不动，从臂也会在行程和步长限制内主动对齐。启动前请先对齐两臂、清空运动路径并确认急停可用。夹爪单独控制。
 
@@ -282,7 +300,7 @@ Web 主臂、自定义和 CLI 共用相同限制。相邻目标变化不超过�
 - 模式：`leader`（六轴绝对跟随）/ `hybrid`（六轴绝对跟随加键盘夹爪）/ `keyboard`（键盘步进）。
 - 必须勾选「我已确认现场安全、急停可用」；`演练` 默认勾选，表示不开串口、不下发电机指令。
 - 取消演练（真机执行）需要再点一次「确认要驱动真实机械臂」。
-- `keyboard` 模式下面板聚焦时可用快捷键，每步增量来自 `configs/teleop/default.yaml` 的 `teleop.step`（默认 0.02），由 `/api/teleop/status` 的 `step` 下发给前端：
+- `keyboard` 模式下面板聚焦时可用快捷键，每步增量来自 `configs/teleop/default.yaml` 的 `teleop.step`，由 `/api/teleop/status` 的 `step` 下发给前端：
 
 | 关节 | 快捷键 | 关节 | 快捷键 |
 |---|---|---|---|
@@ -330,31 +348,9 @@ trials.json 示例：
 python -m ilbench.evaluate trials.json
 ```
 
-输出 trials 和 success_rate；如需保存可重定向到 JSON 文件。正式实验建议相同初始条件、每策略三个 seed、每 seed 30 次试验，另设泛化场景。记录任务、场景、seed、checkpoint、数据版本、硬件和失败原因；现有统计器只读取 success 布尔值。
+终端输出 trials 和 success_rate，并在作业输出目录写入 `result.json`。正式实验建议相同初始条件、每策略三个 seed、每 seed 30 次试验，另设泛化场景。记录任务、场景、seed、checkpoint、数据版本、硬件和失败原因；现有统计器只读取 success 布尔值。
 
-## 11. 新策略接入
-
-新增 configs/policy/new.yaml、processor/new.yaml、train/new.yaml、inference/new.yaml，按需要新增 backend；参考现有 policy defaults 联动配置。实现 src/ilbench/policies/new.py 中 PolicyPlugin.train(c) 和 runtime(c)，后者返回 callable，可提供 reset。policy.plugin 指向模块:类。新增插件无需修改主训练入口。检查动作空间、单位、相机映射、语言、归一化、chunk、依赖和权重许可。先做离线契约测试，再小规模训练和加载测试。
-
-## 12. 后续开发与验收
-
-| 优先级 | 工作 | 验收 |
-|---|---|---|
-| P0 | 锁定 LeRobot 及模型依赖 | 可重复安装、CLI 验证 |
-| P0 | 数据校验、版本指纹（基础版已实现） | 检查缺帧、NaN、字段、动作单位、划分一致性 |
-| P0 | BC 归一化 | 仅训练集拟合，checkpoint 保存，推理反归一化 |
-| P0 | ACT/SmolVLA 端到端 | 真实数据训练、保存、加载、推理 |
-| P0 | 原生数据划分验证 | 实际训练 episode 与清单一致 |
-| P1 | 最佳 checkpoint、原生验证及续训 | 验证集选择、优化器恢复 |
-| P1 | pi05/GR00T | 独立环境、数据映射、训练推理验证 |
-| P1 | 通用在线接口 | 外部观测/动作契约、超时及安全责任明确 |
-| P1 | 多 seed 批量实验 | 固定划分、独立输出、失败可追踪 |
-| P2 | 日志、图表、报告 | TensorBoard/WandB、CSV/Markdown 对比报告 |
-| P2 | 插件模板和 CI | 新策略契约测试、自动回归 |
-
-建议顺序：BC 真实数据冒烟 → BC 归一化 → ACT → SmolVLA → 固定测试集对比 → 扩展模型。正式科研结论应在 P0 完成之后产生。
-
-## 13. 常见问题
+## 11. 常见问题
 
 - 找不到 ilbench：激活正确环境并在根目录 pip install -e .。
 - CUDA 不可用：检查驱动与 PyTorch 构建；先用 CPU 测 BC。
@@ -363,51 +359,3 @@ python -m ilbench.evaluate trials.json
 - 原生 CLI 参数错误：对照已安装版本 --help，修正 native.py 或后端适配，不要盲目升级。
 - 推理形状错误：核对 checkpoint、动作空间、processor、batch 维度及映射。
 - OOM：降低 batch，按模型官方方式配置精度或梯度累积。
-
-## 14. 当前限制
-
-本文根据源码检查编写，没有重新执行 GPU 或真机实验。当前回归测试（319 passed）通过，但不能替代真实 LeRobot 数据和原生模型验证。已接入 DM 机械臂驱动、标定、CLI 与 Web 遥操作、只读硬件检查、采集前预检、安全限位、夹爪命令通道、采集后自动质量检查、相机扫描/绑定、统一 `result.json`、远程推理与真机下发门禁。
-
-仍未实现：BC 归一化、原生统一验证/续训、自动实验报告、运行对比与多 seed 批量实验。本文的建议参数及未来功能不代表已经实现。
-
-## 15. 机械臂手动测试脚本
-
-`tests/hardware/` 下的三个程序是**手动执行**的硬件诊断脚本，不是单元测试：文件名不带 `test_` 前缀，pytest 不会收集，也不要在其他测试文件里 import。环境准备页的「测试主臂 / 测试从臂 / 遥操作」对应这三条命令，建议顺序为先主臂、再从臂、最后遥操作。
-
-```bash
-PYTHONPATH=src python tests/hardware/leader_probe.py --seconds 5
-PYTHONPATH=src python tests/hardware/follower_probe.py --seconds 3
-PYTHONPATH=src python tests/hardware/teleop_probe.py --execute --yes --seconds 10 --scale 0.5
-```
-
-| 脚本 | 作用 | 参数 |
-|---|---|---|
-| `leader_probe.py` | 测试主臂：按 5Hz 只读打印 Dynamixel 关节位置，结束时汇总最小/最大值 | `--port` / `--baudrate`（默认取 `configs/teleoperator/dm_leader.yaml` 的 `args`）、`--seconds`（默认 5） |
-| `follower_probe.py` | 测试从臂：只读检查每个 DM 电机是否在线、`CTRL_MODE` 与位置，打印表格并单独汇总无反馈关节 | `--port` / `--baudrate`（默认取 `configs/robot/dm_follower.yaml` 的 `args`）、`--seconds`（默认 3，位置采样时长） |
-| `teleop_probe.py` | 遥操作：默认 dry-run 只读主臂、打印将要下发的从臂动作；`--execute --yes` 才真实闭环 | `--execute`、`--yes`、`--seconds`（默认 10）、`--scale`（默认 1.0，以起始位姿为基准缩放主臂偏移） |
-
-安全与退出码：
-
-- 主臂、从臂探测只读，不使能电机、不写寄存器、不切控制模式、不下发运动；串口打不开时打印可读错误并返回非零码。
-- 遥操作必须同时给 `--execute` 和 `--yes`；缺 `--yes` 会打印「会驱动真实机械臂，请追加 --yes 确认」并以非零码退出。
-- 真实执行先做串口预检，连接前打印串口与安全提示；速度与限位来自 `configs/safety/*.yaml`、`configs/robot/dm_follower.yaml`，脚本内不硬编码。
-- 异常或 Ctrl-C 时尽力失能从臂电机并 `disconnect()`；运行时保持急停可用、机械臂活动范围内无人。
-- 缺少 `lerobot` / `serial` 等依赖时只打印「缺少依赖：… 请先 pip install -e .[robot]」，不抛 traceback；`--help` 在无硬件环境同样可用。
-- 三个脚本都支持点路径覆盖，例如 `robot.args.port=/dev/ttyACM1`。
-
-### 采集故障、布局和空目录清理
-
-- DM 主臂与混合模式在使能前只读核对主从姿态，首帧再次检查。角差过大时先停止并核对零位、映射和姿态。日志中的 joint_1 至 joint_6 使用弧度，gripper 是归一化开度。采集与环境准备共用 safety.max_delta 和 safety.follow_max_lead_rad。六轴单帧指令最多变化 0.1 rad，仅在连续新鲜反馈确认同向运动时允许目标逐步领先实测位置，最多 0.30 rad。夹爪仍按实测开度限幅。
-- 启动采集会等待预览线程释放设备。采集期间只展示作业提供的帧，结束或失败后自动恢复预览，手动关闭的相机保持关闭。若仍被外部程序占用，请关闭该程序并检查设备绑定。
-- 侧栏底部的保存图标把侧栏宽度、折叠状态、采集参数手动折叠状态和各页调整过的分栏、卡片尺寸写入项目的 `web/src/layout.defaults.json`。再次从工作台根地址打开会进入上次保存的页面，直接访问特定页面会使用该页布局。恢复按钮先恢复初始尺寸，再点保存即可覆盖已保存的布局。
-- 在“数据集检查”点击“检查完整性”，查看项目 data 目录中的 LeRobot v3 数据集。检查逐集帧数、字段、分片、任务及视频引用，核对视频容器可用的帧数并试解码首帧，不逐帧判定画质。缺依赖或格式未知时显示“无法判定”。
-- “一键清理不完整数据集”先显示待清理路径。确认后只永久移除 data/recordings 直属、零集零帧且仅有 meta/info.json 的采集目录。明确不完整且含标准数据文件的直属采集目录会整体移入 `data/recordings/.incomplete/<唯一编号>/`，可从提示路径移回空闲的原位置。未知格式、含链接、额外非数据文件或嵌套数据集的目录留在原位。
-
-### 逐条采集进度和快捷键
-
-进度从第 1 条开始。续录沿用已有数据集编号，旁边的计数只统计本次任务。恢复场景时本条尚未写入完成，等待“正在保存”结束后再判断是否落盘。重录会清空本条缓冲区并沿用编号。
-
-- 主臂和混合模式启用 LeRobot 本机监听时，按 → 提前完成本条，恢复场景时按 → 跳过剩余等待。按 ← 重录本条，按 Esc 正常结束采集。也可点击进度下方的对应按钮。
-- 纯键盘模式或无本机监听时，点击键盘控制区，用 N、R、Esc 执行上述操作。方向键和 Q 保留给关节步进。移开焦点后页面不再处理快捷键。
-- 正常结束仍需等待编码和写盘。解除跟随、失能或急停与正常结束的用途不同，危险时请立即使用硬件急停。
-- 采集页默认沿用共享设备配置，已有的旧版设备覆盖项可继续编辑。操作者、场景和备注收纳在“采集备注”中。

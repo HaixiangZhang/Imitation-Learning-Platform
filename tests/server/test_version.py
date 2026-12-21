@@ -34,6 +34,8 @@ def test_versions_stay_in_sync():
     frontend = json.loads((SOURCE_ROOT / 'web' / 'package.json').read_text(encoding='utf-8'))
     assert ilbench.__version__ == pyproject
     assert frontend['version'] == pyproject
+    lock = json.loads((SOURCE_ROOT / 'web' / 'package-lock.json').read_text(encoding='utf-8'))
+    assert lock['version'] == lock['packages']['']['version'] == pyproject
 
 
 def test_version_endpoint_reports_package_version(tmp_path):

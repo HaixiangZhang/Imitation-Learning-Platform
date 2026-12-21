@@ -1,7 +1,7 @@
 batch_size: 8 # [TUNE]
 steps: 50000 # [TUNE]
 lr: 0.0001 # [TUNE]
-device: cuda # [TUNE]
+device: cpu # [TUNE]
 extra: {} # [POLICY] native CLI overrides
 
 checkpoint_every: 1000 # [TUNE]

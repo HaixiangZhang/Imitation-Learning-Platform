@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { basicSetup } from 'codemirror'
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
+import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
 import { EditorState, Transaction } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import {
+  EditorView, lineNumbers, highlightActiveLineGutter, highlightSpecialChars, drawSelection,
+  dropCursor, rectangularSelection, crosshairCursor, highlightActiveLine, keymap,
+} from '@codemirror/view'
 import { yaml } from '@codemirror/lang-yaml'
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import {
+  HighlightStyle, syntaxHighlighting, foldGutter, foldKeymap, indentOnInput, bracketMatching,
+} from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 
 const props = defineProps<{
@@ -68,7 +75,12 @@ function build(content: string): EditorState {
   return EditorState.create({
     doc: content,
     extensions: [
-      basicSetup,
+      lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), history(), foldGutter(),
+      drawSelection(), dropCursor(), EditorState.allowMultipleSelections.of(true), indentOnInput(),
+      bracketMatching(), closeBrackets(), autocompletion(), rectangularSelection(), crosshairCursor(),
+      highlightActiveLine(), highlightSelectionMatches(),
+      keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap,
+        ...foldKeymap, ...completionKeymap]),
       yaml(),
       theme,
       syntaxHighlighting(highlight),

@@ -2,18 +2,7 @@ import argparse
 import importlib
 import sys
 
-COMMANDS = {
-    'record': 'ilbench.data.record',
-    'inspect': 'ilbench.data.inspect',
-    'train': 'ilbench.train',
-    'inference': 'ilbench.inference',
-    'evaluate': 'ilbench.evaluate',
-    'teleop': 'ilbench.hardware.dm_arm.teleop',
-    'calibrate': 'ilbench.hardware.dm_arm.calibration',
-    'reset': 'ilbench.hardware.dm_arm.reset',
-    'hardware-check': 'ilbench.hardware.dm_arm.check',
-    'gripper': 'ilbench.hardware.dm_arm.gripper',
-}
+from ilbench.commands import CLI_COMMANDS as COMMANDS
 
 
 def main(argv=None):

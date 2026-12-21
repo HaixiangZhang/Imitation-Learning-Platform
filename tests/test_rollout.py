@@ -1,5 +1,9 @@
 import base64
+import io
 import json
+import urllib.error
+import urllib.request
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,12 +20,13 @@ FRAME = b'\xff\xd8\xff\xd9'
 class FakeArm:
     def __init__(self, state=None):
         self.state = list(state or [0.0] * len(JOINTS))
+        self.frame = FRAME
         self.sent = []
         self.disconnected = False
 
     def get_observation(self):
         observation = {f'{name}.pos': value for name, value in zip(JOINTS, self.state)}
-        observation[camera_name()] = FRAME
+        observation[camera_name()] = self.frame
         return observation
 
     def send_action(self, action):
@@ -46,6 +51,15 @@ def arm(monkeypatch):
     monkeypatch.setattr(rollout_module, '_joint_names', lambda: JOINTS)
     fake.opened = opened
     return fake
+
+
+@pytest.fixture(params=[False, True], ids=['remote', 'local'])
+def local(request, arm):
+    if request.param:
+        pytest.importorskip('torch')
+        import numpy as np
+        arm.frame = np.zeros((8, 8, 3), dtype=np.uint8)
+    return request.param
 
 
 def config_for(tmp_path):
@@ -78,17 +92,17 @@ def test_dry_run_records_actions_without_sending(tmp_path, arm):
     assert written['actions'] == report['actions']
 
 
-def test_execute_requires_explicit_confirm(tmp_path, arm):
+def test_execute_requires_explicit_confirm(tmp_path, arm, local):
     config = config_for(tmp_path)
 
     with pytest.raises(ValueError, match='confirm'):
-        rollout(lambda observations: [0.0] * len(JOINTS), config, steps=1, execute=True)
+        rollout(lambda observations: [0.0] * len(JOINTS), config, steps=1, execute=True, local=local)
 
     assert arm.opened == []
     assert not (tmp_path / 'predictions.json').exists()
 
 
-def test_execute_clips_actions_to_safety_limits(tmp_path, arm):
+def test_execute_clips_actions_to_safety_limits(tmp_path, arm, local):
     config = config_for(tmp_path)
 
     report = rollout(
@@ -97,11 +111,13 @@ def test_execute_clips_actions_to_safety_limits(tmp_path, arm):
         steps=2,
         execute=True,
         confirm=True,
+        local=local,
     )
 
-    assert arm.opened == [False]
+    assert arm.opened == ([True, False] if local else [False])
     assert report['executed'] is True
     assert len(arm.sent) == 2
+    assert arm.disconnected
     # safety.max_delta=0.1：即使策略输出 99，单步也只能走 0.1。
     assert report['actions'][0] == pytest.approx([0.1] * len(JOINTS))
     assert arm.sent[0]['joint_1.pos'] == pytest.approx(0.1)
@@ -171,7 +187,7 @@ def test_local_bc_live_preview_and_execute(tmp_path, arm):
     config.inference['confirm_execute'] = True
     config.safety['max_action_age_s'] = 10
     assert run(config)['executed']
-    assert arm.opened == [True, False]
+    assert arm.opened == [True, True, False]
     assert list(arm.sent[0].values()) == pytest.approx([.04] * 7)
 
 
@@ -216,12 +232,46 @@ def test_remote_loopback_protocol_and_bad_response(tmp_path, arm):
             thread.join()
 
 
-def test_discard_stale_action_and_release(tmp_path, arm, monkeypatch):
+def test_remote_failure_after_first_send_stops_execution(tmp_path, arm, monkeypatch):
+    from ilbench.remote_inference import run
+
+    config = config_for(tmp_path)
+    config.remote['url'] = 'http://policy.invalid/predict'
+    config.inference.update(execute=True, confirm_execute=True, max_steps=3)
+    timeouts = []
+
+    def open_request(request, timeout):
+        timeouts.append(timeout)
+        if len(timeouts) == 1:
+            return io.BytesIO(json.dumps({'action': [0.03] * len(JOINTS)}).encode())
+        raise urllib.error.URLError('offline')
+
+    monkeypatch.delenv('ILBENCH_REMOTE_TOKEN', raising=False)
+    monkeypatch.setattr(urllib.request, 'urlopen', open_request)
+    with pytest.raises(RuntimeError, match='远端推理失败.*连接失败'):
+        run(config)
+
+    assert timeouts == [min(config.remote.timeout_s, config.safety.max_action_age_s)] * 2
+    assert len(arm.sent) == 1 and arm.disconnected
+    assert not (tmp_path / 'predictions.json').exists()
+
+
+@pytest.mark.parametrize('invalid', [float('nan'), float('inf'), -float('inf')])
+def test_nonfinite_action_is_rejected_before_clipping(tmp_path, arm, local, invalid):
+    action = [0.0] * len(JOINTS)
+    action[-1] = invalid
+    with pytest.raises(ValueError, match='有限数值'):
+        rollout(lambda obs: action, config_for(tmp_path), steps=1, execute=True, confirm=True, local=local)
+    assert arm.disconnected and not arm.sent
+
+
+def test_discard_stale_action_and_release(tmp_path, arm, monkeypatch, local):
     config = config_for(tmp_path)
     ticks = iter([0., config.safety.max_action_age_s + 1])
-    monkeypatch.setattr(rollout_module.time, 'monotonic', lambda: next(ticks))
+    clock = SimpleNamespace(monotonic=lambda: next(ticks), perf_counter=rollout_module.time.perf_counter)
+    monkeypatch.setattr(rollout_module, 'time', clock)
     with pytest.raises(TimeoutError, match='过期'):
-        rollout(lambda obs: [.1] * 7, config, steps=1, execute=True, confirm=True)
+        rollout(lambda obs: [.1] * 7, config, steps=1, execute=True, confirm=True, local=local)
     assert arm.disconnected and not arm.sent
 
 
@@ -241,7 +291,7 @@ def test_ambiguous_cameras_fail_before_connecting(tmp_path, arm):
     assert not arm.opened
 
 
-def test_termination_releases_arm(tmp_path, arm):
+def test_termination_releases_arm(tmp_path, arm, local):
     import signal
     original = signal.getsignal(signal.SIGTERM)
 
@@ -251,6 +301,6 @@ def test_termination_releases_arm(tmp_path, arm):
     config = config_for(tmp_path)
     config.inference.update(execute=True, confirm_execute=True)
     with pytest.raises(SystemExit) as exc:
-        rollout_module.run_live(stop, config, local=False)
+        rollout_module.run_live(stop, config, local=local)
     assert exc.value.code == 143 and arm.disconnected and not arm.sent
     assert signal.getsignal(signal.SIGTERM) == original

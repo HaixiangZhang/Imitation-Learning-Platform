@@ -63,9 +63,14 @@ const groups = computed(() => [
         command: 'which python && python -V',
       },
       {
-        title: '检查关键依赖',
-        description: '验证 ilbench、lerobot、torch、fastapi 可导入',
-        command: `PYTHONPATH=src python -c "import ilbench, lerobot, torch, fastapi; print('依赖导入正常')"`,
+        title: '检查 Studio 环境',
+        description: '离线检查 Python、配置与前端构建，不连接设备',
+        command: 'python scripts/check_env.py --web',
+      },
+      {
+        title: '检查采集环境',
+        description: '检查机器人与数据集依赖，不打开串口',
+        command: 'python scripts/check_env.py --robot',
       },
       {
         title: '检查 pip 依赖',
@@ -74,8 +79,8 @@ const groups = computed(() => [
       },
       {
         title: '新建 conda 环境',
-        description: '创建名为 lerobot 的 Python 3.10 环境',
-        command: 'conda create -n lerobot python=3.10 -y',
+        description: '创建名为 lerobot 的 Python 3.12 环境',
+        command: 'conda create -n lerobot python=3.12 pip -y',
       },
       {
         title: '新建 venv 环境',
@@ -84,8 +89,8 @@ const groups = computed(() => [
       },
       {
         title: '安装项目依赖',
-        description: '以可编辑模式安装当前项目',
-        command: 'python -m pip install -e .',
+        description: '先激活目标环境，安装 Studio 与测试依赖',
+        command: "python -m pip install -e '.[server,test]' packaging",
       },
     ],
   },
@@ -135,13 +140,13 @@ const groups = computed(() => [
       {
         title: '检查模型目录',
         description: `扫描当前策略 ${studio.policy} 的底模路径和完整性`,
-        command: `python -m ilbench.models policy=${studio.policy}`,
+        command: `python scripts/check_env.py --policy ${studio.policy}`,
       },
       {
         title: 'Hugging Face 下载 SmolVLA 底模',
         description: '默认离线，需要联网时手动执行；写入 models/smolvla_base',
         command:
-          'huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base',
+          'hf download lerobot/smolvla_base --local-dir models/smolvla_base',
       },
       {
         title: 'ModelScope 下载（国内）',
@@ -150,10 +155,10 @@ const groups = computed(() => [
           'modelscope download --model lerobot/smolvla_base --local_dir models/smolvla_base',
       },
       {
-        title: '国内镜像下载',
-        description: '通过 hf-mirror.com 镜像下载 Hugging Face 底模',
+        title: '下载 SmolVLM2 配套模型',
+        description: '联网下载后按 MODELS.md 保存 SmolVLA 配套路径',
         command:
-          'HF_ENDPOINT=https://hf-mirror.com huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base',
+          'modelscope download --model HuggingFaceTB/SmolVLM2-500M-Video-Instruct --local_dir models/SmolVLM2-500M-Video-Instruct',
       },
     ],
   },
@@ -167,8 +172,8 @@ const groups = computed(() => [
       },
       {
         title: '构建前端',
-        description: '检查前端类型并构建静态资源',
-        command: 'cd web && npm run build',
+        description: '按锁文件重装前端依赖，检查类型并构建',
+        command: '(cd web && npm ci && npm run build)',
       },
     ],
   },

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 
 import type { ConfigImpact, ConfigParam } from '../api/types/config'
@@ -7,7 +7,6 @@ import AppIcon from '../components/AppIcon.vue'
 import ConfigTree from '../components/ConfigTree.vue'
 import FileTabs from '../components/FileTabs.vue'
 import PageHeader from '../components/PageHeader.vue'
-import YamlEditor from '../components/YamlEditor.vue'
 import { useConfigEditor } from '../composables/useConfigEditor'
 import { diffLines } from '../lib/config'
 
@@ -43,7 +42,25 @@ const {
   reload,
 } = useConfigEditor()
 
-const yaml = ref<InstanceType<typeof YamlEditor>>()
+// 并行读取工作区与编辑器，参数树不必等待 CodeMirror 下载及解析。
+type Editor = typeof import('../components/YamlEditor.vue')['default']
+const YamlEditor = shallowRef<Editor>()
+const yaml = ref<InstanceType<Editor>>()
+const editorFailed = ref(false)
+
+async function loadEditor() {
+  try {
+    YamlEditor.value = (await import('../components/YamlEditor.vue')).default
+  } catch {
+    editorFailed.value = true
+  }
+}
+
+watch(yaml, (editor) => {
+  const param = params.value.find(item => item.path === selectedPath.value)
+  if (editor && param?.file === activePath.value) editor.revealLine(param.line)
+}, { flush: 'post' })
+
 const dirtySet = computed(() => new Set(dirty.value.map((file) => file.path)))
 
 const impacts = ref<ConfigImpact[]>([])
@@ -161,6 +178,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', onBeforeUnload)
   load()
+  void loadEditor()
 })
 
 onBeforeUnmount(() => {
@@ -236,13 +254,17 @@ onBeforeUnmount(() => {
       />
       <div class="editor-body">
         <YamlEditor
-          v-if="activeFile"
+          v-if="activeFile && YamlEditor"
           ref="yaml"
           :model-value="activeFile.content"
           :path="activeFile.path"
           @update:model-value="setContent(activeFile.path, $event)"
           @cursor="onCursor"
         />
+        <div v-else-if="activeFile" class="empty" role="status">
+          <span v-if="editorFailed">编辑器加载失败。请保存参数修改后刷新页面。</span>
+          <span v-else>正在加载 YAML 编辑器…</span>
+        </div>
         <div v-else class="empty">
           <strong>未打开文件</strong>
           <span>从左侧点击任意参数定位源码</span>

@@ -14,13 +14,12 @@ import StatusPill from './StatusPill.vue'
 const props = defineProps<{
   detail: JobDetailData
   result?: JobResultEnvelope | null
-  streamedLog?: string
   streaming?: boolean
 }>()
 const emit = defineEmits<{ stop: []; gripper: [command: GripperCommand] }>()
 
 const toast = useToast()
-const fullLog = computed(() => (props.detail.log || '') + (props.streamedLog || ''))
+const fullLog = computed(() => props.detail.log || '')
 const running = computed(() => props.detail.job.status === 'running')
 const recentMetrics = computed(() => props.detail.metrics.slice(-8))
 const metricKeys = computed(() => (recentMetrics.value[0] ? Object.keys(recentMetrics.value[0]) : []))

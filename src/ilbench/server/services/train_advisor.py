@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from ..accelerator import cuda_possible
 from ... import models
 from ...config import load
 from ...paths import CONFIG_DIR, resolve_path
@@ -16,13 +17,14 @@ MIB = 1024 ** 2
 
 def hardware() -> tuple[str, str, int, int]:
     """与训练进程默认设备一致。可用显存每次重新读取。"""
-    try:
-        import torch
-        if torch.cuda.is_available():
-            free, total = torch.cuda.mem_get_info()
-            return 'cuda', torch.cuda.get_device_name(), free // MIB, total // MIB
-    except (ImportError, RuntimeError, OSError, AssertionError):
-        pass
+    if cuda_possible():
+        try:
+            import torch
+            if torch.cuda.is_available():
+                free, total = torch.cuda.mem_get_info()
+                return 'cuda', torch.cuda.get_device_name(), free // MIB, total // MIB
+        except (ImportError, RuntimeError, OSError, AssertionError):
+            pass
     free = total = 0
     try:
         page = os.sysconf('SC_PAGE_SIZE')

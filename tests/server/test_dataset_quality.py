@@ -166,3 +166,18 @@ def test_quality_missing_directory(tmp_path, monkeypatch):
     ).json()
     assert data['exists'] is False
     assert data['message']
+
+
+def test_old_split_cannot_override_current_failed_split(tmp_path, monkeypatch):
+    root = make_dataset(tmp_path)
+    output = tmp_path / 'run'
+    make_artifacts(root, output)
+    pin_output(monkeypatch, root, output)
+    manifest = output / 'manifest.json'
+    current = json.loads(manifest.read_text())
+    for split in (None, {**SPLIT, 'test': [2]}):
+        manifest.write_text(json.dumps({**current, 'split': split}))
+        data = client_for(tmp_path).get('/api/dataset/quality', params={'path': str(root)}).json()
+        assert data['split'] is None
+        assert any('重新检查' in warning for warning in data['warnings'])
+    assert json.loads((output / 'split.json').read_text()) == SPLIT

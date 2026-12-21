@@ -28,3 +28,11 @@ OUTPUTS_DIR = VAR_DIR / 'outputs'
 def resolve_path(value) -> Path:
     path = Path(str(value)).expanduser()
     return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+def display_path(path: Path, root: Path = PROJECT_ROOT) -> str:
+    """项目内路径用相对形式展示，外部路径保留原样。"""
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)

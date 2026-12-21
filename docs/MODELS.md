@@ -1,6 +1,6 @@
 # 模型下载与使用教程
 
-所有命令都在项目根目录执行。首次使用请按 [USAGE.md](USAGE.md) 第 1 节准备环境。
+所有命令都在项目根目录执行。首次使用请按 [环境指南](ENVIRONMENT.md)准备环境。
 
 **已经有 `models/smolvla_base/`，但提示缺少 SmolVLM2？** 在「模型训练 → 底模路径」展开「模型目录结构建议」，点击「打开文件夹」查看运行 Studio 的电脑上的 `models/`。若两个目录已并列存在，直接按第 3.2 节核对两处引用，无需重命名或重新下载。缺少 SmolVLM2 时才执行第 3.1 节第二条命令。
 
@@ -8,20 +8,7 @@
 
 训练底模放在项目根目录的 `models/` 下。项目配置中的相对路径以项目根目录为基准。
 
-```text
-RobotWorkStation/
-└── models/
-    ├── smolvla_base/          # 每个模型一个独立子目录
-    │   ├── config.json
-    │   ├── model.safetensors
-    │   └── ...
-    ├── SmolVLM2-500M-Video-Instruct/  # SmolVLA 的视觉语言模型、处理器和分词器
-    ├── pi05_base/
-    ├── GR00T-N1.5-3B/
-    ├── GR00T-N1.7-3B/        # 仅备料，工作台尚无 N1.7 策略
-    ├── hub/                   # Hugging Face 分词器和处理器缓存
-    └── lerobot/               # LeRobot 本地缓存与标定，不是模型权重
-```
+目录与仓库 ID 见[底模速查](ENVIRONMENT.md#4-底模速查)。
 
 约定：
 
@@ -90,7 +77,7 @@ models/
 
 若已有完整的 Hugging Face 离线缓存，可保留原仓库 ID。项目默认在 `models/hub/` 查找缓存，设置过 `HF_HOME` 或 `HF_HUB_CACHE` 时需核对实际位置。魔搭的 `--local_dir` 不会自动生成这套缓存结构。
 
-### 3.3 π0.5、GR00T N1.5 和 N1.7 的离线依赖
+### 3.3 π0.5 与 GR00T N1.5 的离线依赖
 
 BC 和 ACT 默认从零训练。下列命令按需选择，已有策略权重时跳过各组第一条下载命令。**完整策略权重通常已含骨干参数**，下表列出 LeRobot 加载时仍需单独读取的资源。
 
@@ -98,7 +85,6 @@ BC 和 ACT 默认从零训练。下列命令按需选择，已有策略权重时
 |---|---|---|
 | π0.5 | PaliGemma 分词器 | 有 `pi05` 配置，需单独验证训练 |
 | GR00T N1.5 | Eagle 处理器和分词器 | 有 `groot_n15` 配置，LeRobot 0.6.0 已移除 N1.5 支持 |
-| GR00T N1.7 | Cosmos-Reason2-2B 分词器、图像和视频处理器 | LeRobot 0.6.0 支持，工作台尚未注册 N1.7，不能套用 N1.5 配置 |
 
 在联网机器的项目根目录使用 [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/en/guides/cli)。先在模型页接受所需许可，受限仓库用 `hf auth login` 登录。仅在下载终端解除离线限制。按仓库 ID 加载的依赖使用 `--cache-dir`，不能用普通同名文件夹代替缓存。
 
@@ -126,16 +112,6 @@ hf download google/paligemma-3b-pt-224 --cache-dir "$CACHE" \
 hf download nvidia/GR00T-N1.5-3B --local-dir models/GR00T-N1.5-3B
 hf download lerobot/eagle2hg-processor-groot-n1p5 \
   --local-dir "$LEROBOT_CACHE/lerobot/eagle2hg-processor-groot-n1p5"
-```
-
-#### GR00T N1.7
-
-以下命令仅用于准备 [N1.7 权重](https://huggingface.co/nvidia/GR00T-N1.7-3B) 和 [Cosmos 处理器](https://huggingface.co/nvidia/Cosmos-Reason2-2B/tree/main)。本机 LeRobot 0.6.0 从完整 N1.7 checkpoint 恢复时默认不单独加载骨干权重。若单独初始化骨干并启用 `load_backbone_weights=True`，再去掉第二条命令的 `--include` 限制下载完整 Cosmos。
-
-```bash
-hf download nvidia/GR00T-N1.7-3B --local-dir models/GR00T-N1.7-3B
-hf download nvidia/Cosmos-Reason2-2B --cache-dir "$CACHE" \
-  --include '*.json' --include '*.jinja' --include '*.txt' --include '*.model'
 ```
 
 迁移时同时复制所选策略目录及对应缓存，保留缓存内部的相对符号链接和 `blobs/`、`refs/`、`snapshots/`。离线端若自定义了缓存环境变量，应指向迁移后的位置。底模快检不验证这些外部处理器能否加载，正式训练前需在对应版本环境离线试加载。
@@ -179,11 +155,9 @@ PYTHONPATH=src python -m ilbench.models policy=smolvla
 | `[missing]` | 核对路径、大小写和目录层级。 |
 | `[incomplete]` | 根据提示补齐配置、权重分片或处理器文件，核对策略类型。 |
 
-
-
-## 7. 常见问题
+## 6. 常见问题
 
 - **重新下载后又提示缺少 SmolVLM2**，检查下载工具是否覆盖了第 3.2 节修改的两个 JSON 文件。使用旧 checkpoint 推理时，也要检查其中保存的引用。
 - **下载中断或返回 401 / 403**，核对网络、磁盘空间、仓库访问权限和许可，再重试原命令。不要删除整个 `models/` 目录，其中可能包含机械臂标定。
-- **显存不足**，先减小 `train.batch_size`，再运行第 6.2 节的小步数试跑。
-- **找不到 checkpoint**，在 `logging.output/native/checkpoints/` 下查找实际步数目录，替换推理示例中的 `020000`。
+- **显存不足**，先减小 `train.batch_size`，再按[训练步骤](USAGE.md#4-训练)小步数试跑。
+- **找不到 checkpoint**，在 `logging.output/native/checkpoints/` 下查找实际步数目录，使用其中的 `pretrained_model/` 目录。

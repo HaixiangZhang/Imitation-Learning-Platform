@@ -1,5 +1,6 @@
 import codecs
 import json
+import os
 from pathlib import Path
 
 from ...paths import PROJECT_ROOT
@@ -8,12 +9,27 @@ TAIL_BYTES = 60000
 READ_CHUNK = 65536
 
 
+def log_snapshot(path: Path, limit: int = TAIL_BYTES) -> tuple[str, int]:
+    """从同一文件描述符取得尾部与续读位置，避免并发追加时跳字。"""
+    try:
+        with path.open('rb') as file:
+            start = max(0, os.fstat(file.fileno()).st_size - limit)
+            file.seek(start)
+            data = file.read(limit)
+            if start:
+                for _ in range(3):
+                    if not data or not 0x80 <= data[0] < 0xc0:
+                        break
+                    data = data[1:]
+            decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+            text = decoder.decode(data, final=False)
+            return text, file.tell() - len(decoder.getstate()[0])
+    except FileNotFoundError:
+        return '', 0
+
+
 def tail(path: Path, limit: int = TAIL_BYTES) -> str:
-    if not path.exists():
-        return ''
-    with path.open('rb') as file:
-        file.seek(max(0, path.stat().st_size - limit))
-        return file.read().decode(errors='replace')
+    return log_snapshot(path, limit)[0]
 
 
 def file_size(path: Path) -> int:
@@ -40,16 +56,28 @@ class LogReader:
     def read(self) -> str:
         parts = []
         while True:
-            size = file_size(self.path)
+            try:
+                stat = self.path.stat()
+            except FileNotFoundError:
+                self._reset()
+                break
+            if self._handle and not os.path.samestat(stat, os.fstat(self._handle.fileno())):
+                self._reset()
+            size = stat.st_size
             if size < self.offset:
                 self._reset()
                 continue
             if size <= self.offset:
                 break
             if self._handle is None:
-                self._handle = self.path.open('rb')
+                try:
+                    self._handle = self.path.open('rb')
+                except FileNotFoundError:
+                    break
             self._handle.seek(self.offset)
             data = self._handle.read(self.limit)
+            if not data:
+                break
             self.offset += len(data)
             parts.append(self._decoder.decode(data, final=False))
             if parts[-1]:
@@ -97,6 +125,8 @@ def artifacts(output: Path, limit: int = 300) -> list[str]:
                 result.append(str(path.relative_to(PROJECT_ROOT)))
             except ValueError:
                 result.append(str(path))
+            if len(result) >= limit:
+                break
     return result[:limit]
 
 

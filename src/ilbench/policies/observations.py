@@ -22,5 +22,8 @@ def policy_inputs(observation, config, aliases=None):
         frame = np.asarray(frame)
         if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[-1] != 3 or not frame.size:
             raise ValueError(f'{key} 需要 RGB uint8 图像')
-        batch[(aliases or {}).get(key, key)] = torch.from_numpy(frame.copy()).permute(2, 0, 1).float().div_(255)
+        # float() 创建独立张量，常规 RGB 帧无需另拷贝 uint8 缓冲。
+        if not frame.flags.writeable or any(stride < 0 for stride in frame.strides):
+            frame = frame.copy()
+        batch[(aliases or {}).get(key, key)] = torch.from_numpy(frame).permute(2, 0, 1).float().div_(255)
     return batch

@@ -1,4 +1,5 @@
 import json
+import operator
 import random
 
 from ..hub import disable, local_path
@@ -23,14 +24,46 @@ def dataset(c, episodes=None):
     return LeRobotDataset(c.dataset.repo_id, video_backend=video_backend(), **kw)
 
 
-def split(ds,c):
-    ids=sorted({int(x) for x in ds.hf_dataset['episode_index']})
+def validate_split(parts: dict, ids: set[int]) -> None:
+    """每个 episode 必须恰好属于一个分组，拒绝可与整数相等的布尔值和浮点数。"""
+    groups = ('train', 'val', 'test')
+    if not isinstance(parts, dict) or set(parts) != set(groups):
+        raise ValueError('invalid split manifest: 需要 train、val、test 三组')
+    seen = set()
+    for group in groups:
+        values = parts[group]
+        if not isinstance(values, list) or not values:
+            raise ValueError(f'invalid split manifest: {group} 应为非空列表')
+        for value in values:
+            if type(value) is not int or value < 0 or value in seen:
+                raise ValueError(f'invalid split manifest: {group} 包含非法或重复的 episode ID')
+            seen.add(value)
+    if seen != ids:
+        raise ValueError('invalid split manifest: episode ID 与数据集不一致')
+
+
+def split(ds, c) -> dict[str, list[int]]:
+    ids = set()
+    for value in ds.hf_dataset['episode_index']:
+        try:
+            episode = operator.index(value)
+        except TypeError as exc:
+            raise ValueError('episode_index 必须为非负整数') from exc
+        if episode < 0 or isinstance(value, bool) or str(getattr(value, 'dtype', '')) in ('bool', 'torch.bool'):
+            raise ValueError('episode_index 必须为非负整数')
+        ids.add(episode)
     if c.dataset.split_file:
-        parts=json.loads(local_path(c.dataset.split_file).read_text())
-        flat=[i for k in ('train','val','test') for i in parts[k]]
-        if sorted(flat)!=ids or any(not parts[k] for k in ('train','val','test')): raise ValueError('invalid split manifest')
+        try:
+            parts = json.loads(local_path(c.dataset.split_file).read_text())
+        except (OSError, ValueError) as exc:
+            raise ValueError('invalid split manifest: 无法读取数据划分文件') from exc
+        validate_split(parts, ids)
         return parts
-    random.Random(c.seed).shuffle(ids)
-    a=int(len(ids)*c.dataset.train_fraction); b=a+int(len(ids)*c.dataset.val_fraction)
-    if not 0<a<b<len(ids): raise ValueError('not enough episodes for split')
-    return dict(train=ids[:a],val=ids[a:b],test=ids[b:])
+
+    ordered = sorted(ids)
+    random.Random(c.seed).shuffle(ordered)
+    a = int(len(ids) * c.dataset.train_fraction)
+    b = a + int(len(ids) * c.dataset.val_fraction)
+    if not 0 < a < b < len(ids):
+        raise ValueError('not enough episodes for split')
+    return dict(train=ordered[:a], val=ordered[a:b], test=ordered[b:])
