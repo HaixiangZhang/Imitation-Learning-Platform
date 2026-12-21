@@ -36,6 +36,10 @@ export function useExperiment(action: Action) {
   ) {
     // 推理页同一页内有本地/远程两种任务，允许按次覆盖 action。
     const target = options.action ?? action
+    if ((target === 'train' || target === 'inference') && (!studio.selectedPolicy || studio.loading)) {
+      message.value = '请先选择策略并等待配置加载。'
+      return
+    }
     busy.value = true
     message.value = ''
     try {

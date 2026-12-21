@@ -19,6 +19,7 @@ class Runner:
     def __init__(self):
         self._active: dict[str, subprocess.Popen] = {}
         self._lock = threading.RLock()
+        self._cleanup = threading.Lock()
 
     def start(self, job: dict, folder: Path, on_exit, *, remote_token: str | None = None) -> None:
         with self._lock:
@@ -47,9 +48,14 @@ class Runner:
 
     def _wait(self, job: dict, process: subprocess.Popen, on_exit) -> None:
         code = process.wait()
-        with self._lock:
-            self._active.pop(job['id'], None)
-        on_exit(job, code)
+        # 即使主进程自行退出，也要先清理同会话内的后台进程。
+        self._terminate(job['id'], process, TERMINATE_TIMEOUT)
+        # 完成记录落盘前仍占用作业槽，防止删除后被回调重新创建。
+        try:
+            on_exit(job, code)
+        finally:
+            with self._lock:
+                self._active.pop(job['id'], None)
 
     def stop(self, ident: str, timeout: float = TERMINATE_TIMEOUT) -> None:
         with self._lock:
@@ -72,7 +78,14 @@ class Runner:
             return ident in self._active
 
     def _terminate(self, ident: str, process: subprocess.Popen, timeout: float) -> None:
-        if process.poll() is not None:
+        with self._cleanup:
+            with self._lock:
+                if self._active.get(ident) is not process:
+                    return
+            self._stop_group(ident, process, timeout)
+
+    def _stop_group(self, ident: str, process: subprocess.Popen, timeout: float) -> None:
+        if self._group_exited(process):
             logger.info('job %s already exited with code %s', ident, process.returncode)
             return
         self._signal(process, signal.SIGTERM)
@@ -96,7 +109,20 @@ class Runner:
     def _wait_exit(process: subprocess.Popen, timeout: float) -> bool:
         deadline = time.monotonic() + max(0.0, timeout)
         while time.monotonic() < deadline:
-            if process.poll() is not None:
+            if Runner._group_exited(process):
                 return True
             time.sleep(POLL_INTERVAL)
-        return process.poll() is not None
+        return Runner._group_exited(process)
+
+    @staticmethod
+    def _group_exited(process: subprocess.Popen) -> bool:
+        if process.poll() is None:
+            return False
+        # 父进程收到 TERM 后可能先退出，子进程仍在持有设备。
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        return False

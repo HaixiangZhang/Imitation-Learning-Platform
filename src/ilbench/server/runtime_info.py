@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from ..paths import PROJECT_ROOT
+from .accelerator import cuda_possible
 
 logger = logging.getLogger('ilbench.server.runtime')
 
@@ -124,7 +125,9 @@ def runtime_info(config=None) -> dict:
         'project_root': str(PROJECT_ROOT),
         'offline': offline,
         'packages': {name: _version(name) for name in PACKAGES},
-        'gpu': _cuda_info(),
+        'gpu': _cuda_info() if cuda_possible() else {
+            'available': False, 'devices': [], 'cuda': None, 'error': '',
+        },
         'serial_ports': _serial_ports(config),
         'cameras': _camera_entries(config),
         'config_error': config_error,

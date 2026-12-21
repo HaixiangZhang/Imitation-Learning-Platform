@@ -9,14 +9,14 @@ import { ApiError } from '../api/client'
 import { deleteRecordHistory, loadRecordSettings, saveRecordSettings, type RecordSettings } from '../api/record'
 import { preflightHardware } from '../api/cameras'
 import type { HardwareCheck } from '../api/types/camera'
-import AppIcon from '../components/AppIcon.vue'
 import CameraStream from '../components/CameraStream.vue'
 import CameraTestDialog from '../components/CameraTestDialog.vue'
 import ConfigForm from '../components/ConfigForm.vue'
 import RecordHistoryInput from '../components/RecordHistoryInput.vue'
+import FoldPanel from '../components/FoldPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useExperiment } from '../composables/useExperiment'
-import { errorMessage, formatValue } from '../lib/format'
+import { errorMessage } from '../lib/format'
 import { fieldTag, getByPath, tagText, useConfigForm, type FieldSpec } from '../lib/config'
 
 /** 常用参数：渲染在顶部操作区之后，顺序固定。 */
@@ -109,8 +109,8 @@ const closing = ref(false)
 const recording = computed(() => session.value?.status === 'running')
 const cameras = ref<string[]>([])
 const folded = ref(parametersFolded.value)
-function toggleParameters() {
-  folded.value = !folded.value
+function setParametersOpen(open: boolean) {
+  folded.value = !open
   parametersFolded.value = folded.value
 }
 watch(parametersFolded, value => { folded.value = value })
@@ -333,16 +333,12 @@ async function onCameraChanged() {
 
   <div class="wide-layout record-layout">
     <div class="record-main" :class="{ failed: session?.status === 'failed' }">
-    <section v-panel-size data-layout-id="record-parameters" class="panel parameters" :class="{ folded }">
-      <header class="panel-head">
-        <span class="panel-title">采集参数</span>
-        <span v-if="!recording" class="tag" data-kind="shared">{{ loading ? '正在读取…' : dirty ? '有未保存的修改' : '采集专用' }}</span>
-        <button type="button" class="icon-btn fold-toggle" :aria-expanded="!folded"
-          :aria-label="folded ? '展开参数' : '收起参数'" aria-controls="record-parameters" @click="toggleParameters">
-          <AppIcon name="chevron" />
-        </button>
-      </header>
-      <div v-show="!folded" id="record-parameters" class="panel-body">
+    <FoldPanel v-panel-size data-layout-id="record-parameters" class="parameters" title="采集参数"
+      :open="!folded" @update:open="setParametersOpen">
+      <template #actions>
+        <span v-if="!recording && (loading || dirty)" class="tag" data-kind="shared">{{ loading ? '正在读取…' : '有未保存的修改' }}</span>
+      </template>
+      <div class="panel-body">
         <div v-if="!recording" class="top-actions">
           <p v-if="session?.status === 'stopped'" class="note" role="status">
             采集已停止，请现场确认从臂失能状态。
@@ -450,7 +446,7 @@ async function onCameraChanged() {
           <ConfigForm :fields="savedDevices" :values="values" :disabled="locked" />
         </details>
       </div>
-    </section>
+    </FoldPanel>
 
     <RecordSession
       v-if="session && session.status !== 'stopped'" :key="session.id" :job="session"
@@ -484,42 +480,6 @@ async function onCameraChanged() {
           <p class="note stream-note">采集时显示录制画面，结束后自动恢复预览。手动关闭的相机保持关闭。</p>
         </div>
       </section>
-
-      <div class="aside-grid">
-        <section v-panel-size data-layout-id="record-dataset" class="panel">
-          <header class="panel-head"><span class="panel-title">数据集</span></header>
-          <div class="panel-body">
-            <div class="summary-list">
-              <div>
-                <span>repo_id</span>
-                <b class="mono">{{ formatValue(getByPath(studio.config, 'dataset.repo_id')) }}</b>
-              </div>
-              <div>
-                <span>root</span>
-                <b class="mono">{{ formatValue(datasetName ? 'data/recordings/' + datasetName : values['dataset.root']) }}</b>
-              </div>
-              <div>
-                <span>任务</span>
-                <b>{{ formatValue(values['task.instruction']) }}</b>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section v-panel-size data-layout-id="record-safety" class="panel">
-          <header class="panel-head"><span class="panel-title">现场检查</span></header>
-          <div class="panel-body">
-            <ul class="check-list">
-              <li>采集会连接真实机械臂并执行遥操作动作。</li>
-              <li>确认急停可用、工作区无人、速度限制已设置。</li>
-              <li>首次接臂先运行 <code>ilbench calibrate --side follower</code> 和 <code>--side leader</code>。</li>
-              <li>可用 <code>ilbench hardware-check</code> 只读检查串口和电机。</li>
-              <li>录制中可在本页控制夹爪、解除跟随或请求失能。</li>
-              <li>异常 episode 会被质量检查标记，不要静默补帧。</li>
-            </ul>
-          </div>
-        </section>
-      </div>
     </div>
   </div>
 
@@ -535,10 +495,7 @@ async function onCameraChanged() {
 <style scoped>
 .record-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .record-main.failed > .parameters { order: 1; }
-.parameters .panel-title { margin-right: auto; }
-.parameters { container: parameters / inline-size; }
-.parameters.folded { height: auto !important; resize: horizontal; }
-.parameters.folded .panel-head { border-bottom: 0; }
+.parameters:not(.is-collapsed) { container: parameters / inline-size; }
 .parameters :deep(.field) { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .parameters :deep(.field-label) { flex-wrap: wrap; }
 .parameters :deep(input), .parameters :deep(select), .parameters :deep(textarea) { min-width: 0; }
@@ -546,10 +503,7 @@ async function onCameraChanged() {
 .form-message { flex: 1 0 100%; overflow-wrap: anywhere; }
 .form-message:empty { display: none; }
 .form-actions .btn { flex: 1 1 auto; padding-inline: 10px; }
-.wide-aside { container: aside / inline-size; overflow-wrap: anywhere; }
-@container aside (max-width: 570px) {
-  .aside-grid { grid-template-columns: minmax(0, 1fr); }
-}
+.wide-aside { overflow-wrap: anywhere; }
 @container parameters (max-width: 540px) {
   .parameters :deep(.form-grid) { grid-template-columns: minmax(0, 1fr); }
   .panel-body { padding: 15px; }
@@ -558,6 +512,7 @@ async function onCameraChanged() {
   .form-actions .primary { flex-basis: 100%; }
 }
 @media (min-width: 1081px) {
+  .record-layout:has(.parameters.is-collapsed):not(:has(.record-main > :nth-child(2))) { grid-template-columns: max-content minmax(0, 1fr); }
   .record-layout { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1fr); }
 }
 
@@ -597,7 +552,7 @@ async function onCameraChanged() {
 .robot-warning {
   margin-bottom: 16px;
   padding: 9px 11px;
-  border: 1px solid #d9b9b0;
+  border: 1px solid var(--danger-line);
   border-radius: 7px;
   background: var(--danger-soft);
 }

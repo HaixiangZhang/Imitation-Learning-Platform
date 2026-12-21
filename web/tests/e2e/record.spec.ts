@@ -133,7 +133,7 @@ test('同页采集、监控、保持、确认回零和优先失能', async ({ pa
   await page.getByRole('button', { name: '开始采集' }).click()
   await expect(page.getByText('Recording episode 0')).toBeVisible()
   await expect(page).toHaveURL(/\/record$/)
-  await expect(page.getByRole('button', { name: '展开参数' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '展开采集参数' })).toBeVisible()
   await expect(page.getByRole('combobox', { name: '任务指令' })).toBeHidden()
   await expect(page.getByText(/暂时无法获取录制帧/)).toBeVisible()
   await expect.poll(() => frames).toBeGreaterThan(1)
@@ -235,8 +235,10 @@ test('历史删除可取消，持久更新且保留其他草稿', async ({ page 
 
 test('参数随时可折叠，快速失败保留终端和报错', async ({ page }) => {
   await mockRecord(page)
-  await page.getByRole('button', { name: '收起参数' }).click()
-  const expand = page.getByRole('button', { name: '展开参数' })
+  await expect(page.locator('[data-layout-id="record-dataset"], [data-layout-id="record-safety"]')).toHaveCount(0)
+  await page.getByRole('button', { name: '收起采集参数' }).click()
+  await expect(page.getByRole('button', { name: '开始采集' })).toBeHidden()
+  const expand = page.getByRole('button', { name: '展开采集参数' })
   await expand.click()
   const job = { id: 'fast', action: 'record', status: 'running', created: 1 }
   await page.route('**/api/hardware/preflight', r => r.fulfill({ json: { ok: true } }))

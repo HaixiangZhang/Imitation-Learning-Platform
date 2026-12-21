@@ -75,7 +75,10 @@ class Native(PolicyPlugin):
         from lerobot.configs.policies import PreTrainedConfig
         from lerobot.policies.factory import get_policy_class,make_pre_post_processors
         path=str(hub.local_path(c.inference.checkpoint))
-        cfg=PreTrainedConfig.from_pretrained(path); cfg.device=c.inference.device
+        cfg = PreTrainedConfig.from_pretrained(path)
+        if cfg.type != c.policy.native_type:
+            raise ValueError(f'checkpoint 策略类型 {cfg.type} 与 {c.policy.native_type} 不匹配')
+        cfg.device = c.inference.device
         model=get_policy_class(cfg.type).from_pretrained(path,config=cfg).to(cfg.device).eval()
         pre,post=make_pre_post_processors(cfg,pretrained_path=path,preprocessor_overrides={'device_processor':{'device':cfg.device}})
         class Runtime:

@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .. import __version__
+from .. import PROJECT_NAME, __version__
 from ..paths import PROJECT_ROOT
 from .api import (
     routes_cameras,
@@ -90,7 +90,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app(job_service: JobService | None = None) -> FastAPI:
-    app = FastAPI(title='Robot Learning Studio', version=__version__, lifespan=lifespan)
+    app = FastAPI(title=PROJECT_NAME, version=__version__, lifespan=lifespan)
     app.state.jobs = job_service or JobService()
 
     origins = [
@@ -182,7 +182,7 @@ def main():
     import uvicorn
 
     port = int(os.environ.get('STUDIO_PORT', '8765'))
-    print(f'Robot Learning Studio: http://127.0.0.1:{port}', flush=True)
+    print(f'{PROJECT_NAME} http://127.0.0.1:{port}', flush=True)
     uvicorn.run(app, host='127.0.0.1', port=port)
 
 

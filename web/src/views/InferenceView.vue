@@ -2,26 +2,27 @@
 import { computed, ref, watch } from 'vue'
 
 import { pingRemoteInference, predictRemote } from '../api/inference'
+import { api } from '../api/client'
+import { scanCheckpoints } from '../api/models'
+import FoldPanel from '../components/FoldPanel.vue'
+import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
+import RecordHistoryInput from '../components/RecordHistoryInput.vue'
 import CameraStream from '../components/CameraStream.vue'
 import CameraTestDialog from '../components/CameraTestDialog.vue'
 import ConfigForm from '../components/ConfigForm.vue'
 import PolicySelect from '../components/PolicySelect.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useExperiment } from '../composables/useExperiment'
-import { errorMessage, formatValue } from '../lib/format'
+import { errorMessage } from '../lib/format'
 import { getByPath, useConfigForm, type FieldSpec } from '../lib/config'
 
 type Mode = 'local' | 'remote'
 
 const localFields: FieldSpec[] = [
-  { key: 'dataset.repo_id', blank: true, label: '数据集 repo_id', placeholder: '填写数据集标识' },
-  { key: 'dataset.root', blank: true, label: '本地路径', placeholder: '填写本地目录' },
-  { key: 'dataset.split_file', blank: true, label: '固定划分文件', wide: true, placeholder: '可选' },
+  ...datasetFields,
   {
     key: 'inference.checkpoint', blank: true,
     label: 'Checkpoint 路径',
-    wide: true,
-    placeholder: 'BC 为 bc.pt，原生策略为 pretrained_model 目录',
   },
   { key: 'inference.device', label: '设备', type: 'select', options: ['cpu', 'cuda'] },
   { key: 'inference.max_steps', label: '最大测试帧数', type: 'number' },
@@ -37,11 +38,8 @@ const remoteFields: FieldSpec[] = [
   {
     key: 'remote.url', blank: true,
     label: '远端推理地址',
-    wide: true,
-    placeholder: 'http://127.0.0.1:9000/predict',
-    help: '填写策略服务的 /predict 地址。更改地址后请重新输入令牌。',
   },
-  { key: 'remote.token', label: '访问令牌', placeholder: '内置策略服务必填' },
+  { key: 'remote.token', blank: true, label: '访问令牌', placeholder: '内置策略服务必填' },
   { key: 'remote.timeout_s', label: '请求超时（秒）', type: 'number' },
   { key: 'inference.max_steps', label: '最大测试帧数', type: 'number' },
 ]
@@ -49,11 +47,110 @@ const remoteFields: FieldSpec[] = [
 const mode = ref<Mode>('local')
 const { studio, busy, message, validate, launch } = useExperiment('inference')
 const config = computed(() => studio.config)
+const parametersOpen = ref(true)
+const dataset = ref<InstanceType<typeof DatasetFields>>()
+const ready = computed(() => !studio.loading && studio.policies.length > 0)
+const tunnel = computed(() => `http://127.0.0.1:${getByPath(config.value, 'remote.server.port') ?? 9000}/predict`)
+
+// useConfigForm 切换策略时重置参数。保留用户已选的数据集及其划分，不跨策略复用权重。
+let previous: Record<string, unknown> = {}
+watch(config, (_, before) => {
+  if (before.dataset) previous = Object.fromEntries(datasetFields.map(({ key }) => [key, local.values[key]]))
+})
 const local = useConfigForm(localFields, config)
 const remote = useConfigForm(remoteFields, config)
 
+type History = { root?: string; repo_id?: string; split_file?: string; checkpoints?: Record<string, string>; urls?: string[]; url?: string }
+const history = ref<History>({})
+const saving = ref(false)
+const loaded = ref(false)
+const candidates = ref<string[]>([])
+const checkpoints = computed(() => {
+  const saved = history.value.checkpoints?.[studio.selectedPolicy]
+  return [...new Set(saved ? [saved, ...candidates.value] : candidates.value)]
+})
+const scanning = ref(false)
+let scanId = 0
+
+function restore(data: { paths: string[]; entries?: Record<string, { settings: object }>; inference?: History }) {
+  if (loaded.value) return
+  loaded.value = true
+  history.value = data.inference ?? {}
+  const saved = history.value.root
+  const root = saved ?? (history.value.repo_id ? undefined
+    : data.paths?.find(path => Object.keys(data.entries?.[path]?.settings ?? {}).length))
+  if (!local.values['dataset.root'] && !local.values['dataset.repo_id']) {
+    if (root && data.entries?.[root]) dataset.value?.select(root)
+    else if (saved !== undefined) {
+      local.values['dataset.root'] = saved
+      local.values['dataset.repo_id'] = history.value.repo_id ?? ''
+      local.values['dataset.split_file'] = history.value.split_file ?? ''
+      if (saved) message.value = '已恢复手填路径，当前没有有效检查记录。'
+    }
+  }
+  local.values['inference.checkpoint'] ||= history.value.checkpoints?.[studio.selectedPolicy] ?? ''
+  remote.values['remote.url'] ||= history.value.url ?? ''
+}
+
+watch([config, () => studio.selectedPolicy], () => {
+  Object.assign(local.values, previous)
+  previous = {}
+  local.values['inference.checkpoint'] = history.value.checkpoints?.[studio.selectedPolicy] ?? ''
+  if (!remote.values['remote.url']) remote.values['remote.url'] = history.value.url ?? ''
+  candidates.value = []
+  ++scanId
+  scanning.value = false
+})
+
+async function scan() {
+  const id = ++scanId
+  scanning.value = true
+  message.value = ''
+  try {
+    const result = await scanCheckpoints(studio.selectedPolicy)
+    if (id !== scanId) return
+    candidates.value = (result.candidates ?? []).filter(item => item.status === 'ok')
+      .map(item => item.path.replace(/\/train_config\.json$/, ''))
+    if (!candidates.value.length) message.value = '未找到可用权重，可手动填写路径。'
+  } catch (cause) {
+    if (id === scanId) message.value = errorMessage(cause)
+  } finally {
+    if (id === scanId) scanning.value = false
+  }
+}
+
+async function savePaths() {
+  const url = String(remote.values['remote.url'] ?? '').trim()
+  const root = String(local.values['dataset.root'] ?? '').trim()
+  const policy = studio.selectedPolicy
+  const checkpoint = String(local.values['inference.checkpoint'] ?? '').trim()
+  const isRemote = mode.value === 'remote'
+  saving.value = true
+  try {
+    if (isRemote) {
+      const parsed = new URL(url)
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash)
+        throw new Error('请仅保存 HTTP(S) 服务地址，凭据请单独填写。')
+      await api.post('/dataset/inference', { url }, { silent: true })
+      history.value.urls = [...new Set([url, ...(history.value.urls ?? [])])]
+      history.value.url = url
+    } else {
+      await api.post('/dataset/inference', {
+        root, policy, checkpoint, repo_id: local.values['dataset.repo_id'], split_file: local.values['dataset.split_file'],
+      }, { silent: true })
+      history.value.checkpoints = { ...history.value.checkpoints, [policy]: checkpoint }
+      history.value.root = root
+      dataset.value?.remember()
+    }
+    message.value = isRemote ? '已保存地址，令牌不会保存。' : '已保存本地路径。'
+  } catch (cause) {
+    message.value = '保存失败：' + errorMessage(cause)
+  } finally {
+    saving.value = false
+  }
+}
+
 const stream = ref<InstanceType<typeof CameraStream> | null>(null)
-const streamCount = ref(-1)
 const cameraTestOpen = ref(false)
 
 const pinging = ref(false)
@@ -64,16 +161,19 @@ const remoteError = ref('')
 
 const liveLocal = ref(false)
 const deviceMode = computed(() => mode.value === 'remote' || liveLocal.value)
-const visibleLocalFields = computed(() => liveLocal.value
-  ? localFields.filter(f => !f.key.startsWith('dataset.') && f.key !== 'inference.split')
-  : localFields)
+const visibleLocalFields = computed(() => localFields.filter(f =>
+  !f.key.startsWith('dataset.') && f.key !== 'inference.checkpoint' && (!liveLocal.value || f.key !== 'inference.split')))
 const executeArm = ref(false)
 const confirmSafety = ref(false)
-watch([mode, liveLocal, () => studio.policy], () => { executeArm.value = false })
-watch([mode, liveLocal, executeArm, () => studio.policy, local.values, remote.values], () => {
+watch([mode, liveLocal, () => studio.selectedPolicy], () => { executeArm.value = false })
+watch([mode, liveLocal, executeArm, () => studio.selectedPolicy, local.values, remote.values], () => {
   confirmSafety.value = false
 })
-watch(() => remote.values['remote.url'], () => { remote.values['remote.token'] = '' })
+watch(() => remote.values['remote.url'], () => {
+  remote.values['remote.token'] = ''
+  pingText.value = ''
+  predictText.value = ''
+})
 
 const isRealRobot = computed(() => executeArm.value && confirmSafety.value)
 
@@ -96,7 +196,8 @@ const defaultCameraFps = computed(() => {
 })
 
 function switchMode(next: Mode) {
-  if (busy.value) return
+  if (busy.value || saving.value) return
+  parametersOpen.value = true
   mode.value = next
   message.value = ''
   remoteError.value = ''
@@ -297,22 +398,42 @@ async function onCameraUnbound() {
   </PageHeader>
 
   <div class="wide-layout">
-    <section v-panel-size data-layout-id="parameters" class="panel">
-      <header class="panel-head">
-        <span class="panel-title">{{ mode === 'local' ? '推理参数' : '远程推理参数' }}</span>
-        <span class="tag" :data-kind="mode === 'local' ? 'tune' : 'shared'">
-          {{ mode === 'local' ? '可调参数' : '远端参数' }}
-        </span>
-      </header>
+    <FoldPanel v-panel-size data-layout-id="parameters" v-model:open="parametersOpen"
+      :title="mode === 'local' ? '推理参数' : '远程推理参数'">
       <div class="panel-body">
-        <template v-if="mode === 'local'">
+        <div v-show="mode === 'local'" class="paths">
           <label class="check-row local-source">
             <input v-model="liveLocal" type="checkbox" :disabled="busy" />
             <span>接入从臂和相机（默认只读）</span>
           </label>
+          <DatasetFields v-show="!liveLocal" ref="dataset" :values="local.values" :ready="ready"
+            :disabled="busy" hide-fractions @loaded="restore" />
+          <div class="field">
+            <div class="path-head">
+              <label class="field-label" for="inference.checkpoint">Checkpoint 路径</label>
+              <button class="btn ghost" type="button" :disabled="busy || studio.loading || !studio.selectedPolicy || scanning" @click="scan">
+                {{ scanning ? '扫描中…' : '扫描权重' }}
+              </button>
+            </div>
+            <RecordHistoryInput id="inference.checkpoint" label="Checkpoint 路径" read-only-list
+              v-model="local.values['inference.checkpoint']" :options="checkpoints" :disabled="busy || studio.loading || !studio.selectedPolicy"
+              :placeholder="studio.selectedPolicy ? 'bc.pt 或 pretrained_model 目录' : '请先选择策略'"
+              empty-text="暂无记录，可扫描权重或手动填写" />
+          </div>
           <ConfigForm :fields="visibleLocalFields" :values="local.values" :disabled="busy" />
-        </template>
-        <ConfigForm v-else :fields="remoteFields" :values="remote.values" :disabled="busy || predicting || pinging" />
+        </div>
+        <div v-if="mode === 'remote'" class="paths">
+          <div class="field">
+            <label class="field-label" for="remote.url">远端推理地址</label>
+            <RecordHistoryInput id="remote.url" label="远端推理地址" read-only-list
+              v-model="remote.values['remote.url']" :options="history.urls ?? []" :placeholder="tunnel"
+              :disabled="busy || predicting || pinging" />
+            <span class="field-hint">更改地址后请重新输入令牌。</span>
+          </div>
+          <ConfigForm :fields="remoteFields.slice(1)" :values="remote.values" :disabled="busy || predicting || pinging" />
+        </div>
+        <button type="button" class="btn save" :disabled="saving || busy || !loaded || (mode === 'local' && !studio.selectedPolicy)"
+          @click="savePaths">{{ mode === 'local' ? '保存路径' : '保存地址' }}</button>
           <div v-if="deviceMode" class="safety-line">
             <label class="check-row">
               <input v-model="executeArm" type="checkbox" :disabled="busy" />
@@ -327,9 +448,9 @@ async function onCameraUnbound() {
 
         <div v-if="mode === 'local'" class="form-actions">
           <span class="form-message">{{ message }}</span>
-          <button class="btn" type="button" :disabled="busy" @click="check">校验配置</button>
+          <button class="btn" type="button" :disabled="busy || studio.loading || !studio.selectedPolicy" @click="check">校验配置</button>
           <button class="btn" :class="isRealRobot ? 'danger' : 'primary'" type="button"
-            :disabled="busy || (liveLocal && executeArm && !confirmSafety)" @click="start">
+            :disabled="busy || studio.loading || !studio.selectedPolicy || (liveLocal && executeArm && !confirmSafety)" @click="start">
             {{ busy ? '正在提交…' : !liveLocal ? '开始离线回放' : isRealRobot ? '开始本地推理（真机）' : '开始本地推理（只读）' }}
           </button>
         </div>
@@ -366,10 +487,10 @@ async function onCameraUnbound() {
           </div>
         </template>
       </div>
-    </section>
+    </FoldPanel>
 
     <div class="wide-aside">
-      <section v-if="mode === 'remote' || streamCount !== 0" v-panel-size data-layout-id="stream" class="panel">
+      <section v-panel-size data-layout-id="stream" class="panel">
         <header class="panel-head">
           <span class="panel-title">实时画面</span>
           <div class="panel-tools">
@@ -380,7 +501,7 @@ async function onCameraUnbound() {
           </div>
         </header>
         <div class="panel-body">
-          <CameraStream ref="stream" @availability="streamCount = $event" />
+          <CameraStream ref="stream" :paused="busy || predicting || cameraTestOpen" />
           <p v-if="!cameraDevices.length" class="note stream-note">
             尚未配置相机。点击「测试相机」扫描设备并在弹窗中绑定，绑定结果会写入
             configs/camera 组。
@@ -389,40 +510,7 @@ async function onCameraUnbound() {
         </div>
       </section>
 
-      <div v-if="mode === 'local'" class="aside-grid">
-        <section v-panel-size data-layout-id="checkpoint" class="panel">
-          <header class="panel-head"><span class="panel-title">Checkpoint</span></header>
-          <div class="panel-body">
-            <div class="summary-list">
-              <div>
-                <span>当前路径</span>
-                <b class="mono">{{ formatValue(local.values['inference.checkpoint']) }}</b>
-              </div>
-              <div>
-                <span>策略</span>
-                <b class="mono">{{ studio.policy }}</b>
-              </div>
-            </div>
-            <p class="panel-note">
-              BC 使用训练输出的 <span class="inline-code">bc.pt</span>；ACT、SmolVLA 等原生策略使用
-              <span class="inline-code">pretrained_model</span> 目录。
-            </p>
-          </div>
-        </section>
-
-        <section v-panel-size data-layout-id="local-help" class="panel">
-          <header class="panel-head"><span class="panel-title">本地推理使用说明</span></header>
-          <div class="panel-body">
-            <ul class="check-list">
-              <li>选择训练时的策略和 checkpoint。默认回放数据集，计算 MSE 和延迟，不连接从臂。</li>
-              <li>勾选「接入从臂和相机」后，模型在本机处理实时关节和 RGB 图像。单相机自动匹配模型相机名，多相机需按名称绑定。先用少量帧只读演练，在运行记录查看 predictions.json。</li>
-              <li>确认动作顺序、单位、延迟及工作区安全后，勾选真机和现场确认。需要中止时在运行记录点「停止」。</li>
-            </ul>
-          </div>
-        </section>
-      </div>
-
-      <div v-else class="aside-grid">
+      <div v-if="mode === 'remote'" class="aside-grid">
         <section v-panel-size data-layout-id="remote" class="panel">
           <header class="panel-head"><span class="panel-title">部署到 GPU 电脑</span></header>
           <div class="panel-body deployment">
@@ -441,11 +529,11 @@ python -m ilbench.policy_server policy=bc inference.checkpoint=models/run/bc.pt 
             <details>
               <summary>2 · 从工作站连接</summary>
               <p>将 user@GPU_HOST 换成 GPU 电脑的 SSH 用户和地址，在本机执行并保持连接。</p>
-              <pre>ssh -N -L 127.0.0.1:9000:127.0.0.1:9000 user@GPU_HOST</pre>
+              <pre>python scripts/bind_remote.py user@GPU_HOST</pre>
               <p>在左侧填写以下地址和同一令牌，依次测试连接、单帧预测和只读推理。每台服务同时只运行一个推理作业。</p>
-              <pre>http://127.0.0.1:9000/predict</pre>
+              <pre>{{ tunnel }}</pre>
               <button class="btn" type="button" :disabled="busy || predicting || pinging"
-                @click="remote.values['remote.url'] = 'http://127.0.0.1:9000/predict'">填入隧道地址</button>
+                @click="remote.values['remote.url'] = tunnel">填入隧道地址</button>
             </details>
           </div>
         </section>
@@ -507,9 +595,9 @@ python -m ilbench.policy_server policy=bc inference.checkpoint=models/run/bc.pt 
   color: var(--ink);
 }
 
-.local-source {
-  margin-bottom: 16px;
-}
+.paths { display: grid; grid-template-columns: minmax(0, 1fr); gap: 15px; }
+.path-head { display: flex; align-items: center; justify-content: space-between; }
+.save { margin: 12px 0; }
 
 .safety-line .confirm-row {
   margin-top: 9px;

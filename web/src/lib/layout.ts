@@ -20,12 +20,33 @@ export function pageLayout(path: string) {
   return changes[path] ?? defaults.pages[path]
 }
 
+function applySize(el: HTMLElement, size?: Size) {
+  el.style.width = size?.width ? size.width + 'px' : ''
+  el.style.height = size?.height ? size.height + 'px' : ''
+}
+
 export const panelSize: Directive<HTMLElement> = {
   mounted(el) {
-    const size = pageLayout(location.pathname)?.panels[el.dataset.layoutId!]
-    if (size?.width) el.style.width = size.width + 'px'
-    if (size?.height) el.style.height = size.height + 'px'
+    applySize(el, pageLayout(location.pathname)?.panels[el.dataset.layoutId!])
   },
+}
+
+export function resetSidebar() {
+  sidebarWidth.value = defaults.width
+  sidebarCollapsed.value = defaults.collapsed
+}
+
+export function resetPage(path: string) {
+  delete changes[path]
+  const saved = defaults.pages[path]
+  if (path === '/train') {
+    tuningFolded.value = Boolean(saved?.folded)
+    tuningWidth.value = saved?.tuningWidth ?? undefined
+  }
+  if (path === '/record') parametersFolded.value = Boolean(saved?.folded)
+  document.querySelectorAll<HTMLElement>('.content .panel[data-layout-id]').forEach(el => {
+    applySize(el, saved?.panels[el.dataset.layoutId!])
+  })
 }
 
 // 在路由首次挂载前读取，避免迟到的响应覆盖已经拖动的尺寸。
@@ -36,8 +57,7 @@ export async function loadDefaults() {
   } catch {
     // 后端离线时使用打包进前端的源码布局。
   }
-  sidebarWidth.value = defaults.width
-  sidebarCollapsed.value = defaults.collapsed
+  resetSidebar()
   tuningWidth.value = defaults.pages['/train']?.tuningWidth ?? undefined
   tuningFolded.value = Boolean(defaults.pages['/train']?.folded)
   parametersFolded.value = Boolean(defaults.pages['/record']?.folded)

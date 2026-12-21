@@ -10,25 +10,17 @@ import time
 import uuid
 from pathlib import Path
 
+from ...commands import STUDIO_MODULES as MODULES
 from ...config import wrap
 from ...runtime.record_session import STOPPED, frame_path
 from ...hardware.dm_arm.homing import validate_hold_config
 from ...data.record import validate_record
-from ...paths import PROJECT_ROOT, resolve_path
-from ..jobs.logs import artifacts, file_size, metrics, read_result, tail
+from ...paths import PROJECT_ROOT, display_path, resolve_path
+from ..jobs.logs import artifacts, log_snapshot, metrics, read_result
 from ..jobs.metadata import launch_metadata
 from ..jobs.runner import Runner
 from ..jobs.store import JobStore
 from .config_service import resolve
-
-MODULES = {
-    'record': 'ilbench.data.record',
-    'inspect': 'ilbench.data.inspect',
-    'train': 'ilbench.train',
-    'inference': 'ilbench.inference',
-    'remote': 'ilbench.remote_inference',
-    'evaluate': 'ilbench.evaluate',
-}
 
 STATUSES = ('running', 'completed', 'failed', 'stopped', 'interrupted')
 
@@ -61,7 +53,8 @@ def build_command(action: str, policy: str = 'bc', overrides: dict | None = None
         _, args = resolve(policy, overrides)
         args.extend(inference_flags(action))
     argv = [sys.executable, '-u', '-m', MODULES[action], *args]
-    display = ' '.join(['ilbench', action, *(shlex.quote(arg) for arg in args)])
+    prefix = ['python', '-m', MODULES[action]] if action == 'remote' else ['ilbench', action]
+    display = shlex.join([*prefix, *args])
     return argv, display
 
 
@@ -84,13 +77,6 @@ def open_terminal(argv: list[str]) -> str:
         )
         return name
     raise ValueError('未找到可用终端，请安装 x-terminal-emulator、gnome-terminal、konsole 或 xterm。')
-
-
-def _relative(path: Path) -> str:
-    try:
-        return str(path.relative_to(PROJECT_ROOT))
-    except ValueError:
-        return str(path)
 
 
 class JobService:
@@ -158,20 +144,20 @@ class JobService:
         folder.mkdir(parents=True, exist_ok=True)
         output = folder / 'output'
         args = [arg for arg in args if not arg.startswith('logging.output=')]
-        args.append('logging.output=' + _relative(output))
+        args.append('logging.output=' + display_path(output))
         gripper = None
         if action == 'record':
             # 每个采集任务独立一个夹爪命令文件，Web 按钮写文件，驱动侧轮询执行。
             gripper_path = folder / 'gripper.txt'
             gripper_path.write_text('open\n')
-            gripper = _relative(gripper_path)
+            gripper = display_path(gripper_path)
             args = [
                 arg for arg in args if not arg.startswith('record.gripper_command_file=')
             ]
             args.append('record.gripper_command_file=' + gripper)
         if action == 'evaluate':
             # 保留 trials 位置参数，同时显式指定任务输出目录，避免多次评估互相覆盖 result.json。
-            args = [str(Path(trials).expanduser().resolve()), 'logging.output=' + _relative(output)]
+            args = [str(Path(trials).expanduser().resolve()), 'logging.output=' + display_path(output)]
 
         job = {
             'id': ident,
@@ -180,7 +166,7 @@ class JobService:
             'status': 'running',
             'created': time.time(),
             'command': [sys.executable, '-u', '-m', MODULES[action], *args],
-            'output': _relative(output),
+            'output': display_path(output),
             'gripper': gripper,
             **launch_metadata(action, args),
         }
@@ -346,12 +332,12 @@ class JobService:
         job = self.get(ident)
         folder = self.store.folder(ident)
         output = resolve_path(job['output'])
-        log_path = folder / 'console.log'
+        log, offset = log_snapshot(folder / 'console.log')
         return {
             'job': job,
-            'log': tail(log_path),
-            'log_size': file_size(log_path),
-            'metrics': metrics(output),
+            'log': log,
+            'log_size': offset,
+            'metrics': metrics(output, recent=job['status'] == 'running'),
             'artifacts': artifacts(output),
         }
 

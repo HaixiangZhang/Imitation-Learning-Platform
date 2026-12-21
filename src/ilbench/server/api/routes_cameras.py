@@ -27,22 +27,26 @@ def test(body: CameraTestRequest, jobs=Depends(get_jobs), stream: StreamService 
 
 
 @router.post('/cameras/bind')
-def bind(body: CameraBindRequest, stream: StreamService = Depends(get_stream)):
-    result = camera_service.bind(
-        body.name,
-        body.device,
-        body.width,
-        body.height,
-        body.fps,
-        group=body.group,
-        backend=body.backend,
-    )
-    stream.reload_cameras()
-    return result
+def bind(body: CameraBindRequest, jobs=Depends(get_jobs), stream: StreamService = Depends(get_stream)):
+    with hardware_lock:
+        require_idle_hardware(jobs)
+        result = camera_service.bind(
+            body.name,
+            body.device,
+            body.width,
+            body.height,
+            body.fps,
+            group=body.group,
+            backend=body.backend,
+        )
+        stream.reload_cameras()
+        return result
 
 
 @router.post('/cameras/unbind')
-def unbind(body: CameraUnbindRequest, stream: StreamService = Depends(get_stream)):
-    result = camera_service.unbind(body.name, group=body.group)
-    stream.reload_cameras()
-    return result
+def unbind(body: CameraUnbindRequest, jobs=Depends(get_jobs), stream: StreamService = Depends(get_stream)):
+    with hardware_lock:
+        require_idle_hardware(jobs)
+        result = camera_service.unbind(body.name, group=body.group)
+        stream.reload_cameras()
+        return result

@@ -4,16 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ilbench"
-version = "1.8.2"
+version = "1.8.6"
 description = "Local robot imitation learning studio built on LeRobot"
 requires-python = ">=3.10"
-dependencies = ["PyYAML>=6", "ruamel.yaml>=0.18", "numpy", "torch"]
+dependencies = ["PyYAML>=6", "ruamel.yaml>=0.18", "numpy"]
 
 [project.optional-dependencies]
-robot = ["lerobot", "av", "pyserial>=3.5,<4", "dynamixel-sdk>=3.7.31,<3.9"]
+robot = ["torch", "lerobot", "av", "pyserial>=3.5,<4", "dynamixel-sdk>=3.7.31,<3.9"]
 server = ["fastapi>=0.110", "uvicorn>=0.29"]
-inference = ["fastapi>=0.110", "uvicorn>=0.29", "Pillow>=10"]
-test = ["pytest", "httpx", "Pillow>=10"]
+inference = ["ilbench[server]", "torch", "Pillow>=10"]
+test = ["torch", "pytest", "httpx", "Pillow>=10"]
 
 [project.scripts]
 ilbench = "ilbench.cli.main:main"

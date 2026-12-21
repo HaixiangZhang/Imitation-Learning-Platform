@@ -14,10 +14,10 @@ import JobList from '../components/JobList.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useToast } from '../composables/useToast'
 import { errorMessage } from '../lib/format'
+import { logTail } from '../lib/logTail'
 import { useStudio } from '../stores/studio'
 
 const PAGE_SIZE = 20
-const LOG_LIMIT = 200_000
 
 const studio = useStudio()
 const route = useRoute()
@@ -27,7 +27,6 @@ const toast = useToast()
 const selectedId = ref(typeof route.query.id === 'string' ? route.query.id : '')
 const detail = ref<JobDetailData | null>(null)
 const jobResult = ref<JobResultEnvelope | null | undefined>(undefined)
-const streamedLog = ref('')
 const streaming = ref(false)
 const detailLoading = ref(false)
 
@@ -93,14 +92,13 @@ async function loadDetail() {
   try {
     const data = await api.get<JobDetailData>(`/detail?id=${encodeURIComponent(id)}`, { silent: true })
     if (!current()) return
-    detail.value = data
-    streamedLog.value = ''
+    detail.value = { ...data, log: logTail('', data.log ?? '') }
     if (data.job.status === 'running') {
       streaming.value = true
       // 完整文件的字节偏移与详情中截取的日志尾部长度不同。
       closeStream = openJobStream(id, data.log_size, {
         onChunk(chunk) {
-          if (current()) streamedLog.value = (streamedLog.value + chunk).slice(-LOG_LIMIT)
+          if (current() && detail.value) detail.value.log = logTail(detail.value.log, chunk)
         },
         onMetrics(points) {
           if (current() && detail.value) detail.value.metrics = points
@@ -216,7 +214,6 @@ async function setGripper(command: GripperCommand) {
 watch(selectedId, () => {
   ++detailVersion
   stopStream()
-  streamedLog.value = ''
   detail.value = null
   detailLoading.value = false
   jobResult.value = undefined
@@ -315,7 +312,6 @@ onUnmounted(() => {
       <JobDetail
         :detail="detail"
         :result="jobResult"
-        :streamed-log="streamedLog"
         :streaming="streaming"
         @stop="stopJob"
         @gripper="setGripper"

@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import ArmReturnControls from '../components/ArmReturnControls.vue'
-import AppIcon from '../components/AppIcon.vue'
+import DocReader from '../components/DocReader.vue'
+import FoldPanel from '../components/FoldPanel.vue'
 import TeleopSettings from '../components/TeleopSettings.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { listDocs, readDoc, saveDoc } from '../api/docs'
@@ -20,6 +21,10 @@ const studio = useStudio()
 
 /* ---------- 运行时 / 硬件信息 ---------- */
 
+const hardwareOpen = ref(true)
+const docsOpen = ref(false)
+const filesOpen = ref(false)
+const editing = ref(false)
 const runtimeOpen = ref(true)
 
 const runtime = computed(() => studio.runtime)
@@ -53,126 +58,38 @@ const offlineLabel = computed(() => {
 
 /* ---------- 快捷命令 ---------- */
 
-const groups = computed(() => [
+// 与 docs/ENVIRONMENT.md 保持一致。离线时也能查看命令，不执行文档内容。
+const groups = [
   {
-    label: 'Python 环境',
+    label: '环境与依赖',
     items: [
-      {
-        title: '检查解释器',
-        description: '查看当前 Python 路径和版本',
-        command: 'which python && python -V',
-      },
-      {
-        title: '检查关键依赖',
-        description: '验证 ilbench、lerobot、torch、fastapi 可导入',
-        command: `PYTHONPATH=src python -c "import ilbench, lerobot, torch, fastapi; print('依赖导入正常')"`,
-      },
-      {
-        title: '检查 pip 依赖',
-        description: '检查已安装包是否存在冲突',
-        command: 'python -m pip check',
-      },
-      {
-        title: '新建 conda 环境',
-        description: '创建名为 lerobot 的 Python 3.10 环境',
-        command: 'conda create -n lerobot python=3.10 -y',
-      },
-      {
-        title: '新建 venv 环境',
-        description: '在项目根目录创建 .venv 并激活',
-        command: 'python -m venv .venv && source .venv/bin/activate',
-      },
-      {
-        title: '安装项目依赖',
-        description: '以可编辑模式安装当前项目',
-        command: 'python -m pip install -e .',
-      },
+      { title: '创建 Conda 环境', command: 'conda create -n lerobot python=3.12 pip -y' },
+      { title: '激活环境', command: 'conda activate lerobot' },
+      { title: 'Studio 与测试', command: "python -m pip install -e '.[server,test]' packaging" },
+      { title: '采集与训练', command: "python -m pip install -e '.[robot]' 'lerobot[hardware,training]==0.6.0'" },
+      { title: 'SmolVLA', command: "python -m pip install 'lerobot[smolvla]==0.6.0'" },
+      { title: 'π0.5', command: "python -m pip install 'lerobot[pi]==0.6.0'" },
+      { title: '独立策略服务', command: "python -m pip install -e '.[inference]'" },
     ],
   },
   {
-    label: '硬件检查',
+    label: '前端与启动',
     items: [
-      {
-        title: '检查 USB 设备',
-        description: '列出 USB 总线上的设备',
-        command: 'lsusb',
-      },
-      {
-        title: '检查串口',
-        description: '查找 ttyUSB / ttyACM 设备节点',
-        command: 'ls -l /dev/ttyUSB* /dev/ttyACM* 2>/dev/null || echo "未发现串口设备"',
-      },
-      {
-        title: '检查摄像头',
-        description: '查找 /dev/video* 设备节点',
-        command: 'ls -l /dev/video* 2>/dev/null || echo "未发现摄像头设备"',
-      },
-      {
-        title: '检查 GPU',
-        description: '查看 NVIDIA 显卡和驱动状态',
-        command: 'nvidia-smi',
-      },
-      {
-        title: '测试主臂',
-        description: '只读打印主臂关节角度',
-        command: 'PYTHONPATH=src python tests/hardware/leader_probe.py',
-      },
-      {
-        title: '测试从臂',
-        description: '只读检查从臂电机在线与位置',
-        command: 'PYTHONPATH=src python tests/hardware/follower_probe.py',
-      },
-      {
-        title: '遥操作',
-        description: '只读主臂并显示拟下发动作，不连接从臂',
-        command: 'PYTHONPATH=src python tests/hardware/teleop_probe.py',
-      },
+      { title: '安装与构建', command: 'cd web && npm ci && npm run build && cd ..' },
+      { title: '启动 Studio', command: 'ilbench-studio' },
     ],
   },
   {
-    label: '模型与底模',
+    label: '检查当前环境',
     items: [
-      {
-        title: '检查模型目录',
-        description: `扫描当前策略 ${studio.policy} 的底模路径和完整性`,
-        command: `python -m ilbench.models policy=${studio.policy}`,
-      },
-      {
-        title: 'Hugging Face 下载 SmolVLA 底模',
-        description: '默认离线，需要联网时手动执行；写入 models/smolvla_base',
-        command:
-          'huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base',
-      },
-      {
-        title: 'ModelScope 下载（国内）',
-        description: '从 ModelScope 拉取同一底模，适合国内网络',
-        command:
-          'modelscope download --model lerobot/smolvla_base --local_dir models/smolvla_base',
-      },
-      {
-        title: '国内镜像下载',
-        description: '通过 hf-mirror.com 镜像下载 Hugging Face 底模',
-        command:
-          'HF_ENDPOINT=https://hf-mirror.com huggingface-cli download lerobot/smolvla_base --local-dir models/smolvla_base',
-      },
+      { title: '基础环境', command: 'python scripts/check_env.py' },
+      { title: '前端、采集与测试', command: 'python scripts/check_env.py --web --robot --test' },
+      { title: 'SmolVLA 检查', command: 'python scripts/check_env.py --policy smolvla' },
+      { title: '依赖冲突', command: 'python -m pip check' },
+      { title: 'GPU 支持', command: 'python -c "import torch; print(torch.__version__, torch.cuda.is_available())"' },
     ],
   },
-  {
-    label: '项目检查',
-    items: [
-      {
-        title: '运行测试',
-        description: '执行完整 pytest 测试集',
-        command: 'PYTHONPATH=src pytest -q',
-      },
-      {
-        title: '构建前端',
-        description: '检查前端类型并构建静态资源',
-        command: 'cd web && npm run build',
-      },
-    ],
-  },
-])
+]
 
 function execCopy(text: string): boolean {
   const area = document.createElement('textarea')
@@ -247,7 +164,7 @@ async function loadDocList() {
     docsError.value = errorMessage(cause)
     return
   }
-  if (!activeDoc.value && docFiles.value.length) void openDoc(docFiles.value[0].name)
+  if (!activeDoc.value && docFiles.value.length) void openDoc(docFiles.value.find(file => file.name === 'ENVIRONMENT.md')?.name ?? docFiles.value[0].name)
 }
 
 async function openDoc(name: string) {
@@ -255,6 +172,7 @@ async function openDoc(name: string) {
   docError.value = ''
   try {
     const doc = await readDoc(name)
+    editing.value = false
     activeDoc.value = doc.name
     docBase.value = doc.content
     draft.value = doc.content
@@ -269,6 +187,8 @@ async function openDoc(name: string) {
 }
 
 function selectDoc(name: string) {
+  if (docLoading.value || docSaving.value || !docFiles.value.some(file => file.name === name)) return
+  docsOpen.value = true
   if (name === activeDoc.value) return
   if (!activeDoc.value || !docDirty.value) {
     void openDoc(name)
@@ -545,75 +465,82 @@ onBeforeUnmount(() => {
     </template>
   </PageHeader>
 
-  <section v-panel-size data-layout-id="runtime" class="panel runtime-panel">
-    <header class="panel-head">
-      <span class="panel-title">运行时 / 硬件信息</span>
-      <div class="runtime-head-actions">
-        <button
-          class="icon-btn fold-toggle" type="button" :aria-expanded="runtimeOpen"
-          :aria-label="runtimeOpen ? '收起硬件信息' : '展开硬件信息'"
-          @click="runtimeOpen = !runtimeOpen"
-        >
-          <AppIcon name="chevron" />
+  <div class="setup-shelf">
+    <FoldPanel v-model:open="runtimeOpen" title="环境检查" v-panel-size data-layout-id="runtime">
+      <template #actions>
+        <button class="btn ghost" type="button" :disabled="studio.runtimeStatus === 'loading'" @click="studio.loadRuntime('scan')">
+          {{ studio.runtimeStatus === 'loading' ? '读取中…' : '手动扫描' }}
         </button>
-        <span class="mono muted">GET /api/runtime</span>
-        <button
-          class="btn ghost"
-          type="button"
-          :disabled="studio.runtimeStatus === 'loading'"
-          @click="studio.loadRuntime()"
-        >
-          {{ studio.runtimeStatus === 'loading' ? '读取中…' : '刷新' }}
-        </button>
-      </div>
-    </header>
-    <div v-if="runtimeOpen" class="panel-body">
-      <p v-if="studio.runtimeStatus === 'unavailable'" class="note">
-        {{ studio.runtimeError }}，运行时信息暂不可用。下方快捷命令可直接复制到终端执行。
-      </p>
-      <p v-else-if="studio.runtimeStatus === 'error'" class="note error-text">
-        读取运行时信息失败：{{ studio.runtimeError }}
-      </p>
-      <p v-else-if="!runtime" class="note">正在读取服务端运行时信息…</p>
-      <div v-else class="runtime-body">
-        <div class="runtime-facts">
-          <div class="fact">
-            <span class="fact-label">解释器</span>
-            <b class="fact-value mono">{{ interpreter }}</b>
+      </template>
+      <div class="panel-body">
+        <p v-if="studio.runtimeStatus === 'unavailable'" class="note">
+          {{ studio.runtimeError }}，运行时信息暂不可用。下方快捷命令可直接复制到终端执行。
+        </p>
+        <p v-else-if="studio.runtimeStatus === 'error'" class="note error-text">
+          读取运行时信息失败：{{ studio.runtimeError }}
+        </p>
+        <p v-else-if="!runtime" class="note">正在读取服务端运行时信息…</p>
+        <div v-else class="runtime-body">
+          <div class="runtime-facts">
+            <div class="fact">
+              <span class="fact-label">解释器</span>
+              <b class="fact-value mono">{{ interpreter }}</b>
+            </div>
+            <div class="fact">
+              <span class="fact-label">Python 版本</span>
+              <b class="fact-value mono">{{ pythonVersion }}</b>
+            </div>
+            <div class="fact">
+              <span class="fact-label">项目根</span>
+              <b class="fact-value mono">{{ runtime.project_root || '—' }}</b>
+            </div>
+            <div class="fact">
+              <span class="fact-label">离线模式</span>
+              <b class="fact-value">{{ offlineLabel }}</b>
+            </div>
           </div>
-          <div class="fact">
-            <span class="fact-label">Python 版本</span>
-            <b class="fact-value mono">{{ pythonVersion }}</b>
+          <div class="runtime-group">
+            <span class="group-label">当前绑定</span>
+            <div v-if="runtime.binding" class="fact-value">
+              {{ runtime.binding.kind }} · {{ runtime.binding.prefix }}
+              <span v-if="!runtime.binding.matches" class="error-text">与当前解释器不一致</span>
+            </div>
+            <span v-else class="note">未绑定，请用 Conda 或 venv 启动 Studio。</span>
+            <button v-if="!runtime.binding?.matches" class="btn ghost" type="button" :disabled="studio.runtimeStatus === 'loading'"
+              @click="studio.loadRuntime('bind')">绑定当前环境</button>
           </div>
-          <div class="fact">
-            <span class="fact-label">项目根</span>
-            <b class="fact-value mono">{{ runtime.project_root || '—' }}</b>
+          <div v-if="runtime.checks" class="runtime-group">
+            <span class="group-label" role="status">{{ runtime.checks.ok ? '环境检查通过' : '环境有待处理项' }}</span>
+            <pre class="check-log">{{ runtime.checks.lines.join('\n') }}</pre>
           </div>
-          <div class="fact">
-            <span class="fact-label">离线模式</span>
-            <b class="fact-value">{{ offlineLabel }}</b>
-          </div>
-          <div class="fact wide">
-            <span class="fact-label">GPU</span>
-            <b class="fact-value">{{ gpuSummary }}</b>
+          <div class="runtime-group">
+            <span class="group-label">关键包</span>
+            <div v-if="packages.length" class="chips">
+              <span
+                v-for="item in packages"
+                :key="item.name"
+                class="chip"
+                :data-ok="item.installed !== false"
+              >
+                {{ item.name }}
+                <template v-if="item.version">{{ item.version }}</template>
+                <template v-else>未安装</template>
+              </span>
+            </div>
+            <span v-else class="note">服务端未返回包信息</span>
           </div>
         </div>
+      </div>
+    </FoldPanel>
 
-        <div class="runtime-group">
-          <span class="group-label">关键包</span>
-          <div v-if="packages.length" class="chips">
-            <span
-              v-for="item in packages"
-              :key="item.name"
-              class="chip"
-              :data-ok="item.installed !== false"
-            >
-              {{ item.name }}
-              <template v-if="item.version">{{ item.version }}</template>
-              <template v-else>未安装</template>
-            </span>
-          </div>
-          <span v-else class="note">服务端未返回包信息</span>
+    <FoldPanel v-model:open="hardwareOpen" title="硬件信息" v-panel-size data-layout-id="hardware">
+      <div class="panel-body runtime-body">
+        <span class="note">串口与相机为可选设备，仅在连接真机时需要。</span>
+        <span v-if="runtime?.checked_at" class="note">上次扫描 {{ new Date(runtime.checked_at).toLocaleString() }}</span>
+        <span v-if="!runtime" class="note">{{ studio.runtimeError || '读取中…' }}</span>
+        <div class="fact">
+          <span class="fact-label">GPU</span>
+          <b class="fact-value">{{ gpuSummary }}</b>
         </div>
 
         <div class="runtime-group">
@@ -650,19 +577,9 @@ onBeforeUnmount(() => {
           <span v-else class="note">未发现相机设备</span>
         </div>
       </div>
-    </div>
-  </section>
+    </FoldPanel>
 
-  <div class="setup-layout">
-    <section v-panel-size data-layout-id="docs" class="panel doc-panel">
-      <header class="panel-head">
-        <span class="panel-title">文档</span>
-        <span class="mono muted">
-          {{ docFiles.length ? `docs/ · ${docFiles.length} 个文档` : 'docs/' }}
-        </span>
-      </header>
-
-      <div class="doc-layout">
+    <FoldPanel v-model:open="filesOpen" title="文件列表" class="files-panel" v-panel-size data-layout-id="doc-files">
         <aside class="doc-list">
           <p v-if="docsStatus === 'loading' && !docFiles.length" class="note">正在读取 docs/…</p>
           <div v-else-if="docsStatus === 'error'" class="doc-empty">
@@ -678,6 +595,7 @@ onBeforeUnmount(() => {
             v-for="file in docFiles"
             :key="file.name"
             class="doc-item"
+            :disabled="docLoading || docSaving"
             :class="{ active: file.name === activeDoc }"
             type="button"
             @click="selectDoc(file.name)"
@@ -686,6 +604,8 @@ onBeforeUnmount(() => {
             <span class="doc-meta mono">{{ formatBytes(file.size) }}</span>
           </button>
         </aside>
+    </FoldPanel>
+    <FoldPanel v-model:open="docsOpen" :title="docDirty ? '文档 · 已修改' : '文档'" v-panel-size data-layout-id="docs" class="doc-panel">
 
         <div class="doc-editor">
           <div class="doc-toolbar">
@@ -694,15 +614,18 @@ onBeforeUnmount(() => {
               <span v-if="docDirty" class="tag" data-kind="policy">已修改</span>
             </span>
             <div class="doc-toolbar-actions">
+              <button class="btn ghost" type="button" :disabled="!activeDoc || docLoading || docSaving" @click="editing = !editing">
+                {{ editing ? '阅读' : '编辑' }}
+              </button>
               <button
                 class="btn ghost"
                 type="button"
-                :disabled="!activeDoc || docLoading"
+                :disabled="!activeDoc || docLoading || docSaving"
                 @click="requestReload"
               >
                 重新加载
               </button>
-              <button class="btn primary" type="button" :disabled="!canSave" @click="saveDocFile">
+              <button v-if="editing || docDirty" class="btn primary" type="button" :disabled="!canSave" @click="saveDocFile">
                 {{ docSaving ? '保存中…' : '保存' }}
               </button>
             </div>
@@ -732,18 +655,19 @@ onBeforeUnmount(() => {
             已备份到 <b class="mono">{{ savedBackup }}</b>
           </p>
 
-          <textarea
+          <DocReader v-if="!editing" :key="activeDoc" :source="draft" @follow="selectDoc" />
+          <textarea v-else
             v-model="draft"
             class="doc-textarea"
             spellcheck="false"
-            :disabled="!activeDoc || docLoading"
+            :disabled="!activeDoc || docLoading || docSaving"
             :placeholder="activeDoc ? '编辑 Markdown 内容' : '选择左侧文档后在这里编辑'"
           ></textarea>
         </div>
-      </div>
-    </section>
+    </FoldPanel>
+  </div>
 
-    <aside class="wide-aside">
+  <div class="setup-layout">
       <section ref="teleopPanelEl" v-panel-size data-layout-id="teleop" class="panel teleop-panel" tabindex="0">
         <header class="panel-head">
           <span class="panel-title">遥操作</span>
@@ -944,17 +868,14 @@ onBeforeUnmount(() => {
               :title="item.command"
               @click="copyCommand(item)"
             >
-              <span class="quick-hint">点击复制</span>
               <span class="quick-info">
                 <span class="quick-title">{{ item.title }}</span>
-                <span class="quick-desc">{{ item.description }}</span>
                 <code class="quick-code">{{ item.command }}</code>
               </span>
             </button>
           </div>
         </div>
       </section>
-    </aside>
   </div>
 </template>
 
@@ -963,22 +884,28 @@ onBeforeUnmount(() => {
 .follow-metrics summary { cursor: pointer; }
 .follow-metrics table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
 .follow-metrics th { text-align: right; }
-.runtime-panel {
-  margin-bottom: 20px;
-}
-
-.runtime-head-actions {
+.setup-shelf {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: start;
+  margin-bottom: 16px;
 }
-
-.runtime-head-actions .btn {
-  min-height: 28px;
-  padding: 5px 10px;
-  font-size: 11.5px;
+.setup-shelf:has(.is-collapsed):has(.fold-panel:not(.is-collapsed))::before,
+.setup-shelf:has([data-layout-id="runtime"]:not(.is-collapsed), [data-layout-id="hardware"]:not(.is-collapsed)):has(.doc-panel:not(.is-collapsed))::after {
+  content: ''; flex-basis: 100%; height: 0; margin-top: -12px;
 }
-
+.setup-shelf::after { order: 1; }
+.setup-shelf :is(.files-panel, .doc-panel):not(.is-collapsed) { order: 2; }
+.setup-shelf .fold-panel:not(.is-collapsed) { flex: 1 1 min(360px, 100%); }
+.setup-shelf .files-panel:not(.is-collapsed) { flex: 0 1 220px; }
+.setup-shelf .doc-panel:not(.is-collapsed) { flex-basis: min(640px, 100%); }
+.setup-shelf .fold-panel[style*="width:"]:not(.is-collapsed) { flex: 0 1 auto; }
+.setup-shelf .is-collapsed { order: -1; }
+.check-log { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-mono); }
+.runtime-group, .runtime-body { min-width: 0; }
+.runtime-group .btn { justify-self: start; }
+.doc-toolbar, .doc-toolbar-actions { flex-wrap: wrap; }
 .runtime-body {
   display: grid;
   gap: 16px;
@@ -1050,7 +977,7 @@ onBeforeUnmount(() => {
 }
 
 .chip[data-ok='false'] {
-  border-color: #d9b9b0;
+  border-color: var(--danger-line);
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -1063,12 +990,6 @@ onBeforeUnmount(() => {
 }
 
 /* 文档 */
-
-.doc-layout {
-  display: grid;
-  grid-template-columns: 196px minmax(0, 1fr);
-  min-height: 560px;
-}
 
 .doc-list {
   display: grid;
@@ -1179,7 +1100,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   padding: 9px 12px;
-  border: 1px solid #d9b9b0;
+  border: 1px solid var(--danger-line);
   border-radius: var(--radius-sm);
   background: var(--danger-soft);
   color: var(--ink-soft);
@@ -1370,15 +1291,6 @@ onBeforeUnmount(() => {
   background: var(--bone-deep);
 }
 
-.quick-hint {
-  position: absolute;
-  top: 9px;
-  right: 10px;
-  color: var(--muted);
-  font-size: 10px;
-  opacity: 0.6;
-}
-
 .quick-info {
   display: grid;
   gap: 3px;
@@ -1386,15 +1298,8 @@ onBeforeUnmount(() => {
 }
 
 .quick-title {
-  padding-right: 56px;
   font-size: 12.5px;
   font-weight: 580;
-}
-
-.quick-desc {
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.5;
 }
 
 .quick-code {
@@ -1407,7 +1312,8 @@ onBeforeUnmount(() => {
   color: var(--ink-soft);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .quick-item:hover .quick-code {
@@ -1416,10 +1322,6 @@ onBeforeUnmount(() => {
 
 @media (max-width: 1080px) {
   .setup-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .doc-layout {
     grid-template-columns: 1fr;
   }
 

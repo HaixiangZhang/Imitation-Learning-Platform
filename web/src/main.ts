@@ -2,7 +2,6 @@ import { panelSize } from './lib/layout'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 
-import '@fontsource-variable/fraunces'
 import '@fontsource-variable/inter'
 
 import App from './App.vue'

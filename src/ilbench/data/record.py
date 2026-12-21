@@ -270,7 +270,7 @@ def post_record(c, extra: dict) -> int:
         result.artifact('quality', output / 'quality.json'),
         result.artifact('manifest', output / 'manifest.json'),
     ]
-    if (output / 'split.json').is_file():
+    if found['split'] is not None and (output / 'split.json').is_file():
         artifacts.append(result.artifact('split', output / 'split.json'))
     result.write(
         c,

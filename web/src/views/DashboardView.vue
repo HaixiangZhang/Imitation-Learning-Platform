@@ -67,7 +67,7 @@ onMounted(() => {
 <template>
   <PageHeader
     title="工作台"
-    description="从数据采集到策略评估，把一次机器人实验完整地跑下来。"
+    description="机器人模仿学习实验平台 · 查看数据集、模型权重和实验进度。"
   >
     <template #actions>
       <RouterLink to="/jobs" class="btn ghost">运行记录</RouterLink>

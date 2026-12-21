@@ -88,6 +88,8 @@ def command(body: CommandRequest):
 
 @router.post('/terminal')
 def terminal(body: CommandRequest):
+    if body.action in ('record', 'remote'):
+        raise ValueError('设备任务必须通过作业入口启动并检查占用，不能从外部终端启动')
     argv, display = build_command(body.action, body.policy, body.overrides, body.trials)
     return {'ok': True, 'terminal': open_terminal(argv), 'display': display}
 

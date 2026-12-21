@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 
 import type { ConfigImpact, ConfigParam } from '../api/types/config'
@@ -7,7 +7,6 @@ import AppIcon from '../components/AppIcon.vue'
 import ConfigTree from '../components/ConfigTree.vue'
 import FileTabs from '../components/FileTabs.vue'
 import PageHeader from '../components/PageHeader.vue'
-import YamlEditor from '../components/YamlEditor.vue'
 import { useConfigEditor } from '../composables/useConfigEditor'
 import { diffLines } from '../lib/config'
 
@@ -15,6 +14,7 @@ const {
   policy,
   policies,
   policyErrors,
+  variants,
   params,
   activePath,
   activeFile,
@@ -43,7 +43,25 @@ const {
   reload,
 } = useConfigEditor()
 
-const yaml = ref<InstanceType<typeof YamlEditor>>()
+// 并行读取工作区与编辑器，参数树不必等待 CodeMirror 下载及解析。
+type Editor = typeof import('../components/YamlEditor.vue')['default']
+const YamlEditor = shallowRef<Editor>()
+const yaml = ref<InstanceType<Editor>>()
+const editorFailed = ref(false)
+
+async function loadEditor() {
+  try {
+    YamlEditor.value = (await import('../components/YamlEditor.vue')).default
+  } catch {
+    editorFailed.value = true
+  }
+}
+
+watch(yaml, (editor) => {
+  const param = params.value.find(item => item.path === selectedPath.value)
+  if (editor && param?.file === activePath.value) editor.revealLine(param.line)
+}, { flush: 'post' })
+
 const dirtySet = computed(() => new Set(dirty.value.map((file) => file.path)))
 
 const impacts = ref<ConfigImpact[]>([])
@@ -85,6 +103,14 @@ async function onPolicy(event: Event) {
   const target = event.target as HTMLSelectElement
   await setPolicy(target.value)
   target.value = policy.value
+}
+
+async function openVariant(target: string, path: string) {
+  if (loading.value || saving.value) return
+  await setPolicy(target)
+  if (policy.value !== target) return
+  const param = params.value.find(item => item.path === path)
+  if (param) await choose(param)
 }
 
 async function requestSave() {
@@ -161,6 +187,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', onBeforeUnload)
   load()
+  void loadEditor()
 })
 
 onBeforeUnmount(() => {
@@ -172,12 +199,13 @@ onBeforeUnmount(() => {
 <template>
   <PageHeader
     title="配置中心"
-    description="左侧参数树与右侧 YAML 源码双向联动。保存会直接改写 configs/ 下的文件，并自动备份到 var/config-backups。"
+    description="展开参数组或对比策略差异。保存前自动备份原文件。"
   >
     <template #actions>
       <label class="policy-pick">
         <span>策略</span>
         <select :value="policy" :disabled="loading || saving" @change="onPolicy">
+          <option disabled value="">请选择策略</option>
           <option v-for="name in policies" :key="name" :value="name">{{ name }}</option>
         </select>
       </label>
@@ -212,7 +240,11 @@ onBeforeUnmount(() => {
       <div class="tree-body">
         <ConfigTree
           v-if="params.length"
+          :key="policy"
           :params="params"
+          :policy="policy"
+          :variants="variants"
+          @variant="openVariant"
           :selected="selectedPath"
           :changed="modified"
           @select="choose"
@@ -236,13 +268,17 @@ onBeforeUnmount(() => {
       />
       <div class="editor-body">
         <YamlEditor
-          v-if="activeFile"
+          v-if="activeFile && YamlEditor"
           ref="yaml"
           :model-value="activeFile.content"
           :path="activeFile.path"
           @update:model-value="setContent(activeFile.path, $event)"
           @cursor="onCursor"
         />
+        <div v-else-if="activeFile" class="empty" role="status">
+          <span v-if="editorFailed">编辑器加载失败。请保存参数修改后刷新页面。</span>
+          <span v-else>正在加载 YAML 编辑器…</span>
+        </div>
         <div v-else class="empty">
           <strong>未打开文件</strong>
           <span>从左侧点击任意参数定位源码</span>
@@ -479,7 +515,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(30, 29, 26, 0.34);
+  background: color-mix(in srgb, var(--ink) 34%, transparent);
   backdrop-filter: blur(2px);
 }
 

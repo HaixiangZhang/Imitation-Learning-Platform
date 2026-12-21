@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import ConfigForm from '../components/ConfigForm.vue'
+import FoldPanel from '../components/FoldPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PolicySelect from '../components/PolicySelect.vue'
 import TrainPath from '../components/TrainPath.vue'
@@ -18,6 +19,8 @@ import { useToast } from '../composables/useToast'
 import { errorMessage } from '../lib/format'
 import { getByPath, useConfigForm, type FieldSpec } from '../lib/config'
 
+const parametersOpen = ref(true)
+const adviceOpen = ref(true)
 const datasetPanel = ref<InstanceType<typeof DatasetFields>>()
 const tuningFields: FieldSpec[] = [
   { key: 'train.steps', label: '训练步数', type: 'number' },
@@ -37,9 +40,9 @@ const toast = useToast()
 const route = useRoute()
 const applying = ref(false)
 const { values, collect } = useConfigForm(fields, computed(() => studio.config))
-const ready = computed(() => Boolean(studio.config.train) &&
+const ready = computed(() => Boolean(studio.selectedPolicy && studio.config.train) &&
   (!studio.config.policy?.name || studio.config.policy.name === studio.policy))
-const locked = computed(() => busy.value || applying.value || !ready.value)
+const locked = computed(() => studio.loading || busy.value || applying.value || !ready.value)
 const resuming = computed(() => studio.policy !== 'bc' && !!String(values['train.resume']).trim())
 const recommendationInputs = computed(() => ({
   policy: studio.policy,
@@ -221,9 +224,13 @@ async function refreshCommand(changes: Record<string, unknown>) {
   }
 }
 
-watch(() => studio.policy, () => {
+watch(() => studio.selectedPolicy, selection => {
   modelScan.value = null
   message.value = ''
+  if (!selection) {
+    checkpoints.value = []
+    return
+  }
   void scanModel()
   void loadCheckpoints()
 }, { immediate: true })
@@ -315,23 +322,19 @@ function closeBrowser() {
 <template>
   <PageHeader
     title="模型训练"
-    description="用同一份数据划分训练策略。先跑少量步数验证链路，再开始正式训练。"
+    description="先选择策略。划分比例沿用数据集检查中的设置，指定固定划分文件时优先使用该文件。"
   >
     <template #actions>
       <PolicySelect />
-      <button v-if="tuningFolded" type="button" class="btn" @click="tuningFolded = false">展开训练调参</button>
       <RouterLink to="/jobs" class="btn ghost">运行记录</RouterLink>
     </template>
   </PageHeader>
 
   <div class="wide-layout train-layout">
-    <section v-panel-size data-layout-id="parameters" class="panel">
-      <header class="panel-head">
-        <span class="panel-title">数据集与底模</span>
-      </header>
+    <FoldPanel v-panel-size data-layout-id="parameters" title="数据集与底模" v-model:open="parametersOpen">
       <div class="panel-body">
         <div class="training-fields">
-          <DatasetFields ref="datasetPanel" :values="values" :disabled="locked" :ready="ready" />
+          <DatasetFields hide-fractions ref="datasetPanel" :values="values" :disabled="locked" :ready="ready" />
           <TrainPath :key="studio.policy + '-base'" id="policy.pretrained" v-model="values['policy.pretrained']" label="底模路径"
             placeholder="models/ 下的本地目录" :policy="studio.policy" :expected="modelScan?.expected" :models-dir="modelScan?.models_dir" :candidates="modelScan?.candidates ?? []"
             :scanning="modelScanning" :disabled="locked" :error="modelScanError" @scan="scanModel" @saved="adviceVersion++; scanModel()" />
@@ -347,15 +350,11 @@ function closeBrowser() {
           </button>
         </div>
       </div>
-    </section>
+    </FoldPanel>
 
     <div ref="workspace" class="train-workspace" :class="{ folded: tuningFolded }"
       :style="{ '--tuning-width': tuningWidth ? tuningWidth + 'px' : undefined }">
-      <section v-show="!tuningFolded" v-panel-size data-layout-id="tuning" class="panel">
-        <header class="panel-head">
-          <span class="panel-title">训练调参</span>
-          <button type="button" class="btn ghost" @click="tuningFolded = true">收至顶部</button>
-        </header>
+      <FoldPanel v-panel-size data-layout-id="tuning" title="训练调参" :open="!tuningFolded" @update:open="tuningFolded = !$event">
         <div class="panel-body">
           <div class="training-fields">
             <ConfigForm :fields="tuningFields" :values="values" :disabled="locked" />
@@ -373,20 +372,19 @@ function closeBrowser() {
             </span>
           </label>
         </div>
-      </section>
+      </FoldPanel>
       <ColumnGrip v-if="!tuningFolded" label="调整调参与建议栏宽度" :width="currentWidth"
         :resize="resizeTuning" @reset="resizeTuning()" />
       <div class="wide-aside">
-        <section v-panel-size data-layout-id="config" class="panel">
-          <header class="panel-head">
-            <span class="panel-title">训练参数建议</span>
+        <FoldPanel v-panel-size data-layout-id="config" title="训练参数建议" v-model:open="adviceOpen">
+          <template #actions>
             <button class="btn ghost" type="button" :disabled="locked || resuming" @click="adviceVersion++">重新估算</button>
-          </header>
+          </template>
           <div class="panel-body">
             <TrainRecommendation v-if="ready" :key="adviceVersion" :inputs="recommendationInputs" :fields="tuningFields"
               :disabled="locked" :resuming="resuming" @apply="applyRecommendation" />
           </div>
-        </section>
+        </FoldPanel>
 
         <section v-panel-size data-layout-id="command" class="panel command-panel">
           <header class="panel-head">
@@ -424,7 +422,7 @@ function closeBrowser() {
 .train-workspace .panel-head { flex-wrap: wrap; }
 .train-workspace > .column-grip { left: -14px; }
 @container main (min-width: 960px) {
-  .wide-layout.train-layout:not(:has(.folded)) {
+  .wide-layout.train-layout:not(:has(.folded, .is-collapsed[data-layout-id="parameters"])) {
     grid-template-columns: clamp(280px, var(--split-width, 33%), 100% - 630px) minmax(0, 1fr);
   }
 }

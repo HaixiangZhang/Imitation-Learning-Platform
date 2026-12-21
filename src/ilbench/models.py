@@ -32,11 +32,11 @@ def inspect(name, value, local_roots=()):
         if HUB_ID.fullmatch(value) and not looks_local:
             hint = (
                 f'这是 Hugging Face 仓库 ID，离线模式下不会自动下载。请在有网机器执行 '
-                f'`huggingface-cli download {value} --local-dir models/{value.split("/")[-1]}`，'
+                f'`hf download {value} --local-dir models/{value.split("/")[-1]}`，'
                 '再把配置改为该本地目录。'
             )
         else:
-            hint = '本地路径不存在。若尚未下载，请在有网机器用 huggingface-cli download <仓库ID> --local-dir <该目录>。'
+            hint = '本地路径不存在。若尚未下载，请在有网机器用 hf download <仓库ID> --local-dir <该目录>。'
         return {'name': name, 'path': str(path), 'status': 'missing', 'detail': hint}
     if path.is_file():
         return {'name': name, 'path': str(path), 'status': 'ok', 'detail': '本地文件存在'}

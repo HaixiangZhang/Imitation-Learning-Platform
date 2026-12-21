@@ -18,6 +18,8 @@ interface TreeRow {
 const props = withDefaults(
   defineProps<{
     params: ConfigParam[]
+    policy: string
+    variants: Record<string, Record<string, unknown>>
     selected: string
     changed?: Set<string>
   }>(),
@@ -26,13 +28,22 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   select: [param: ConfigParam]
+  variant: [policy: string, path: string]
   update: [param: ConfigParam, value: string]
 }>()
 
 const collapsed = reactive(new Set<string>())
 const filter = reactive<ParamFilter>(emptyFilter())
 
-const labels: Record<string, string> = { policy: '策略', tune: '调优', shared: '共享' }
+const variantGroups = computed(() => {
+  const groups = new Map<string, string[]>()
+  for (const path of Object.keys(props.variants)) {
+    const key = path.split('.')[0]
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(path)
+  }
+  return groups
+})
 const tags: { value: 'all' | FieldTag; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'policy', label: '策略' },
@@ -108,7 +119,15 @@ const allCollapsed = computed(
   () => containerPaths.value.length > 0 && containerPaths.value.every((path) => collapsed.has(path)),
 )
 
-watch(filter, () => collapsed.clear())
+collapseAll()
+watch(filter, () => {
+  collapsed.clear()
+  if (!filtering.value) collapseAll()
+})
+watch(() => props.selected, path => {
+  const parts = path.split('.')
+  for (let i = 1; i < parts.length; i++) collapsed.delete(parts.slice(0, i).join('.'))
+}, { immediate: true })
 
 function toggle(path: string) {
   if (collapsed.has(path)) collapsed.delete(path)
@@ -198,6 +217,21 @@ function textValue(param: ConfigParam): string {
       </p>
     </div>
 
+    <details v-if="variantGroups.size && !filtering" class="variants">
+      <summary>策略差异 · {{ Object.keys(variants).length }}</summary>
+      <p>仅列出值不同或仅部分策略具有的参数。点击对应值打开该策略的 YAML。</p>
+      <details v-for="[group, paths] in variantGroups" :key="group">
+        <summary>{{ group }} · {{ paths.length }}</summary>
+        <div v-for="path in paths" :key="path" class="variant-row">
+          <code>{{ path }}</code>
+          <button v-for="(value, name) in variants[path]" :key="name" type="button"
+            :class="{ current: name === policy }" @click="emit('variant', String(name), path)">
+            {{ name }} · {{ display(value) }}
+          </button>
+        </div>
+      </details>
+    </details>
+
     <template v-for="row in rows" :key="row.path">
       <div
         v-if="row.children.length"
@@ -205,14 +239,11 @@ function textValue(param: ConfigParam): string {
         :class="{ selected: row.param?.path === selected, changed: row.changed }"
         :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
       >
-        <button class="tree-toggle fold-toggle" type="button" :aria-expanded="!collapsed.has(row.path)" :aria-label="row.key" @click.stop="toggle(row.path)">
-          <AppIcon name="chevron" :size="14" />
+        <button class="tree-key tree-toggle" type="button" :aria-expanded="!collapsed.has(row.path)" @click="toggle(row.path)">
+          <AppIcon name="chevron" :size="14" />{{ row.key }}
         </button>
-        <button class="tree-key" type="button" @click="choose(row)">{{ row.key }}</button>
         <span v-if="collapsed.has(row.path)" class="tree-count">{{ row.leaves }}</span>
-        <span v-if="row.depth === 0 && row.param" class="tree-tag" :data-kind="row.param.tag">
-          {{ labels[row.param.tag] }}
-        </span>
+        <span v-if="row.depth === 0 && variantGroups.has(row.key)" class="tree-tag">{{ policy }}</span>
       </div>
 
       <div
@@ -226,13 +257,8 @@ function textValue(param: ConfigParam): string {
             {{ row.key }}
           </button>
           <span v-if="row.changed" class="tree-changed" title="本次已修改"></span>
-          <span
-            v-if="row.param?.shared"
-            class="tree-shared"
-            :title="`共享：${row.param.used_by.join(' / ')}`"
-          >
-            共享
-          </span>
+          <span v-if="variants[row.path]" class="tree-tag"
+            :title="row.param?.used_by.join(' / ')">{{ policy }}</span>
           <span v-if="row.param?.protected" class="tree-lock">锁定</span>
         </div>
 
@@ -362,7 +388,7 @@ function textValue(param: ConfigParam): string {
 }
 
 .tree-row {
-  padding: 5px 8px 5px 0;
+  padding: 3px 8px 3px 0;
   border-radius: 6px;
 }
 
@@ -379,16 +405,13 @@ function textValue(param: ConfigParam): string {
 }
 
 .tree-toggle {
-  flex: none;
-  width: 14px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 1;
-  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
 }
+.tree-toggle .icon { color: var(--muted); flex: none; }
+.tree-toggle[aria-expanded="false"] .icon { transform: rotate(-90deg); }
 
 .tree-key {
   overflow: hidden;
@@ -419,24 +442,20 @@ function textValue(param: ConfigParam): string {
   font-size: 10px;
 }
 
-.tree-tag {
-  margin-left: auto;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--steel-soft);
-  color: var(--steel);
-  font-size: 9.5px;
-  letter-spacing: 0.02em;
+.variants { margin: 0 0 6px; padding: 0 8px; font-size: 12px; }
+.variants summary { padding: 6px 0; color: var(--clay); cursor: pointer; }
+.variants p { color: var(--muted); font-size: 11px; line-height: 1.6; }
+.variant-row { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 0; overflow-wrap: anywhere; }
+.variant-row code { flex-basis: 100%; font-size: 11px; }
+.variant-row button {
+  max-width: 100%; padding: 3px 6px; border: none; border-radius: 5px;
+  background: var(--bone); color: var(--ink-soft); font-size: 11px;
+  overflow-wrap: anywhere; cursor: pointer; text-align: left;
 }
-
-.tree-tag[data-kind='policy'] {
+.tree-tag { margin-left: auto; padding: 2px 6px; border-radius: 5px; font-size: 10px; }
+.tree-tag, .variant-row button.current, .variant-row button:hover {
   background: var(--clay-soft);
   color: var(--clay);
-}
-
-.tree-tag[data-kind='tune'] {
-  background: var(--sage-soft);
-  color: var(--sage);
 }
 
 .tree-leaf {
@@ -466,14 +485,6 @@ function textValue(param: ConfigParam): string {
   background: var(--clay);
 }
 
-.tree-shared {
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--steel-soft);
-  color: var(--steel);
-  font-size: 9px;
-}
-
 .tree-lock {
   color: var(--muted);
   font-size: 9px;
@@ -494,7 +505,7 @@ function textValue(param: ConfigParam): string {
 .tree-input:focus {
   border-color: var(--clay);
   outline: none;
-  box-shadow: 0 0 0 2px rgba(184, 92, 56, 0.1);
+  box-shadow: 0 0 0 2px var(--clay-soft);
 }
 
 .tree-readonly {

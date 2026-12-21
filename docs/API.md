@@ -1,4 +1,4 @@
-# Studio API
+# ILBench API
 
 服务默认监听 `http://127.0.0.1:8765`，所有业务接口位于 `/api`。OpenAPI 文档在 `/docs`，原始 schema 在 `/openapi.json`。
 
@@ -37,7 +37,7 @@
 
 ### POST /api/command
 
-根据策略和覆盖参数生成可复制的 CLI 命令，不启动任务：
+根据策略和覆盖参数生成可复制的 CLI 命令，不启动任务。远程作业的 `display` 使用 `python -m ilbench.remote_inference`。
 
 ```json
 {"action": "train", "policy": "bc", "overrides": {"train.steps": 1234}}
@@ -54,11 +54,11 @@
 
 ### POST /api/terminal
 
-请求体与 `/api/command` 相同。服务端使用解析后的参数构造命令并在宿主机图形终端中打开；不接受客户端传入的原始命令。找不到可用终端时返回 400。
+请求体与 `/api/command` 相同。采集和远程推理必须走 `/api/launch`，终端入口对这两种请求返回 400。服务端使用解析后的参数构造命令并在宿主机图形终端中打开；不接受客户端传入的原始命令。找不到可用终端时返回 400。
 
 ### WS /api/terminal/ws
 
-环境准备页使用的交互式终端。服务端在项目根目录启动登录 shell，通过 PTY 转发输入输出。客户端发送 JSON 文本帧：
+保留的交互式终端接口，环境准备页不再使用。服务端在项目根目录启动登录 shell，通过 PTY 转发输入输出。客户端发送 JSON 文本帧：
 
 ```json
 {"type": "input", "data": "ls -l\n"}
@@ -69,7 +69,7 @@
 
 ### GET /api/config/workspace?policy=bc
 
-返回配置组合视图，供配置中心定位源码。工作区、预览和影响查询共用按 YAML 文件状态失效的磁盘组合缓存，未保存的草稿单独组合。若其他策略无法组合，`policy_errors` 按策略名返回错误，影响范围仅统计组合成功的策略。直接加载损坏的策略会返回 400。
+返回配置组合视图，供配置中心定位源码。显式传入空值 `?policy=` 时使用 config.yaml 默认策略，无法组合时尝试首个有效策略。`policy_variants` 按路径返回已保存的策略差异，仅列出值不同或部分策略独有的标量，排除凭据。工作区、预览和影响查询共用按 YAML 文件状态失效的磁盘组合缓存，未保存的草稿单独组合。若其他策略无法组合，`policy_errors` 按策略名返回错误，影响范围仅统计组合成功的策略。直接加载损坏的策略会返回 400。
 
 ```json
 {
@@ -148,6 +148,12 @@
 ### GET /api/dataset/available
 
 返回 `paths` 数组和按路径索引的 `entries`。每项含字符串版本号 `revision` 和 `settings`。成功的质量检查会保存 repo_id、train_fraction、val_fraction 和 split_file，仅检查完整性时设置可能为空。读取 `var/dataset-history.json`，同一路径去重、最近检查在前。项目内使用相对路径，外部导入保留绝对路径。完整性检查和带划分的质量检查写入各自结果，任一已知失败、目录缺失或文件签名变化都会隐藏该项。普通扫描和预览不写入日志。
+
+另返回 `inference`，包含最近保存的推理路径、按策略区分的权重和远程地址历史。
+
+### POST /api/dataset/inference
+
+保存本地 `{root, repo_id, split_file, policy, checkpoint}` 或远程 `{url}`，返回更新后的偏好。仅接受无凭据、查询和片段的 HTTP(S) 地址。偏好共用上述历史文件，不修改检查结果。
 
 ### POST /api/dataset/history/delete
 
@@ -289,7 +295,7 @@
 }
 ```
 
-也可使用兼容路径 `GET /api/detail?id=...`。`log_size` 是完整日志的字节数，前端用它作为 SSE 的初始 `offset`。
+也可使用兼容路径 `GET /api/detail?id=...`。`log_size` 是本次快照末尾的字节偏移，未写完的 UTF-8 字符留给下次读取。运行中的指标只取最近 60000 字节，完成后读取完整指标。前端用它作为 SSE 的初始 `offset`。
 
 ### GET /api/jobs/{id}/result
 
@@ -319,6 +325,8 @@ data: {"status": "completed"}
 GET 返回 `{revision, values, history: {instructions, dataset_names}}`。POST 传 `{revision, changes}`，其中 changes 是采集表单相对共享配置的完整点路径差异，例如 `{"teleop.mode":"keyboard","task.instruction":"抓取方块"}`。返回更新后的同结构数据。历史各保留最近 50 条。版本冲突返回 409，非法参数返回 400。启动任务仍需提交 overrides 并单独确认。
 
 ### GET/POST /api/jobs/{id}/record 和 GET /api/jobs/{id}/frame
+
+采集作业的 `GET /api/jobs/{id}/record` 在 active 时附带可选的 `progress`，包括数据集序号 episode、本次 index 与 total、stage、原生监听标志 native 和本阶段 token。序号从 1 开始。stage 为 recording、reset_pending、reset、retry_reset、retry 或 saving。向同一路径 POST next、retry、finish 时使用 progress.token，仅在可交互的录制与恢复阶段有效。控制指令 hold、return、cancel、disable 仍使用原控制协议，独立于逐条进度。
 
 DM 采集状态包含 `phase`、阶段标识 `token`、`cameras` 和可选的 `error`。启动后进入 active，POST 传 `{"action":"hold","token":"当前阶段标识"}`。收到 holding 后使用新标识并显式提交 `action=return`、`confirm=true`。回零途中可提交 `{"action":"cancel","token":"returning 阶段标识"}`，等待 holding 和新 token 才表示已重新保持。确认前取消无需请求。disable 无需标识，优先于其他动作。写入成功不代表设备已经完成动作，继续读取状态。disabled 表示已执行驱动失能流程，需现场核实。
 
@@ -387,6 +395,8 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 配置在 `configs/stream/default.yaml`。默认 `mode: local` 时由工作台直接打开 `camera.devices` 中的相机，输出 MJPEG，不依赖 rerun。
 
 ### GET /api/stream
+
+`GET /api/stream` 的 `occupied` 表示采集或远程任务正在占用本机设备。录制期间使用作业帧接口，禁止另开本机预览。
 
 返回启用的相机、预览帧率、状态、最近帧时间和远程转发状态。
 
@@ -459,6 +469,8 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ```
 
 设备被占用、节点不存在或驱动不支持分辨率/帧率组合时返回 `ok: false` 和可读 `message`，HTTP 状态码仍为 200。
+
+采集、设备推理或遥操作期间，绑定和解绑相机均返回 409。
 
 ### POST /api/cameras/bind
 
@@ -625,7 +637,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### GET /api/docs/{name}
 
 ```json
-{"name": "API.md", "content": "# Studio API\n", "modified": 1797425000}
+{"name": "API.md", "content": "# ILBench API\n", "modified": 1797425000}
 ```
 
 文档名非法返回 400，文件不存在返回 404。
@@ -633,7 +645,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### POST /api/docs/{name}
 
 ```json
-{"content": "# Studio API\n"}
+{"content": "# ILBench API\n"}
 ```
 
 保存前把原文件备份到 `var/docs-backups/<文件名>.<时间戳>`（目录不存在则创建），再用临时文件 + `os.replace` 原子替换，返回新的 `modified`：
@@ -751,13 +763,17 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 非法关节下标（如 `"7"`、`"joint_1"`）返回 400。
 
+### 自定义遥操作
+
+`/api/teleop/check?mode=hybrid` 和启动请求中的 `mode: "hybrid"` 强制跳过主臂 7 号电机，不修改持久配置。`POST /api/teleop/step` 仅接受夹爪增量，例如 `{"joints":{"6":0.02}}`。正值闭合，负值张开。返回目标值，真机由跟随线程按安全限位统一下发。
+
 ## 健康检查
 
 `GET /api/health` 返回 `{"ok": true}`。
 
 ### GET /api/version
 
-返回后端版本 `{"version": "1.5.0"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。`pyproject.toml`、`__init__.py`、`web/package.json` 三处必须一致（`tests/server/test_version.py` 校验）。
+返回后端版本 `{"version": "1.8.6"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。`pyproject.toml`、`__init__.py`、`web/package.json` 与 `web/package-lock.json` 的项目版本必须一致（`tests/server/test_version.py` 校验）。
 
 ### POST /api/gpu/preview 和 /api/gpu/terminate
 
@@ -765,11 +781,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ### GET /api/runtime
 
-返回服务端解释器、Python 版本、项目根、离线状态、关键包、GPU、串口和相机配置。只做只读探测，不打开设备；`torch`/`lerobot` 缺失时对应字段为 `null`。
-
-### 自定义遥操作（v1.6.0）
-
-`/api/teleop/check?mode=hybrid` 和启动请求中的 `mode: "hybrid"` 强制跳过主臂 7 号电机，不修改持久配置。`POST /api/teleop/step` 仅接受夹爪增量，例如 `{"joints":{"6":0.02}}`。正值闭合，负值张开。返回目标值，真机由跟随线程按安全限位统一下发。
+返回服务端解释器、Python 版本、项目根、离线状态、关键包、GPU、串口和相机配置。首次调用执行基础环境检查，不打开设备。返回 `checked_at`、`checks`、`binding`，之后读取 `var/runtime.json`。解释器环境目录变化会刷新诊断并保留原绑定。空请求体 POST `/api/runtime/scan` 强制刷新，POST `/api/runtime/bind` 重新绑定当前 conda/venv 并刷新。`torch`/`lerobot` 缺失时对应字段为 `null`。
 
 ### 本地删除接口
 
@@ -781,6 +793,3 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 - `GET /api/layout` 读取 `web/src/layout.defaults.json`，`POST /api/layout` 提交 `{page,width,collapsed,layout:{split,tuningWidth,folded,panels:{卡片标识:{width,height}}},changes:{其他页面:布局}}`。单位为像素，分栏和卡片尺寸可省略。训练页的 tuningWidth 保存中间调参栏宽度，folded 表示调参栏是否收至顶部。仅接受已知页面和受限尺寸，合并调整过的页面，记录启动页 start 并原子替换固定文件。源码缺失、链接或不可写时返回 409。
 - `POST /api/dataset/integrity` 接受空对象，返回 `{items:[{root,status,reasons,cleanable,operation}],revision}`。状态为 complete、incomplete 或 unknown。只读检查本地 LeRobot v3 数据，不下载。
 - `POST /api/dataset/cleanup` 需要 `{revision,confirm:true}`。服务端重新核对候选集、目录身份与运行状态，变化或占用返回 409。成功返回 `{deleted:[相对路径],quarantined:{原路径:隔离路径}}`。不接受客户端指定删除路径。
-- `GET /api/stream` 的 `occupied` 表示采集或远程任务正在占用本机设备。录制期间使用作业帧接口，禁止另开本机预览。
-
-采集作业的 `GET /api/jobs/{id}/record` 在 active 时附带可选的 `progress`，包括数据集序号 episode、本次 index 与 total、stage、原生监听标志 native 和本阶段 token。序号从 1 开始。stage 为 recording、reset_pending、reset、retry_reset、retry 或 saving。向同一路径 POST next、retry、finish 时使用 progress.token，仅在可交互的录制与恢复阶段有效。控制指令 hold、return、cancel、disable 仍使用原控制协议，独立于逐条进度。

@@ -428,3 +428,19 @@ def test_homing_settings_are_shared_and_revision_checked(client):
     assert 'return_speed_rad_s: 0.34' in (config_editor_service.CONFIG_DIR / 'homing/default.yaml').read_text()
     assert client.get('/api/teleop/settings').json()['values']['teleop.return_speed_rad_s'] == 0.34
     assert client.post(url, json=body).status_code == 409
+
+
+def test_default_workspace_compares_only_policy_differences(client):
+    config = config_editor_service.CONFIG_DIR / 'config.yaml'
+    config.write_text(config.read_text().replace('policy: bc', 'policy: act'))
+    data = client.get('/api/config/workspace?policy=').json()
+    assert data['policy'] == 'act'
+    variants = data['policy_variants']
+    assert variants['policy.name']['bc'] == 'bc'
+    assert variants['policy.name']['act'] == 'act'
+    assert 'bc' not in variants['policy.native_type']
+    assert 'seed' not in variants and 'robot.args.port' not in variants
+    assert 'configs/train/bc.yaml' not in {item['path'] for item in data['files']}
+    (config.parent / 'policy/act.yaml').write_text('broken: [')
+    data = client.get('/api/config/workspace?policy=').json()
+    assert data['policy'] != 'act' and 'act' in data['policy_errors']

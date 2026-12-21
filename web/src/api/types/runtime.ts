@@ -32,6 +32,9 @@ export interface RuntimeCamera {
 }
 
 export interface RuntimeInfo {
+  checked_at?: string
+  checks?: { ok: boolean; lines: string[] }
+  binding?: { kind: string; prefix: string; matches: boolean } | null
   python: RuntimePython
   project_root: string
   offline: boolean

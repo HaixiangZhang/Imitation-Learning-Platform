@@ -264,12 +264,30 @@ def _rels(entries) -> list[str]:
     return rels
 
 
+def _policy_variants(compositions):
+    """Compare saved scalar values without expanding the writable workspace."""
+    values = {}
+    for name, (config, _) in compositions.items():
+        for node in source.nodes(config):
+            if node.kind in ('map', 'list') or any(secret_key(key) for key in node.path):
+                continue
+            values.setdefault('.'.join(node.path), {})[name] = node.value
+    return {path: row for path, row in values.items()
+            if len(row) != len(compositions) or len({(type(v), repr(v)) for v in row.values()}) > 1}
+
+
 def workspace(policy: str) -> dict:
     compositions, usage, errors = _disk_index()
+    if not policy:
+        defaults = _read('config.yaml', {}).get('defaults', [])
+        configured = next((entry['policy'] for entry in reversed(defaults)
+                           if isinstance(entry, dict) and 'policy' in entry), '')
+        policy = configured if configured in compositions else next(iter(compositions), configured)
     config, entries = _selected(policy, compositions, errors)
     return {
         'policy': policy,
         'policies': sorted(compositions.keys() | errors.keys()),
+        'policy_variants': _policy_variants(compositions),
         'policy_errors': errors.copy(),
         'config': deepcopy(config),
         'params': _collect(entries, usage),

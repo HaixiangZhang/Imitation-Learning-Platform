@@ -21,14 +21,16 @@ import { errorMessage } from '../lib/format'
 
 const HEALTH_POLL_MS = 10_000
 const HEALTH_TIMEOUT_MS = 8_000
-const RUNTIME_TIMEOUT_MS = 8_000
+const RUNTIME_TIMEOUT_MS = 35_000
 
 export type ServiceHealth = 'unknown' | 'online' | 'offline'
 export type RuntimeStatus = 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
 
 export const useStudio = defineStore('studio', () => {
   const policies = ref<string[]>([])
+  // 非模型页面仍需加载共享配置。仅显式选择后允许训练与本地推理。
   const policy = ref('bc')
+  const selectedPolicy = ref('')
   const config = ref<Config>({})
   const jobs = ref<JobSummary[]>([])
   const loading = ref(false)
@@ -87,17 +89,17 @@ export const useStudio = defineStore('studio', () => {
     document.removeEventListener('visibilitychange', onVisibilityChange)
   }
 
-  async function loadRuntime() {
+  async function loadRuntime(action?: 'scan' | 'bind') {
+    if (runtimeStatus.value === 'loading') return
     runtimeStatus.value = 'loading'
     runtimeError.value = ''
     try {
-      runtime.value = await api.get<RuntimeInfo>('/runtime', {
-        timeoutMs: RUNTIME_TIMEOUT_MS,
-        silent: true,
-      })
+      const options = { timeoutMs: RUNTIME_TIMEOUT_MS, silent: true }
+      runtime.value = action
+        ? await api.post<RuntimeInfo>('/runtime/' + action, {}, options)
+        : await api.get<RuntimeInfo>('/runtime', options)
       runtimeStatus.value = 'ready'
     } catch (cause) {
-      runtime.value = null
       if (cause instanceof ApiError && (cause.status === 404 || cause.status === 405)) {
         runtimeStatus.value = 'unavailable'
         runtimeError.value = '当前服务端未提供 /api/runtime 接口'
@@ -137,9 +139,27 @@ export const useStudio = defineStore('studio', () => {
     }
   }
 
+  let selectionVersion = 0
+  function clearSelection() {
+    selectionVersion++
+    selectedPolicy.value = ''
+  }
+
   async function setPolicy(value: string) {
-    policy.value = value
-    await loadConfig()
+    const version = selectionVersion
+    if (loading.value) return
+    loading.value = true
+    try {
+      if (value && value !== policy.value) {
+        const next = await api.get<Config>(`/config?policy=${encodeURIComponent(value)}`)
+        if (version !== selectionVersion) return
+        policy.value = value
+        config.value = next
+      }
+      selectedPolicy.value = value
+    } finally {
+      loading.value = false
+    }
   }
 
   async function loadJobs() {
@@ -198,6 +218,7 @@ export const useStudio = defineStore('studio', () => {
 
   return {
     policies,
+    selectedPolicy,
     policy,
     config,
     jobs,
@@ -213,6 +234,7 @@ export const useStudio = defineStore('studio', () => {
     init,
     loadConfig,
     setPolicy,
+    clearSelection,
     loadJobs,
     launch,
     stop,
