@@ -149,6 +149,12 @@
 
 返回 `paths` 数组和按路径索引的 `entries`。每项含字符串版本号 `revision` 和 `settings`。成功的质量检查会保存 repo_id、train_fraction、val_fraction 和 split_file，仅检查完整性时设置可能为空。读取 `var/dataset-history.json`，同一路径去重、最近检查在前。项目内使用相对路径，外部导入保留绝对路径。完整性检查和带划分的质量检查写入各自结果，任一已知失败、目录缺失或文件签名变化都会隐藏该项。普通扫描和预览不写入日志。
 
+另返回 `inference`，包含最近保存的推理路径、按策略区分的权重和远程地址历史。
+
+### POST /api/dataset/inference
+
+保存本地 `{root, repo_id, split_file, policy, checkpoint}` 或远程 `{url}`，返回更新后的偏好。仅接受无凭据、查询和片段的 HTTP(S) 地址。偏好共用上述历史文件，不修改检查结果。
+
 ### POST /api/dataset/history/delete
 
 提交 `{"path":"data/recordings/example","revision":"从 entries 原样取得","confirm":true}`。版本过期需刷新后重试。仅删除路径日志，不删除数据集目录。repo_id 下拉历史独立保存在浏览器。
@@ -775,7 +781,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ### GET /api/runtime
 
-返回服务端解释器、Python 版本、项目根、离线状态、关键包、GPU、串口和相机配置。只做只读探测，不打开设备；`torch`/`lerobot` 缺失时对应字段为 `null`。
+返回服务端解释器、Python 版本、项目根、离线状态、关键包、GPU、串口和相机配置。首次调用执行基础环境检查，不打开设备。返回 `checked_at`、`checks`、`binding`，之后读取 `var/runtime.json`。解释器环境目录变化会刷新诊断并保留原绑定。空请求体 POST `/api/runtime/scan` 强制刷新，POST `/api/runtime/bind` 重新绑定当前 conda/venv 并刷新。`torch`/`lerobot` 缺失时对应字段为 `null`。
 
 ### 本地删除接口
 

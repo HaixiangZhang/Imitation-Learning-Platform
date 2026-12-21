@@ -226,7 +226,7 @@ python -m ilbench.policy_server policy=smolvla inference.checkpoint=models/run/p
 在运行 Studio 后端的电脑上执行以下命令，替换 SSH 用户名和主机地址，保持连接。服务默认仅监听 GPU 电脑的回环地址。端口和请求上限见 `configs/remote/default.yaml` 的 `server` 部分。
 
 ```bash
-ssh -N -L 127.0.0.1:9000:127.0.0.1:9000 user@GPU_HOST
+python scripts/bind_remote.py user@GPU_HOST
 ```
 
 1. 在「模型推理 → 远程推理」展开「从工作站连接」，点「填入隧道地址」或填写 `http://127.0.0.1:9000/predict`，输入同一令牌。先点「连通性测试」，只请求 `/health`。
@@ -359,3 +359,9 @@ python -m ilbench.evaluate trials.json
 - 原生 CLI 参数错误：对照已安装版本 --help，修正 native.py 或后端适配，不要盲目升级。
 - 推理形状错误：核对 checkpoint、动作空间、processor、batch 维度及映射。
 - OOM：降低 batch，按模型官方方式配置精度或梯度累积。
+
+### Studio 的本机记录
+
+从目标 conda 或 venv 启动 Studio，首次进入环境准备页自动记录当前环境。切换环境后请重启 Studio，核对提示并点「绑定当前环境」。绑定用于核对运行环境，不会切换已启动进程。安装依赖或更换设备后点「手动扫描」。串口、相机和 GPU 缺失不影响基础环境检查，需要设备的任务仍有独立预检。
+
+训练和本地推理先选策略。划分比例在数据集检查页设置，选择检查过的路径即可复用。推理页优先恢复手动保存的路径，否则读取最近有设置的检查记录。权重按策略保存，远程地址可单独保存，令牌每次自行输入。实时画面是手动开启的相机预览，与离线回放数据集分开。扫描结果和路径历史分别保存在本机 `var/runtime.json`、`var/dataset-history.json`，均不提交。

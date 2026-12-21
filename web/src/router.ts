@@ -1,3 +1,4 @@
+import { useStudio } from './stores/studio'
 import { loadDefaults } from './lib/layout'
 import { createRouter, createWebHistory, START_LOCATION } from 'vue-router'
 
@@ -71,7 +72,8 @@ router.beforeEach(async (to, from) => {
 })
 const initialLayout = loadDefaults()
 
-router.afterEach((to) => {
+router.afterEach((to, from, failure) => {
+  if (!failure && to.path !== from.path) useStudio().clearSelection()
   document.title = `${to.meta.title ?? 'Studio'} · WorkStation`
 })
 

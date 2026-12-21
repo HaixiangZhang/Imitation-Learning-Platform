@@ -93,6 +93,7 @@ test('新请求替换晚到的建议，扫描失败仍允许手填，窄栏不�
   await page.route('**/api/models/checkpoints?*', r => r.fulfill({ status: 500, json: { error: '目录不可读' } }))
   const first = page.waitForRequest('**/api/models/recommend')
   await page.goto('/train')
+  await page.locator('.policy-select select').selectOption('bc')
   await first
   const oldResponse = page.waitForResponse(res => res.url().endsWith('/models/recommend') &&
     res.request().postDataJSON().root === null)
@@ -143,6 +144,7 @@ test('默认留空，保留历史记录，支持下拉切换与手动编辑', as
   await mockTraining(page)
   await page.route('**/api/dataset/available', r => r.fulfill({ json: { paths: ['data/new', 'data/other'] } }))
   await page.goto('/train')
+  await page.locator('.policy-select select').selectOption('bc')
   const root = page.getByRole('combobox', { name: '本地路径' })
   await expect(root).toHaveValue('')
   await expect(page.getByLabel(/固定划分文件/)).toHaveValue('')
@@ -173,6 +175,10 @@ test('检查与训练共用单列路径、标识历史和实际划分参数', as
   await page.getByLabel(/验证比例/).fill('0.2')
   await page.getByText('导入到模型训练').click()
   await expect(page.getByRole('heading', { name: '模型训练' })).toBeVisible()
+  await expect(page.locator('.policy-select select')).toHaveValue('')
+  await expect(page.getByRole('button', { name: '开始训练' })).toBeDisabled()
+  await expect(page.getByLabel(/训练比例|验证比例/)).toHaveCount(0)
+  await page.locator('.policy-select select').selectOption('bc')
   await expect(repo).toHaveValue('local/custom')
   await expect(root).toHaveValue('data/custom')
   await page.getByRole('button', { name: '校验配置' }).click()
@@ -189,7 +195,7 @@ test('检查与训练共用单列路径、标识历史和实际划分参数', as
   expect(calls.some(c => c.path === '/dataset/delete')).toBe(false)
 })
 
-test('训练调参收至顶部后保留草稿，显存清理须确认', async ({ page }) => {
+test('训练调参收起后保留草稿，显存清理须确认', async ({ page }) => {
   await mockTraining(page)
   await page.setViewportSize({ width: 1500, height: 950 })
   let sent = 0
@@ -201,6 +207,7 @@ test('训练调参收至顶部后保留草稿，显存清理须确认', async ({
     return r.fulfill({ json: { sent: [123], skipped: [] } })
   })
   await page.goto('/train')
+  await page.locator('.policy-select select').selectOption('bc')
   await expect(page.getByRole('combobox', { name: '数据集 repo_id' })).toHaveValue('')
   const steps = page.getByLabel(/训练步数/)
   await steps.fill('1234')
@@ -219,11 +226,11 @@ test('训练调参收至顶部后保留草稿，显存清理须确认', async ({
   await separator.press('ArrowLeft')
   const resized = (await tuning.boundingBox())!.width
   expect(resized).toBeCloseTo(before + 44, 0)
-  await page.getByText('收至顶部').click()
+  await page.getByRole('button', { name: '收起训练调参' }).click()
   await expect(separator).toHaveCount(0)
   await expect(page.locator('.sidebar')).not.toContainText('展开训练调参')
   await expect(steps).toBeHidden()
-  await page.locator('.page-actions').getByRole('button', { name: '展开训练调参' }).click()
+  await page.getByRole('button', { name: '展开训练调参' }).click()
   expect((await tuning.boundingBox())!.width).toBe(resized)
   await separator.dblclick()
   expect((await tuning.boundingBox())!.width).toBe(before)
@@ -244,6 +251,7 @@ test('命令行右上角复制编辑稿，恢复后显示最新表单参数', as
   await mockTraining(page)
   await page.context().grantPermissions(['clipboard-write', 'clipboard-read'])
   await page.goto('/train')
+  await page.locator('.policy-select select').selectOption('bc')
   const editor = page.getByRole('textbox', { name: '训练命令' })
   await expect(editor).toHaveValue(/50000/)
   const text = 'ilbench train policy=bc train.steps=22\n# 临时实验'
@@ -266,4 +274,27 @@ test('命令行右上角复制编辑稿，恢复后显示最新表单参数', as
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text)
   await reset.click()
   await expect(editor).toHaveValue(/4321/)
+})
+
+test('切换训练数据集时只采用当前路径对应的划分', async ({ page }) => {
+  await mockTraining(page)
+  await page.route('**/api/dataset/available', r => r.fulfill({ json: {
+    paths: ['data/old', 'data/new'],
+    entries: { 'data/old': { revision: '1', settings: { train_fraction: 0.61, val_fraction: 0.19 } } },
+  } }))
+  await page.goto('/train')
+  await page.locator('.policy-select select').selectOption('bc')
+  const root = page.getByRole('combobox', { name: '本地路径' })
+  const command = page.getByRole('textbox', { name: '训练命令' })
+  await root.click()
+  await page.getByRole('option', { name: 'data/old' }).click()
+  await expect(command).toHaveValue(/0\.61/)
+  await page.getByRole('button', { name: '收起数据集与底模' }).click()
+  await expect(root).toBeHidden()
+  await page.getByRole('button', { name: '展开数据集与底模' }).click()
+  await expect(root).toHaveValue('data/old')
+  await root.click()
+  await page.getByRole('option', { name: 'data/new' }).click()
+  await expect(command).toHaveValue(/data\/new/)
+  await expect(command).not.toHaveValue(/0\.61|0\.19/)
 })

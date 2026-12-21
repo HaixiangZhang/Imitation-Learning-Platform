@@ -37,7 +37,7 @@ function workspacePath(target: string): string {
 
 export function useConfigEditor() {
   const toast = useToast()
-  const policy = ref('bc')
+  const policy = ref('')
   const policies = ref<string[]>([])
   const policyErrors = ref<Record<string, string>>({})
   const params = ref<ConfigParam[]>([])
@@ -102,6 +102,10 @@ export function useConfigEditor() {
     loading.value = true
     conflict.value = null
     try {
+      if (!target) {
+        policies.value = await api.get<string[]>('/policies')
+        return
+      }
       const workspace = await api.get<ConfigWorkspace>(workspacePath(target))
       policy.value = workspace.policy
       policies.value = workspace.policies

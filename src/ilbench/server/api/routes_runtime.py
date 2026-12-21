@@ -4,14 +4,24 @@ from pydantic import BaseModel, StrictBool
 from ..deps import get_jobs, hardware_lock, require_idle_hardware
 from ..services import gpu_processes
 
-from ..runtime_info import runtime_info
+from ..services.runtime_cache import snapshot
 
 router = APIRouter(tags=['runtime'])
 
 
 @router.get('/runtime')
 def runtime():
-    return runtime_info()
+    return snapshot()
+
+
+@router.post('/runtime/scan')
+def scan_runtime():
+    return snapshot(scan=True)
+
+
+@router.post('/runtime/bind')
+def bind_runtime():
+    return snapshot(bind=True)
 
 
 class GpuConfirmation(BaseModel, extra='forbid'):

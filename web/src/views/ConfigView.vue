@@ -196,6 +196,7 @@ onBeforeUnmount(() => {
       <label class="policy-pick">
         <span>策略</span>
         <select :value="policy" :disabled="loading || saving" @change="onPolicy">
+          <option disabled value="">请选择策略</option>
           <option v-for="name in policies" :key="name" :value="name">{{ name }}</option>
         </select>
       </label>
@@ -219,7 +220,8 @@ onBeforeUnmount(() => {
     <summary>部分策略无法加载，影响范围可能不完整（{{ Object.keys(policyErrors).join('、') }}）</summary>
     <p v-for="(message, name) in policyErrors" :key="name">{{ name }} · {{ message }}</p>
   </details>
-  <div class="config-layout">
+  <p v-if="!policy" class="note">请选择策略以查看和编辑配置。</p>
+  <div v-show="policy" class="config-layout">
     <section v-panel-size data-layout-id="tree" class="panel tree-panel">
       <header class="panel-head">
         <span class="panel-title">参数</span>

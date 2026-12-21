@@ -13,6 +13,7 @@ const storageKey = 'studio.dataset.repo-history'
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useStudio } from '../stores/studio'
 import { api } from '../api/client'
 import { errorMessage } from '../lib/format'
 import ConfigForm from './ConfigForm.vue'
@@ -22,12 +23,19 @@ interface Entry {
   revision: string
   settings: { repo_id?: string; train_fraction?: number; val_fraction?: number; split_file?: string | null }
 }
+interface AvailableDatasets {
+  paths: string[]
+  entries?: Record<string, Entry>
+  inference?: { root?: string; checkpoints?: Record<string, string>; urls?: string[]; url?: string }
+}
+const studio = useStudio()
 const props = defineProps<{
+  hideFractions?: boolean
   values: Record<string, any>
   disabled: boolean
   ready: boolean
 }>()
-const emit = defineEmits<{ select: [root: string] }>()
+const emit = defineEmits<{ select: [root: string]; loaded: [data: AvailableDatasets] }>()
 const roots = ref<string[]>([])
 const entries = ref<Record<string, Entry>>({})
 const repos = ref<string[]>([])
@@ -57,7 +65,18 @@ function removeRepo(id: string) {
   if (props.values['dataset.repo_id'] === id) props.values['dataset.repo_id'] = ''
 }
 function setRoot(root: string) {
-  if (root !== props.values['dataset.root']) props.values['dataset.split_file'] = ''
+  if (root !== props.values['dataset.root']) {
+    props.values['dataset.split_file'] = ''
+    // 隐藏的比例不能从上一个数据集沿用。手输历史路径也按同一记录恢复。
+    if (props.hideFractions) {
+      const settings = entries.value[root.trim()]?.settings
+      for (const key of ['train_fraction', 'val_fraction'] as const) {
+        if ('dataset.' + key in props.values) {
+          props.values['dataset.' + key] = settings?.[key] ?? studio.config.dataset?.[key] ?? ''
+        }
+      }
+    }
+  }
   props.values['dataset.root'] = root
 }
 function select(root: string) {
@@ -65,7 +84,7 @@ function select(root: string) {
   const settings = entries.value[root]?.settings
   if (settings) {
     for (const key of ['repo_id', 'train_fraction', 'val_fraction', 'split_file'] as const) {
-      if (settings[key] !== undefined) props.values['dataset.' + key] = settings[key] ?? ''
+      if (settings[key] !== undefined && 'dataset.' + key in props.values) props.values['dataset.' + key] = settings[key] ?? ''
     }
   }
   emit('select', root)
@@ -77,11 +96,14 @@ async function refresh() {
   loading.value = true
   notice.value = ''
   try {
-    const data = await api.get<{ paths: string[]; entries?: Record<string, Entry> }>('/dataset/available', { silent: true })
+    const data = await api.get<AvailableDatasets>('/dataset/available', { silent: true })
     if (request !== version) return
     roots.value = data.paths ?? []
     entries.value = data.entries ?? {}
+    emit('loaded', data)
   } catch (cause) {
+    if (request !== version) return
+    emit('loaded', { paths: [] })
     notice.value = '读取路径失败，可手动输入。' + errorMessage(cause)
   } finally {
     if (request === version) loading.value = false
@@ -91,6 +113,7 @@ async function forget(path: string) {
   deleting.value = true
   try {
     await api.post('/dataset/history/delete', { path, revision: entries.value[path].revision, confirm: true }, { silent: true })
+    delete entries.value[path]
     roots.value = roots.value.filter(item => item !== path)
     if (props.values['dataset.root'] === path) {
       setRoot('')
@@ -135,7 +158,7 @@ defineExpose({ refresh, remember, select })
         @update:model-value="setRoot" @select="select" @remove="forget" />
       <span v-if="notice" role="status" class="error-text">{{ notice }}</span>
     </div>
-    <div class="split">
+    <div v-if="!hideFractions" class="split">
       <ConfigForm :fields="datasetFields.slice(2, 4)" :values="values" :disabled="disabled || fixed" />
       <span class="field-hint">{{ fixed ? '优先使用固定划分文件，比例不参与计算。' : remainder }}</span>
     </div>

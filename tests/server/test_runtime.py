@@ -20,7 +20,8 @@ BASE_URL = 'http://127.0.0.1'
 
 
 @pytest.fixture(autouse=True)
-def stable_probe(monkeypatch):
+def stable_probe(monkeypatch, tmp_path):
+    monkeypatch.setattr("ilbench.paths.VAR_DIR", tmp_path)
     # 不加载 torch，也不依赖宿主机 GPU。
     monkeypatch.setattr(
         runtime_module,
@@ -142,3 +143,30 @@ def test_importing_runtime_module_does_not_load_heavy_dependencies():
         check=True,
     )
     assert result.stdout.strip() == 'False False'
+
+
+def test_snapshot_reuse_rescan_and_binding(tmp_path, monkeypatch):
+    from ilbench.server.services import runtime_cache
+    env = {'kind': 'conda', 'prefix': 'first'}
+    monkeypatch.setattr(runtime_cache, '_environment', lambda: env)
+    scans = []
+
+    def check():
+        scans.append(1)
+        return {'ok': True, 'lines': ['offline']}
+
+    monkeypatch.setattr(runtime_cache, '_checks', check)
+    client = client_for(tmp_path)
+    first = client.get('/api/runtime').json()
+    assert first['checks']['ok'] and first['binding']['matches']
+    assert client.get('/api/runtime').json() == first
+    assert len(scans) == 1
+    assert (tmp_path / 'runtime.json').stat().st_mode & 0o077 == 0
+    env = {'kind': 'venv', 'prefix': 'second'}
+    assert not client.post('/api/runtime/scan').json()['binding']['matches']
+    assert len(scans) == 2
+    assert client.post('/api/runtime/bind').json()['binding']['prefix'] == 'second'
+    env = None
+    assert client.post('/api/runtime/bind').status_code == 400
+    (tmp_path / 'runtime.json').write_text('{')
+    assert client.get('/api/runtime').json()['binding'] is None

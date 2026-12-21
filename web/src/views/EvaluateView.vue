@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 
+import FoldPanel from '../components/FoldPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useExperiment } from '../composables/useExperiment'
 
+const parametersOpen = ref(true)
 const trials = ref('')
 const { busy, message, launch } = useExperiment('evaluate')
 
@@ -27,11 +29,7 @@ async function start() {
   </PageHeader>
 
   <div class="experiment-layout">
-    <section v-panel-size data-layout-id="input" class="panel">
-      <header class="panel-head">
-        <span class="panel-title">评估输入</span>
-        <span class="tag" data-kind="shared">真实结果</span>
-      </header>
+    <FoldPanel v-panel-size data-layout-id="input" title="评估输入" v-model:open="parametersOpen">
       <div class="panel-body">
         <label class="field wide">
           <span class="field-label">试验结果 JSON 路径</span>
@@ -53,7 +51,7 @@ async function start() {
           </button>
         </div>
       </div>
-    </section>
+    </FoldPanel>
 
     <aside class="experiment-aside">
       <section v-panel-size data-layout-id="format" class="panel">

@@ -171,3 +171,19 @@ def test_checked_settings_and_history_only_deletion(client, tmp_path):
     assert client.post(url, json={**body, 'confirm': True}).status_code == 200
     assert not history.available()
     assert (root / 'meta/info.json').exists()
+
+
+def test_inference_preferences_are_not_dataset_checks(client, tmp_path):
+    endpoint = '/api/dataset/inference'
+    local = dict(root='unchecked', policy='bc', checkpoint='models/a.pt')
+    assert client.post(endpoint, json=local).status_code == 200
+    url = 'http://127.0.0.1:9000/predict'
+    for _ in range(2):
+        assert client.post(endpoint, json={'url': url}).status_code == 200
+    for bad in ({'url': url, 'token': 'secret'}, {'url': url + '?token=secret'},
+                {'url': 'https://secret@host/predict'}, {**local, 'policy': '../../bad'}):
+        assert client.post(endpoint, json=bad).status_code >= 400
+    assert 'secret' not in (tmp_path / 'var/dataset-history.json').read_text()
+    data = client.get('/api/dataset/available').json()
+    assert data['paths'] == []
+    assert data['inference'] == dict(root='unchecked', repo_id='', split_file='', checkpoints={'bc': 'models/a.pt'}, url=url, urls=[url])

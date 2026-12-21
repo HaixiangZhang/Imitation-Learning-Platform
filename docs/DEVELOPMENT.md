@@ -108,3 +108,7 @@ cd web && npm run build
 - 采集终端独立于参数表单。失败时保留末尾日志与退出码，用户再次打开参数也不得销毁日志。
 
 - 可调整的卡片使用 `v-panel-size` 和页内唯一、稳定的 `data-layout-id`。保存仅写入布局 JSON，禁止将任意 CSS、脚本或用户指定的文件路径写入前端源码。
+
+### 参数卡片模板
+
+新建或调整参数区时复用 `web/src/components/FoldPanel.vue`。传入 `title`、`v-model:open`、`v-panel-size` 和唯一的 `data-layout-id`。正文自行包裹 `.panel-body`，右上角操作放入 `#actions`。收起时只留靠左的标题和箭头，使用 `v-show` 保留输入和草稿。终端、预览和停止操作须独立于参数卡。测试应覆盖键盘切换、折叠后状态保留及安全确认。

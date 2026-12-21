@@ -33,6 +33,8 @@ test('慢速编辑器不阻塞参数树，下载结束后定位已选择的行',
   } }))
   await page.goto('/config', { waitUntil: 'domcontentloaded' })
   try {
+    await expect(page.locator('.policy-pick select')).toHaveValue('')
+    await page.locator('.policy-pick select').selectOption('bc')
     await page.locator('.tree-key[title="seed"]').click()
     await expect(page.getByText('正在加载 YAML 编辑器…')).toBeVisible()
   } finally {

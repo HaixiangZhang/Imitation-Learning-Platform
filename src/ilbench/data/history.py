@@ -88,6 +88,10 @@ def forget(path: str, revision: str) -> None:
         if key not in rows or str(rows[key]['checked_at']) != revision:
             raise ValueError('路径记录已更新，请刷新后重试')
         del rows[key]
+        prefs = rows.get(_PREFS, {})
+        if prefs.get('root') == path:
+            for field in ('root', 'repo_id', 'split_file'):
+                prefs.pop(field, None)
 
 
 def entries() -> dict:
@@ -112,3 +116,25 @@ def entries() -> dict:
 
 def available() -> list[str]:
     return list(entries())
+
+
+# Absolute dataset paths are the only valid dataset keys. Preferences never
+# grant a dataset a passing signature or modify its check revision.
+_PREFS = '@inference'
+
+
+def inference_settings() -> dict:
+    return _read(paths.VAR_DIR / 'dataset-history.json').get(_PREFS, {})
+
+
+def save_inference(*, url=None, root='', policy='', checkpoint='', repo_id='', split_file='') -> dict:
+    with _update() as rows:
+        prefs = rows.setdefault(_PREFS, {})
+        if url is not None:
+            prefs['url'] = url
+            if url:
+                prefs['urls'] = [url, *(x for x in prefs.get('urls', []) if x != url)][:20]
+        else:
+            prefs.update(root=root, repo_id=repo_id, split_file=split_file)
+            prefs.setdefault('checkpoints', {})[policy] = checkpoint
+    return prefs

@@ -11,6 +11,7 @@ async function change(event: Event) {
   try {
     await studio.setPolicy(value)
   } catch (cause) {
+    ;(event.target as HTMLSelectElement).value = studio.selectedPolicy
     toast.push('error', errorMessage(cause))
   }
 }
@@ -19,7 +20,8 @@ async function change(event: Event) {
 <template>
   <label class="policy-select">
     <span class="policy-label">策略</span>
-    <select :value="studio.policy" :disabled="studio.loading" @change="change">
+    <select :value="studio.selectedPolicy" :disabled="studio.loading" @change="change">
+      <option value="">请选择策略</option>
       <option v-for="name in studio.policies" :key="name" :value="name">{{ name }}</option>
     </select>
   </label>

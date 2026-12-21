@@ -8,12 +8,14 @@ import type { DatasetPreview, DatasetPreviewNode, DatasetScan, DatasetScanEntry 
 import type { DatasetQuality } from '../api/types/quality'
 import DeleteButton from '../components/DeleteButton.vue'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
+import FoldPanel from '../components/FoldPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import QualityPanel from '../components/QualityPanel.vue'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage } from '../lib/format'
 import { useConfigForm } from '../lib/config'
 
+const parametersOpen = ref(true)
 const { studio, busy, message, launch } = useExperiment('inspect')
 const { values, collect } = useConfigForm(datasetFields, computed(() => studio.config))
 const datasetPanel = ref<InstanceType<typeof DatasetFields>>()
@@ -249,11 +251,7 @@ async function start() {
   <PageHeader title="数据集检查" description="选择本地数据集，检查数据质量并按 episode 划分训练、验证和测试集。" />
 
   <div class="wide-layout">
-    <section v-panel-size data-layout-id="parameters" class="panel">
-      <header class="panel-head">
-        <span class="panel-title">数据集参数</span>
-        <span class="tag" data-kind="shared">共用配置</span>
-      </header>
+    <FoldPanel v-panel-size data-layout-id="parameters" title="数据集参数" v-model:open="parametersOpen">
       <div class="panel-body">
         <DatasetFields ref="datasetPanel" :values="values" :disabled="locked" :ready="!!studio.config.dataset" @select="previewSelection" />
         <p class="note inspect-hint">检查会读取当前数据并生成质量报告和划分文件。导入只传递参数，不启动训练。</p>
@@ -265,7 +263,7 @@ async function start() {
           </button>
         </div>
       </div>
-    </section>
+    </FoldPanel>
 
     <div class="wide-aside">
       <section v-panel-size data-layout-id="source" class="panel">

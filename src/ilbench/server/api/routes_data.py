@@ -1,6 +1,9 @@
 import json
 import shutil
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
@@ -75,7 +78,35 @@ def dataset_integrity() -> dict:
 @router.get('/dataset/available')
 def available_datasets() -> dict:
     entries = history.entries()
-    return {'paths': list(entries), 'entries': entries}
+    return {'paths': list(entries), 'entries': entries, 'inference': history.inference_settings()}
+
+
+class LocalPaths(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_max_length=4096, str_strip_whitespace=True)
+    root: str
+    policy: str
+    checkpoint: str
+    repo_id: str = ''
+    split_file: str = ''
+
+
+class RemoteAddress(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_max_length=2048, str_strip_whitespace=True)
+    url: str
+
+
+@router.post('/dataset/inference')
+def save_inference(body: LocalPaths | RemoteAddress):
+    if isinstance(body, RemoteAddress):
+        if body.url:
+            address = urlsplit(body.url)
+            if (address.scheme not in ('http', 'https') or not address.hostname
+                    or address.username is not None or address.query or address.fragment
+                    or address.port == 0 or any(ch.isspace() for ch in body.url)):
+                raise ValueError('仅保存不含凭据、查询参数或片段的 HTTP(S) 地址')
+    elif body.policy not in {p.stem for p in (CONFIG_DIR / 'policy').glob('*.yaml')}:
+        raise ValueError('请选择已有策略')
+    return history.save_inference(**body.model_dump())
 
 
 @router.post('/dataset/history/delete')
