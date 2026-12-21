@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import FieldHelp from './FieldHelp.vue'
 import { connection, type ConnectionRole, type ConnectionStatus } from '../api/inference'
 import { errorMessage } from '../lib/format'
 
@@ -98,8 +99,17 @@ onBeforeUnmount(() => {
       <label v-else class="field">
         <span class="field-label">SSH 目标</span>
         <input v-model="target" :disabled="pending" placeholder="user@GPU_HOST" spellcheck="false" @input="emit('reset')" />
-        <span class="field-hint">需预先验证主机指纹并配置免交互 SSH 登录。已有推理地址可跳过此步。</span>
       </label>
+      <FieldHelp v-if="server" title="如何生成服务令牌？">
+        <p>在服务器终端运行下方命令，复制输出的随机字符串填入上方。通过安全渠道交给主机端，双方使用同一串字符。</p>
+        <code>python -c "import secrets; print(secrets.token_urlsafe(32))"</code>
+        <p>服务令牌不会保存。遗失后请生成新令牌并重新启动策略服务。</p>
+      </FieldHelp>
+      <FieldHelp v-else title="如何获取 SSH 目标？">
+        <p>使用服务器的 SSH 登录账号和主机端可访问的地址，例如 <code>robot@192.168.1.20</code>。已配置 SSH 别名时也可直接填别名。</p>
+        <p>在 Linux 服务器上用 <code>whoami</code> 查看当前账号，用 <code>hostname -I</code> 查看 IP。多网卡时，选择主机端能访问的 IP。</p>
+        <p>先在主机端用 <code>ssh 用户名@地址</code> 核对主机指纹，并确认密钥可免交互登录。已有可用推理地址时可跳过 SSH。</p>
+      </FieldHelp>
       <button type="button" class="btn primary" :disabled="disabled || pending || !canStart" @click="change(false)">
         {{ pending ? '正在启动…' : server ? '一键启动服务' : '一键连接' }}
       </button>

@@ -5,6 +5,7 @@ import RemoteConnection from '../components/RemoteConnection.vue'
 import { pingRemoteInference, predictRemote, type ConnectionRole } from '../api/inference'
 import { api } from '../api/client'
 import { scanCheckpoints } from '../api/models'
+import FieldHelp from '../components/FieldHelp.vue'
 import FoldPanel from '../components/FoldPanel.vue'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import RecordHistoryInput from '../components/RecordHistoryInput.vue'
@@ -451,7 +452,16 @@ async function onCameraUnbound() {
               :placeholder="studio.selectedPolicy ? 'bc.pt 或 pretrained_model 目录' : '请先选择策略'"
               empty-text="暂无记录，可扫描权重或手动填写" />
           </div>
+          <FieldHelp v-if="server" title="如何选择策略和权重路径？">
+            <p>从训练记录查看策略名称，在右上角选中相同策略，点「扫描权重」，再从路径下拉列表选择对应训练步数。</p>
+            <p>权重默认位于 <code>{{ studio.config.logging?.train_root || 'outputs/train' }}/模型运行名/checkpoints/步数/</code>。BC 选择 <code>bc.pt</code>，其他策略选择完整的 <code>pretrained_model</code> 目录。</p>
+            <p>在其他机器训练时，先将可信权重和配套文件复制到服务器，再填写服务器本地路径。</p>
+          </FieldHelp>
           <ConfigForm :fields="server ? visibleLocalFields.filter(f => f.key === 'inference.device') : visibleLocalFields" :values="local.values" :disabled="busy" />
+          <FieldHelp v-if="server" title="如何确认推理设备？">
+            <p>在启动 ILBench 的 Python 环境运行下方命令。返回 <code>True</code> 时可选 cuda，否则选 cpu 并确认模型支持 CPU。</p>
+            <code>python -c "import torch; print(torch.cuda.is_available())"</code>
+          </FieldHelp>
         </div>
         <RemoteConnection v-if="mode === 'remote'" :key="role" v-model:pending="connecting"
           :role="role" :disabled="busy || saving || predicting || pinging || studio.loading"
@@ -466,7 +476,19 @@ async function onCameraUnbound() {
               :disabled="busy || predicting || pinging" />
             <span class="field-hint">更改地址后请重新输入令牌。</span>
           </div>
-          <ConfigForm :fields="remoteFields.slice(1)" :values="remote.values" :disabled="busy || predicting || pinging" />
+          <FieldHelp title="如何获取远端推理地址？">
+            <p>「一键连接」会自动填入 <code>{{ tunnel }}</code>。手动建立 SSH 隧道时，使用主机端转发的端口，两端默认端口可在 <code>configs/remote/default.yaml</code> 的 <code>server.port</code> 核对。</p>
+            <p>使用其他服务时，请向部署者获取完整的预测接口地址，确认可信后再输入令牌。</p>
+          </FieldHelp>
+          <ConfigForm :fields="remoteFields.slice(1, 2)" :values="remote.values" :disabled="busy || predicting || pinging" />
+          <FieldHelp title="如何获取访问令牌？">
+            <p>向服务器操作者获取启动策略服务时填写的「服务令牌」。使用第三方服务时请向管理员获取。不要填写 SSH 密码或私钥。</p>
+          </FieldHelp>
+          <ConfigForm :fields="remoteFields.slice(2)" :values="remote.values" :disabled="busy || predicting || pinging" />
+          <FieldHelp title="如何设置请求超时和最大测试帧数？">
+            <p>这两项已从配置载入。请求超时以秒为单位，可根据单帧预测耗时留出余量。调整它不会放宽真机动作时效限制。</p>
+            <p>最大测试帧数限制本次推理步数。首次验证可填 10，先只读运行，确认结果后再增加。</p>
+          </FieldHelp>
         </div>
         <button v-if="!server" type="button" class="btn save" :disabled="connecting || saving || busy || !loaded || (mode === 'local' && !studio.selectedPolicy)"
           @click="savePaths">{{ mode === 'local' ? '保存路径' : '保存地址' }}</button>
@@ -527,8 +549,7 @@ async function onCameraUnbound() {
     </FoldPanel>
 
     <div class="wide-aside">
-      <section v-if="server" class="panel">
-        <header class="panel-head"><span class="panel-title">服务器端部署</span></header>
+      <FoldPanel v-if="server" title="服务器端部署">
         <div class="panel-body deployment">
           <p>选择训练时的策略、可信的本机权重和设备，设置强随机令牌。主机端需使用同一令牌，令牌不会写入历史。</p>
           <p>启动后保持服务运行，由主机端连接本机 SSH。每次只接受一个推理作业，关闭页面不会停止服务。</p>
@@ -538,7 +559,7 @@ async function onCameraUnbound() {
             <pre>python scripts/serve_remote.py --policy bc --checkpoint models/run/bc.pt --device cpu</pre>
           </details>
         </div>
-      </section>
+      </FoldPanel>
       <section v-else v-panel-size data-layout-id="stream" class="panel">
         <header class="panel-head">
           <span class="panel-title">实时画面</span>
@@ -560,8 +581,7 @@ async function onCameraUnbound() {
       </section>
 
       <div v-if="mode === 'remote' && !server" class="aside-grid">
-        <section v-panel-size data-layout-id="remote" class="panel">
-          <header class="panel-head"><span class="panel-title">连接服务器</span></header>
+        <FoldPanel v-panel-size data-layout-id="remote" title="连接服务器">
           <div class="panel-body deployment">
             <p>在服务器上选择「服务器端」并启动服务。本机填写 SSH 目标后点「一键连接」，地址自动填入后再输入令牌。</p>
             <details>
@@ -578,10 +598,9 @@ async function onCameraUnbound() {
                 @click="remote.values['remote.url'] = tunnel">填入隧道地址</button>
             </details>
           </div>
-        </section>
+        </FoldPanel>
 
-        <section v-panel-size data-layout-id="remote-help" class="panel">
-          <header class="panel-head"><span class="panel-title">远程推理使用说明</span></header>
+        <FoldPanel v-panel-size data-layout-id="remote-help" title="远程推理使用说明">
           <div class="panel-body">
             <ul class="check-list">
               <li>在可信服务器上先加载模型，配置相同的相机键、任务和归一化。填写完整预测地址（如 https://host/predict）。工作台不会上传权重或启动远端服务。</li>
@@ -591,7 +610,7 @@ async function onCameraUnbound() {
               <li>先只读检查预测。双重确认后才由本机限位、限制单步变化并下发。超时、反馈异常或动作无效时停止。可在运行记录点「停止」。</li>
             </ul>
           </div>
-        </section>
+        </FoldPanel>
       </div>
     </div>
   </div>

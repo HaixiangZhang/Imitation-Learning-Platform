@@ -506,11 +506,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <PageHeader :title="current?.label ?? '环境准备'"
-    :description="current?.detail ?? '选择一个项目，查看环境或准备实验。'">
+  <PageHeader title="环境准备" description="点击下方入口展开内容，再次点击即可收起。">
     <template #actions>
-      <RouterLink v-if="current" to="/setup" class="btn ghost">返回环境准备</RouterLink>
-      <RouterLink v-else to="/record" class="btn ghost">下一步：数据采集</RouterLink>
+      <RouterLink to="/record" class="btn ghost">下一步：数据采集</RouterLink>
       <button v-if="section === 'runtime'" class="btn primary" type="button"
         :disabled="studio.runtimeStatus === 'loading'" @click="studio.loadRuntime('scan')">
         {{ studio.runtimeStatus === 'loading' ? '读取中…' : '手动扫描' }}
@@ -518,8 +516,10 @@ onBeforeUnmount(() => {
     </template>
   </PageHeader>
 
-  <nav v-if="!current" aria-label="环境准备项目" class="setup-index">
-    <RouterLink v-for="item in sections" :key="item.key" :to="{ query: { section: item.key } }"
+  <nav aria-label="环境准备项目" class="setup-index">
+    <RouterLink v-for="item in sections" :key="item.key"
+      :to="{ path: '/setup', query: section === item.key ? {} : { section: item.key } }"
+      :aria-expanded="section === item.key" aria-controls="setup-content" :title="item.detail"
       class="panel setup-link" :aria-label="item.label">
       <AppIcon :name="item.icon" :size="20" />
       <span class="panel-title">{{ item.label }}</span>
@@ -529,7 +529,8 @@ onBeforeUnmount(() => {
     </RouterLink>
   </nav>
 
-  <section v-else-if="section === 'runtime'" class="panel diagnostics">
+  <div id="setup-content">
+  <section v-if="section === 'runtime'" class="panel diagnostics">
       <div class="panel-body">
         <h2 class="panel-title">环境信息</h2>
         <p v-if="studio.runtimeStatus === 'unavailable'" class="note">
@@ -932,6 +933,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+  </div>
 </template>
 
 <style scoped>
@@ -939,11 +941,21 @@ onBeforeUnmount(() => {
 .follow-metrics summary { cursor: pointer; }
 .follow-metrics table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
 .follow-metrics th { text-align: right; }
-.setup-index { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 228px), 1fr)); }
-.setup-link { display: flex; align-items: center; gap: 12px; padding: 18px; color: var(--ink); text-decoration: none; }
+.setup-index { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+.setup-link { display: flex; align-items: center; gap: 9px; padding: 14px; min-width: 0; color: var(--ink); text-decoration: none; }
 .setup-link .icon, .setup-link small { color: var(--clay); }
-.setup-link .next { margin-left: auto; transform: rotate(-90deg); }
-.setup-link:hover { border-color: var(--accent); }
+.setup-link .next { margin-left: auto; transition: transform 160ms ease; }
+.setup-link[aria-expanded="true"] { background: var(--clay-soft); color: var(--clay); }
+.setup-link[aria-expanded="true"] .next { transform: rotate(180deg); }
+.setup-link:hover, .setup-link[aria-expanded="true"] { border-color: var(--accent); }
+@container main (max-width: 830px) {
+  .setup-index { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .setup-link { padding: 10px; gap: 5px; flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #setup-content > * { animation: reveal 160ms ease-out; }
+  @keyframes reveal { from { transform: translateY(-6px); opacity: 0; } }
+}
 .panel { resize: none; }
 .diagnostics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .diagnostics h2 { margin: 0 0 14px; }
