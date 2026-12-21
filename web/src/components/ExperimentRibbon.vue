@@ -23,7 +23,7 @@ const stages = [
     >
       <span class="ribbon-index">{{ String(index + 1).padStart(2, '0') }}</span>
       <span class="ribbon-label">{{ stage.label }}</span>
-      <span class="ribbon-icon">
+      <span v-if="index < stages.length - 1" class="ribbon-icon">
         <AppIcon name="arrow" />
       </span>
     </RouterLink>
@@ -34,66 +34,30 @@ const stages = [
 .ribbon {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  overflow: hidden;
-  border: 1px solid var(--line);
+  gap: 4px;
+  padding: 6px;
+  background: var(--bone);
   border-radius: var(--radius);
-  background: var(--paper);
 }
 
 .ribbon-step {
-  position: relative;
-  display: grid;
-  gap: 3px;
-  padding: 16px 18px 15px;
-  border-left: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
   color: var(--ink);
   text-decoration: none;
-  transition: background 160ms ease;
 }
 
-.ribbon-step:first-child {
-  border-left: 0;
-}
+.ribbon-step:hover { background: var(--paper); }
+.ribbon-step.active { background: var(--clay-soft); color: var(--clay); }
+.ribbon-index { color: var(--muted); font: 12px var(--font-mono); }
+.ribbon-label { font-size: 14px; font-weight: 550; }
+.ribbon-icon { margin-left: auto; color: var(--muted); }
 
-.ribbon-step:hover {
-  background: var(--bone);
-}
-
-.ribbon-step.active {
-  background: var(--bone);
-  box-shadow: inset 0 2px 0 var(--clay);
-}
-
-.ribbon-index {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-}
-
-.ribbon-label {
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 520;
-  line-height: 1.2;
-}
-
-.ribbon-icon {
-  position: absolute;
-  top: 15px;
-  right: 14px;
-  color: var(--muted);
-  opacity: 0.42;
-}
-
-.ribbon-icon .icon {
-  width: 13px;
-  height: 13px;
-}
-
-@media (max-width: 860px) {
-  .ribbon {
-    grid-template-columns: repeat(5, minmax(136px, 1fr));
-    overflow-x: auto;
-  }
+@container main (max-width: 720px) {
+  .ribbon-step { flex-direction: column; gap: 4px; padding: 8px 2px; }
+  .ribbon-icon { display: none; }
 }
 </style>

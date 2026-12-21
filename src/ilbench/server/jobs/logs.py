@@ -1,8 +1,11 @@
 import codecs
 import json
+import math
 import os
+import re
 from pathlib import Path
 
+from ...metrics import parse_metrics, read_metrics
 from ...paths import PROJECT_ROOT, display_path
 
 TAIL_BYTES = 60000
@@ -101,18 +104,36 @@ class LogReader:
         self._decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
 
 
+_COUNTER = r'[0-9]{1,16}(?:\.[0-9]+)?[KMBTQ]?'
+_LOSS = r'[-+]?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?'
+_TRAIN_LINE = re.compile(
+    rf'(?<!\S)step:{_COUNTER} +smpl:{_COUNTER} +ep:{_COUNTER} +epch:[0-9]+(?:\.[0-9]+)? +loss:({_LOSS})(?=\s|$)'
+)
+_EVAL_LINE = re.compile(rf'(?<!\S)step ([0-9]{{1,15}}): eval_loss=({_LOSS})\s*$')
+
+
+def training_log_metrics(log: str) -> list[dict]:
+    """仅取 LeRobot 日志快照中可识别的值。训练步数会被舍入成 1K 等，不推断步数。"""
+    rows = []
+    for line in log.splitlines():
+        if match := _TRAIN_LINE.search(line):
+            loss = float(match[1])
+            if math.isfinite(loss):
+                rows.append({'loss': loss, 'source': 'log'})
+        elif match := _EVAL_LINE.search(line):
+            loss = float(match[2])
+            if math.isfinite(loss):
+                rows.append({'step': int(match[1]), 'eval_loss': loss, 'source': 'log'})
+    return rows
+
+
 def metrics(output: Path, *, recent: bool = False) -> list[dict]:
+    if not recent:
+        return read_metrics(output)
     path = output / 'metrics.jsonl'
-    if not path.exists():
+    if path.is_symlink() or not path.is_file():
         return []
-    result = []
-    text = tail(path) if recent else path.read_text()
-    for line in text.splitlines():
-        try:
-            result.append(json.loads(line))
-        except ValueError:
-            pass
-    return result
+    return parse_metrics(tail(path).splitlines())
 
 
 def artifacts(output: Path, limit: int = 300) -> list[str]:

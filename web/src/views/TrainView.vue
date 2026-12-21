@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
+import { datasetSummary } from '../lib/datasetSummary'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import ConfigForm from '../components/ConfigForm.vue'
 import FoldPanel from '../components/FoldPanel.vue'
@@ -43,6 +44,12 @@ const { values, collect } = useConfigForm(fields, computed(() => studio.config))
 const ready = computed(() => Boolean(studio.selectedPolicy && studio.config.train) &&
   (!studio.config.policy?.name || studio.config.policy.name === studio.policy))
 const locked = computed(() => studio.loading || busy.value || applying.value || !ready.value)
+const tuningSummary = computed(() => {
+  if (!ready.value) return ''
+  const steps = values['train.steps']
+  const batch = values['train.batch_size']
+  return [Number.isFinite(batch) && `Batch ${batch}`, Number.isFinite(steps) && `${steps} 步`].filter(Boolean).join(' · ')
+})
 const resuming = computed(() => studio.policy !== 'bc' && !!String(values['train.resume']).trim())
 const recommendationInputs = computed(() => ({
   policy: studio.policy,
@@ -331,7 +338,8 @@ function closeBrowser() {
   </PageHeader>
 
   <div class="wide-layout train-layout">
-    <FoldPanel v-panel-size data-layout-id="parameters" title="数据集与底模" v-model:open="parametersOpen">
+    <FoldPanel v-panel-size data-layout-id="parameters" title="数据集与底模" v-model:open="parametersOpen"
+      :summary="datasetSummary(values['dataset.repo_id'])">
       <div class="panel-body">
         <div class="training-fields">
           <DatasetFields hide-fractions ref="datasetPanel" :values="values" :disabled="locked" :ready="ready" />
@@ -354,7 +362,8 @@ function closeBrowser() {
 
     <div ref="workspace" class="train-workspace" :class="{ folded: tuningFolded }"
       :style="{ '--tuning-width': tuningWidth ? tuningWidth + 'px' : undefined }">
-      <FoldPanel v-panel-size data-layout-id="tuning" title="训练调参" :open="!tuningFolded" @update:open="tuningFolded = !$event">
+      <FoldPanel v-panel-size data-layout-id="tuning" title="训练调参" :summary="tuningSummary"
+        :open="!tuningFolded" @update:open="tuningFolded = !$event">
         <div class="panel-body">
           <div class="training-fields">
             <ConfigForm :fields="tuningFields" :values="values" :disabled="locked" />
@@ -363,14 +372,16 @@ function closeBrowser() {
               :scanning="checkpointBusy" :disabled="locked" :error="checkpointError" @scan="loadCheckpoints" />
           </div>
 
-          <label class="field wide extra-field">
-            <span class="field-label">高级覆盖 <span class="tag" data-kind="shared">可选</span></span>
-            <textarea v-model="extra" spellcheck="false" :disabled="locked" />
-            <span class="field-hint">
-              点分键 JSON，例如 <span class="inline-code">{"+train.extra.num_workers": 2}</span>。
-              表单字段优先于这里的高级覆盖。
-            </span>
-          </label>
+          <details class="extra-field">
+            <summary>高级覆盖 <span v-if="extra.trim() && extra.trim() !== '{}'" class="tag" data-kind="shared">已填写</span></summary>
+            <label class="field">
+              <span class="field-label">点分键 JSON</span>
+              <textarea v-model="extra" spellcheck="false" :disabled="locked" />
+              <span class="field-hint">
+                例如 <span class="inline-code">{"+train.extra.num_workers": 2}</span>。同名参数以表单为准。
+              </span>
+            </label>
+          </details>
         </div>
       </FoldPanel>
       <ColumnGrip v-if="!tuningFolded" label="调整调参与建议栏宽度" :width="currentWidth"
@@ -435,9 +446,8 @@ function closeBrowser() {
   .training-fields :deep(.form-grid) { grid-template-columns: minmax(0, 1fr); }
 }
 
-.extra-field {
-  margin-top: 18px;
-}
+.extra-field { margin-top: 16px; border-top: 1px solid var(--line); }
+.extra-field summary { cursor: pointer; padding: 12px 0; color: var(--ink-soft); font-size: 13px; font-weight: 540; }
 
 .command-panel { display: flex; flex-direction: column; }
 .command-panel .panel-head { flex: none; gap: 10px; padding: 12px 16px; }

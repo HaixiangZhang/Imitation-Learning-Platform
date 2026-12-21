@@ -103,7 +103,7 @@ onMounted(() => {
     <section v-panel-size data-layout-id="outputs" class="panel">
       <header class="panel-head">
         <span class="panel-title">产物</span>
-        <span class="mono muted">local artifacts</span>
+        <span class="muted">本地文件</span>
       </header>
       <div class="panel-body tight panel-scroll">
         <RouterLink to="/inspect" class="artifact-row">

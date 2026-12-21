@@ -193,11 +193,22 @@ watch([mode, liveLocal, executeArm, () => studio.selectedPolicy, local.values, r
 })
 watch(() => remote.values['remote.url'], () => {
   remote.values['remote.token'] = ''
+})
+watch([() => remote.values['remote.url'], () => remote.values['remote.token']], () => {
   pingText.value = ''
   predictText.value = ''
+  remoteError.value = ''
 })
 
 const isRealRobot = computed(() => executeArm.value && confirmSafety.value)
+
+const inferenceSummary = computed(() => {
+  const policy = studio.selectedPolicy?.toUpperCase()
+  if (server.value) return policy
+  if (!deviceMode.value) return ['离线回放', policy].filter(Boolean).join(' · ')
+  const execution = isRealRobot.value ? '真机执行' : executeArm.value ? '待安全确认' : '只读'
+  return [execution, mode.value === 'remote' ? '主机端' : policy].filter(Boolean).join(' · ')
+})
 
 const description = computed(() =>
   mode.value === 'local'
@@ -283,6 +294,7 @@ function formatAction(action: number[]) {
 async function pingRemote() {
   remoteError.value = ''
   pingText.value = ''
+  predictText.value = ''
   const payload = remotePayload()
   if (!payload.url) {
     remoteError.value = '请先填写远端推理地址。'
@@ -428,9 +440,16 @@ async function onCameraUnbound() {
       <button class="btn" :class="{ active: server }" :aria-pressed="server" type="button"
         :disabled="locked" @click="switchRole('server')">服务器端</button>
     </div>
+    <ol v-if="!server" class="connection-steps" aria-label="建议验证顺序">
+      <li :class="{ checked: String(remote.values['remote.url'] ?? '').trim() }">填写地址</li>
+      <li :class="{ checked: pingText }">服务连通</li>
+      <li :class="{ checked: predictText }">单帧验证</li>
+      <li>只读演练</li>
+    </ol>
   </div>
   <div class="wide-layout">
     <FoldPanel v-panel-size data-layout-id="parameters" v-model:open="parametersOpen"
+      :summary="inferenceSummary"
       :title="mode === 'local' ? '推理参数' : server ? '服务器端参数' : '远程推理参数'">
       <div class="panel-body">
         <div v-show="mode === 'local' || server" class="paths" :inert="connecting">
@@ -625,7 +644,18 @@ async function onCameraUnbound() {
 </template>
 
 <style scoped>
-.role-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; color: var(--muted); font-size: 13px; }
+.role-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px; color: var(--muted); font-size: 13px; }
+.connection-steps {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  margin: 0; padding: 0; list-style: none; counter-reset: stage; font-size: 12px;
+}
+.connection-steps li { counter-increment: stage; display: flex; align-items: center; gap: 6px; }
+.connection-steps li::before {
+  content: counter(stage); display: grid; place-items: center; width: 20px; height: 20px;
+  background: var(--bone-deep); border-radius: 50%; font-size: 11px;
+}
+.connection-steps .checked { color: var(--clay); }
+.connection-steps .checked::before { content: '✓'; background: var(--clay-soft); }
 .deployment { display: grid; gap: 12px; font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
 .deployment > *, .deployment p { margin: 0; min-width: 0; }
 .deployment summary { cursor: pointer; font-weight: 600; }

@@ -382,3 +382,19 @@ test('本地设备推理默认只读，切换模式或更换模型清除确认',
   await page.getByRole('button', { name: '开始本地推理（真机）' }).click()
   expect((await start).postDataJSON()).toMatchObject({ action: 'inference', confirm: true, local_mode: 'execute' })
 })
+
+test('运行详情只显示所选内容，切换作业后回到日志', async ({ page }) => {
+  await mockStudio(page)
+  await page.goto('/jobs?id=latest')
+  const group = page.getByRole('group', { name: '运行详情' })
+  const logs = page.locator('.log-panel')
+  await expect(logs).toBeVisible()
+  for (const [name, text] of [['结果', '任务结果'], ['指标', '作业指标'], ['文件', '输出文件'], ['配置', '实际执行命令']]) {
+    await group.getByRole('button', { name }).click()
+    await expect(page.getByText(text, { exact: true })).toBeVisible()
+    await expect(logs).toBeHidden()
+  }
+  await page.getByRole('button', { name: /older/ }).click()
+  await expect(page.locator('.detail-meta')).toContainText('older')
+  await expect(logs).toBeVisible()
+})

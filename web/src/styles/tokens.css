@@ -1,17 +1,17 @@
 :root {
   color-scheme: light;
   --bone: #f5f6f8;
-  --bone-deep: #eff1f5;
+  --bone-deep: #eef1f5;
   --paper: #fff;
-  --field: #fff;
+  --field: #f7f8fa;
   --ink: #17191d;
   --ink-soft: #383e48;
   --muted: #606977;
-  --accent: #0065d1;
+  --accent: #0066cc;
   --accent-hover: #0056b7;
   --on-accent: #fff;
   --clay: #005abb;
-  --clay-soft: #e1edff;
+  --clay-soft: #e3edfc;
   --sage: #325a83;
   --sage-soft: #e8f0f9;
   --steel: #515c6a;
@@ -25,15 +25,22 @@
   --font-body: -apple-system, BlinkMacSystemFont, 'Inter Variable', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
   --font-display: var(--font-body);
   --font-mono: 'SFMono-Regular', ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace;
-  --radius: 14px;
+  --workspace: #fff;
+  --rail: #f4f5f7;
+  --workspace-radius: 20px;
+  --panel-padding: 16px;
+  --control-height: 40px;
+  --radius: 12px;
   --radius-sm: 8px;
   --shadow: 0 10px 34px rgb(12 31 59 / 12%);
-  --panel-shadow: 0 1px 3px rgb(13 32 65 / 4%);
+  --panel-shadow: none;
   --focus-ring: color-mix(in srgb, var(--accent) 21%, transparent);
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
+  --workspace: #15171b;
+  --rail: #101114;
   --bone: #101114;
   --bone-deep: #17191d;
   --paper: #1e2126;
@@ -57,5 +64,4 @@
   --danger-line: #74404a;
   --amber: #c0cee3;
   --shadow: 0 12px 40px rgb(0 0 0 / 32%);
-  --panel-shadow: 0 2px 5px rgb(0 0 0 / 12%);
 }

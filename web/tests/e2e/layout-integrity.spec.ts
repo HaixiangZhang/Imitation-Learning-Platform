@@ -134,3 +134,21 @@ test('外观独立于布局，跟随系统并在刷新后保留用户选择', as
   await picker.selectOption('light')
   await expect(html).toHaveAttribute('data-theme', 'light')
 })
+
+test('纯白工作区与灰色侧栏分离，桌面与窄屏都能隐藏和恢复导航', async ({ page }) => {
+  await page.goto('/inspect')
+  const sidebar = page.locator('.sidebar')
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  const main = page.locator('.main')
+  await expect(main).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(sidebar).not.toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(main).not.toHaveCSS('border-top-left-radius', '0px')
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    await page.getByRole('button', { name: '收起侧边栏' }).click()
+    await expect(nav).toBeHidden()
+    await page.getByRole('button', { name: '展开侧边栏' }).click()
+    await expect(nav).toBeVisible()
+    await expect(page.getByRole('heading', { name: '数据集检查' })).toBeVisible()
+  }
+})

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 
 import FoldPanel from '../components/FoldPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
+import TrainingCurve from '../components/TrainingCurve.vue'
 import { useExperiment } from '../composables/useExperiment'
 
 const parametersOpen = ref(true)
@@ -21,12 +22,14 @@ async function start() {
 <template>
   <PageHeader
     title="实验评估"
-    description="读取真实试验结果 JSON，计算成功率。不在界面里生成模拟数据。"
+    description="查看训练曲线，或从试验结果 JSON 计算任务成功率。"
   >
     <template #actions>
       <RouterLink to="/jobs" class="btn ghost">运行记录</RouterLink>
     </template>
   </PageHeader>
+
+  <TrainingCurve />
 
   <div class="experiment-layout">
     <FoldPanel v-panel-size data-layout-id="input" title="评估输入" v-model:open="parametersOpen">
@@ -59,11 +62,10 @@ async function start() {
         <div class="panel-body">
           <pre class="code-block">[
   {"success": true},
-  {"success": false},
-  {"success": true}
+  {"success": false}
 ]</pre>
           <p class="panel-note">
-            评估只汇总成功率。成功率不能替代真机表现，失败原因和超时仍应记录在原始试验数据里。
+            此示例的成功率为 50%。请在原始记录里保留失败原因和超时信息。
           </p>
         </div>
       </section>

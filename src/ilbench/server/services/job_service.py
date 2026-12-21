@@ -16,7 +16,7 @@ from ...runtime.record_session import STOPPED, frame_path
 from ...hardware.dm_arm.homing import validate_hold_config
 from ...data.record import validate_record
 from ...paths import PROJECT_ROOT, display_path, resolve_path
-from ..jobs.logs import artifacts, log_snapshot, metrics, read_result
+from ..jobs.logs import artifacts, log_snapshot, metrics, read_result, training_log_metrics
 from ..jobs.metadata import launch_metadata
 from ..jobs.runner import Runner
 from ..jobs.store import JobStore
@@ -333,11 +333,14 @@ class JobService:
         folder = self.store.folder(ident)
         output = resolve_path(job['output'])
         log, offset = log_snapshot(folder / 'console.log')
+        points = metrics(output, recent=job['status'] == 'running')
+        if not points and job['action'] == 'train':
+            points = training_log_metrics(log)
         return {
             'job': job,
             'log': log,
             'log_size': offset,
-            'metrics': metrics(output, recent=job['status'] == 'running'),
+            'metrics': points,
             'artifacts': artifacts(output),
         }
 

@@ -32,8 +32,8 @@ const activeKey = computed(() => {
 
 const values = computed(() =>
   props.metrics
-    .map((metric) => Number(metric[activeKey.value]))
-    .filter((value) => Number.isFinite(value)),
+    .map((metric) => metric[activeKey.value])
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value)),
 )
 
 const points = computed(() => {

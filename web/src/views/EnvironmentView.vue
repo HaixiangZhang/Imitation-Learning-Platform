@@ -36,6 +36,11 @@ const filesOpen = ref(true)
 const editing = ref(false)
 
 const runtime = computed(() => studio.runtime)
+const bindingSummary = computed(() => {
+  const binding = runtime.value?.binding
+  if (binding) return binding.matches ? binding.kind + ' · 已绑定' : '需要重新绑定'
+  return runtime.value?.python?.version ? 'Python ' + runtime.value.python.version : '环境检查与扫描'
+})
 const interpreter = computed(() => runtime.value?.python?.executable || '—')
 const pythonVersion = computed(() => runtime.value?.python?.version || '—')
 const packages = computed(() =>
@@ -132,6 +137,8 @@ async function copyCommand(item: { title: string; command: string }) {
   }
   toast.push('ok', `已复制：${item.title}`)
 }
+
+const commandCount = groups.reduce((count, group) => count + group.items.length, 0)
 
 /* ---------- 文档 ---------- */
 
@@ -522,9 +529,13 @@ onBeforeUnmount(() => {
       :aria-expanded="section === item.key" aria-controls="setup-content" :title="item.detail"
       class="panel setup-link" :aria-label="item.label">
       <AppIcon :name="item.icon" :size="20" />
-      <span class="panel-title">{{ item.label }}</span>
-      <small v-if="item.key === 'docs' && docDirty">已修改</small>
-      <small v-if="item.key === 'teleop' && teleopActive">会话中</small>
+      <span class="setup-label">
+        <span class="panel-title">{{ item.label }}</span>
+        <small v-if="item.key === 'runtime'">{{ bindingSummary }}</small>
+        <small v-else-if="item.key === 'docs'">{{ docDirty ? '草稿未保存' : docsStatus === 'ready' ? docFiles.length + ' 份文档' : '阅读与编辑' }}</small>
+        <small v-else-if="item.key === 'teleop'">{{ teleopActive ? '会话中' : '演练与控制' }}</small>
+        <small v-else>{{ commandCount }} 条命令</small>
+      </span>
       <AppIcon name="chevron" class="next" />
     </RouterLink>
   </nav>
@@ -941,9 +952,11 @@ onBeforeUnmount(() => {
 .follow-metrics summary { cursor: pointer; }
 .follow-metrics table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
 .follow-metrics th { text-align: right; }
-.setup-index { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
-.setup-link { display: flex; align-items: center; gap: 9px; padding: 14px; min-width: 0; color: var(--ink); text-decoration: none; }
-.setup-link .icon, .setup-link small { color: var(--clay); }
+.setup-index { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.setup-link { resize: none; display: flex; align-items: center; gap: 9px; padding: 14px; min-width: 0; color: var(--ink); text-decoration: none; }
+.setup-label { display: grid; gap: 4px; min-width: 0; }
+.setup-link .icon { color: var(--clay); flex: none; }
+.setup-link small { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .setup-link .next { margin-left: auto; transition: transform 160ms ease; }
 .setup-link[aria-expanded="true"] { background: var(--clay-soft); color: var(--clay); }
 .setup-link[aria-expanded="true"] .next { transform: rotate(180deg); }
@@ -951,6 +964,9 @@ onBeforeUnmount(() => {
 @container main (max-width: 830px) {
   .setup-index { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .setup-link { padding: 10px; gap: 5px; flex-wrap: wrap; }
+}
+@container main (max-width: 380px) {
+  .setup-link > .icon:first-child { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
   #setup-content > * { animation: reveal 160ms ease-out; }
