@@ -171,7 +171,7 @@ def scan(policy_name, pretrained=None, root=None) -> dict:
     }
 
 
-def checkpoints(policy: str, root=None, var_dir=None) -> dict:
+def checkpoints(policy: str, root=None, var_dir=None, train_root=None) -> dict:
     """仅查找训练输出与权重目录，不跟随 last 等链接，也不扫描数据集和标定缓存。"""
     if policy not in EXPECTED_PRETRAINED:
         raise ValueError(f'未知策略：{policy}')
@@ -179,16 +179,35 @@ def checkpoints(policy: str, root=None, var_dir=None) -> dict:
     var = base / 'var' if root is not None else VAR_DIR
     if var_dir is not None:
         var = Path(var_dir)
-    folders = [base / name for name in ('models', 'weights', 'checkpoints', 'outputs')]
+    primary = _resolve(train_root or 'outputs/train', base)
+    folders = [primary, *(base / name for name in ('models', 'weights', 'checkpoints', 'outputs'))]
     if not var.is_symlink():
         folders.extend(var / name for name in ('jobs', 'outputs', 'weights', 'checkpoints'))
     found = []
+    visited = set()
     for folder in folders:
-        if folder.is_symlink() or not folder.is_dir():
+        if any(p.is_symlink() for p in (folder, *folder.parents)) or not folder.is_dir():
             continue
         for current, dirs, files in os.walk(folder):
             here = Path(current)
+            if here in visited:
+                dirs.clear()
+                continue
+            visited.add(here)
             dirs[:] = [name for name in dirs if not _skip(name) and not (here / name).is_symlink()]
+            # 自定义训练根目录只遍历 <模型>/checkpoints/<步数>/pretrained_model，
+            # 不递归扫描同目录的任意文件、优化器状态或日志。
+            primary_run = folder == primary
+            if primary_run:
+                parts = here.relative_to(primary).parts
+                if len(parts) == 1:
+                    dirs[:] = [d for d in dirs if d == 'checkpoints']
+                elif len(parts) == 3:
+                    dirs[:] = [d for d in dirs if d == 'pretrained_model' and policy != 'bc']
+                elif len(parts) >= 4:
+                    dirs.clear()
+                if len(parts) != (3 if policy == 'bc' else 4):
+                    continue
             if policy == 'bc':
                 targets = [here / name for name in files if name.endswith('.pt') and not name.startswith('.')]
             elif here.name == 'pretrained_model':
@@ -196,15 +215,20 @@ def checkpoints(policy: str, root=None, var_dir=None) -> dict:
             else:
                 continue
             for path in targets:
+                if path.is_symlink():
+                    continue
                 item = inspect_resume(policy, path, base)
                 try:
                     modified = path.lstat().st_mtime_ns
                 except OSError:
                     modified = 0
                 label = path.name if policy == 'bc' else here.parent.name
-                found.append((modified, {**item, 'name': label, 'path': _relative(path, base)}))
-    found.sort(key=lambda row: (-row[0], row[1]['path']))
-    return {'policy': policy, 'candidates': [item for _, item in found]}
+                if primary_run:
+                    step = here if policy == 'bc' else here.parent
+                    label = f'{step.parent.parent.name} · {step.name}'
+                found.append((not primary_run, -modified, {**item, 'name': label, 'path': _relative(path, base)}))
+    found.sort(key=lambda row: (row[0], row[1], row[2]['path']))
+    return {'policy': policy, 'candidates': [item for _, _, item in found]}
 
 
 def check(c, mode=None):

@@ -4,14 +4,15 @@
 因此页面和 CLI 共用同一套参数。
 """
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ...config import load
 from ...policies.remote_client import RemoteClient
 from ...runtime.rollout import read_observation
 from ..deps import get_jobs, get_stream, hardware_lock, require_idle_hardware
 from .schemas import RemoteSettingsRequest
-from .schemas_inference import RemotePredictRequest
+from .routes_terminal import _allowed_origin
+from .schemas_inference import HostConnection, RemotePredictRequest, ServerConnection, StopConnection
 
 router = APIRouter(tags=['inference'])
 
@@ -50,3 +51,29 @@ def predict(body: RemotePredictRequest, jobs=Depends(get_jobs), stream=Depends(g
     except (ImportError, RuntimeError, OSError) as exc:
         raise ValueError(f'只读采样失败，请检查设备与依赖：{exc}') from exc
     return client.predict(observation)
+
+
+def _connection(request: Request):
+    if (not request.client or request.client.host not in ('127.0.0.1', '::1')
+            or not _allowed_origin(request.headers.get('origin', ''), request.headers.get('host', ''))):
+        raise HTTPException(403, '仅允许本机页面管理推理连接')
+    if request.method == 'POST' and request.headers.get('content-type', '').split(';')[0] != 'application/json':
+        raise HTTPException(415, '仅接受 JSON 请求')
+    return request.app.state.connection
+
+
+@router.get('/inference/connection')
+def connection_status(service=Depends(_connection)):
+    return service.status()
+
+
+@router.post('/inference/connection/start')
+def start_connection(body: HostConnection | ServerConnection, service=Depends(_connection)):
+    return service.start(body)
+
+
+@router.post('/inference/connection/stop')
+def stop_connection(body: StopConnection, service=Depends(_connection), jobs=Depends(get_jobs)):
+    if body.role == 'host' and jobs.list(action='remote', status='running'):
+        raise ValueError('请先停止远程推理作业，再断开隧道')
+    return service.stop(body.role)

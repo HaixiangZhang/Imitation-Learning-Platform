@@ -95,3 +95,28 @@ def test_detail_still_exposes_log_and_artifacts(tmp_path):
     assert detail['log_size'] == 0
     assert detail['metrics'] == [{'step': 1, 'loss': 0.5}]
     assert any(path.endswith('metrics.jsonl') for path in detail['artifacts'])
+
+
+def test_training_summary_finds_model_not_optimizer(tmp_path):
+    from ilbench.server.api.routes_data import _weight_items
+    from ilbench.train import checkpoint
+
+    client, output = build(tmp_path)
+    root = tmp_path / 'outputs/train'
+    model = root / 'act_example'
+    step = model / 'checkpoints/010000'
+    native = step / 'pretrained_model'
+    native.mkdir(parents=True)
+    (native / 'config.json').write_text('{}')
+    (native / 'model.safetensors').touch()
+    (step / 'training_state').mkdir()
+    (step / 'training_state/optimizer_state.safetensors').touch()
+    (step.parent / 'last').symlink_to(step)
+    (output / 'training-output.json').write_text(json.dumps({'path': str(model)}))
+    assert checkpoint(output) == native
+    assert _weight_items(root) == [native]
+    (output / 'result.json').write_text(json.dumps({
+        'action': 'train', 'artifacts': [{'name': 'checkpoint', 'path': str(native)}],
+    }))
+    detail = client.get('/api/detail', params={'id': 'job001'}).json()
+    assert str(native) in detail['artifacts']

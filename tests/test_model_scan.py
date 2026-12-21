@@ -139,3 +139,24 @@ def test_smolvlm_sibling_is_dependency_not_policy(tmp_path, monkeypatch):
     assert '已发现 models/vision' in configure('org/vision', 'org/vision')
     assert 'tokenizer_name' in configure('models/vision', 'org/vision')
     assert not configure('models/vision', 'models/vision')
+
+
+def test_checkpoint_priority_and_link_filter(tmp_path):
+    import torch
+
+    primary = tmp_path / 'outputs/train/bc_example/checkpoints/000002/bc.pt'
+    old = tmp_path / 'var/jobs/legacy/output/bc.pt'
+    for target in (primary, old):
+        target.parent.mkdir(parents=True)
+        torch.save({'weights': torch.ones(1), 'dims': (), 'optimizer': {}, 'step': 2, 'split': {}}, target)
+    (primary.parent / 'link.pt').symlink_to(old)
+    (primary.parent.parent / 'last').symlink_to(primary.parent, target_is_directory=True)
+    (primary.parent.parent / '.tmp-save').mkdir()
+    (primary.parent.parent / '.tmp-save/bc.pt').write_bytes(b'partial')
+    result = models.checkpoints('bc', tmp_path)['candidates']
+    assert [item['path'] for item in result] == [p.relative_to(tmp_path).as_posix() for p in (primary, old)]
+    assert result[0]['name'] == 'bc_example · 000002'
+    custom = tmp_path / 'newroot'
+    primary.parents[3].rename(custom)
+    candidates = models.checkpoints('bc', tmp_path, train_root='newroot')['candidates']
+    assert candidates[0]['path'] == 'newroot/bc_example/checkpoints/000002/bc.pt'

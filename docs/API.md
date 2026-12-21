@@ -230,7 +230,7 @@
 ```json
 {
   "dataset": {"path": "data/recordings/pick_place", "exists": false, "episodes": null, "frames": null},
-  "weights": {"path": "var/jobs", "exists": true, "count": 0, "latest": null},
+  "weights": {"path": "outputs/train", "exists": true, "count": 0, "latest": null},
   "jobs": {"path": "var/jobs", "count": 33},
   "configs": {"path": "configs", "files": 25}
 }
@@ -267,6 +267,21 @@
 }
 ```
 
+### GET /api/training-runs
+
+返回按时间倒序排列的训练作业和模型目录。扫描 `logging.train_root`（默认 `outputs/train`）下直接包含 `checkpoints/` 的一级非隐藏目录，跳过符号链接，不加载模型。通过作业的 `training-output.json` 合并同一模型。未关联的作业保留原 ID，未关联的目录用 `folder:` 前缀生成选择器 ID。
+
+```json
+[
+  {"id":"ab12","job_id":"ab12","folder":"bc_run","policy":"bc","status":"completed"},
+  {"id":"folder:imported","job_id":null,"folder":"imported","policy":"","status":"folder"}
+]
+```
+
+### GET /api/training-runs/metrics?folder=imported
+
+只接受扫描结果中的模型目录名。读取该目录的 `metrics.jsonl`，返回 `{"metrics":[{"step":1000,"val_mse":0.12}]}`。无文件或无有效行时返回空数组。目录不存在或路径越界返回 404。关联作业有可绘制指标时，前端优先使用作业详情。
+
 ### GET /api/jobs
 
 返回按创建时间倒序的任务列表。服务重启后，未被追踪的 `running` 任务显示为 `interrupted`。支持 `action`、`status`、`policy`、`limit`、`offset` 查询参数；不带 `limit`/`offset` 时返回数组，带分页参数时返回：
@@ -291,11 +306,13 @@
   "log": "console.log 尾部内容",
   "log_size": 12345,
   "metrics": [{"step": 100, "val_mse": 0.12}],
-  "artifacts": ["var/jobs/.../output/bc.pt"]
+  "artifacts": ["outputs/train/bc_example/checkpoints/050000/bc.pt"]
 }
 ```
 
-也可使用兼容路径 `GET /api/detail?id=...`。`log_size` 是本次快照末尾的字节偏移，未写完的 UTF-8 字符留给下次读取。运行中的指标只取最近 60000 字节，完成后读取完整指标。前端用它作为 SSE 的初始 `offset`。
+也可使用兼容路径 `GET /api/detail?id=...`。`log_size` 是本次快照末尾的字节偏移，未写完的 UTF-8 字符留给下次读取。前端用 `log_size` 作为 SSE 的初始 `offset`。
+
+`metrics` 优先读取作业输出的 `metrics.jsonl`，运行中读取最近 60000 字节，结束后读取完整文件。跳过非对象、未写完和包含非有限数的行。仅训练作业没有可用指标时，详情接口从已有的控制台日志末段（最多 60000 字节）提取可识别的 LeRobot 指标，附加 `source: "log"`。例如 `{"loss":0.012,"source":"log"}` 按记录顺序展示，不反推经过缩写的步数。明确记录步数的验证损失保留 `step` 和 `eval_loss`。日志回退不写入文件，也不额外触发 SSE 事件。
 
 ### GET /api/jobs/{id}/result
 
@@ -367,6 +384,12 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 - `GET /health` 返回 ok、policy、device、camera_keys。
 - `POST /predict` 接收 `{"observations":{"state":[0,0,0,0,0,0,0],"images":{"observation.images.front":"<base64 JPEG>"}}}`，返回 `{"action":[0,0,0,0,0,0,0]}`。状态和动作均为七个有限数值。
 - 连续任务由客户端携带 `X-Ilbench-Session` 与从 0 递增的 `X-Ilbench-Step`，第 0 帧重置策略。不传头部按独立单帧处理。服务只保留一个连续会话，过期或乱序帧返回 409。
+
+### 本机连接管理
+
+- `GET /api/inference/connection` 返回 `{running, role, url, error}`，仅指当前 Studio 管理的进程，不保证远程服务已就绪。
+- `POST /api/inference/connection/start` 接受 `{role:"host", target:"user@gpu"}` 或 `{role:"server", policy, checkpoint, device, token}`。令牌仅传入服务子进程环境，不保存或回显。服务器只监听回环地址。主机以非交互 SSH 连接，必须已信任目标指纹。
+- `POST /api/inference/connection/stop` 接受 `{role}`。角色不一致、重复启动、远程作业期间断开隧道都会被拒绝。管理接口限本机，POST 使用 JSON。
 
 ### POST /api/inference/remote/ping
 
@@ -538,7 +561,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ### GET /api/models/checkpoints?policy=bc
 
-返回 `{policy, candidates}`，按修改时间从新到旧排列。候选项含 name、path、status、detail 和 size_bytes。BC 使用 .pt，原生策略使用 pretrained_model/train_config.json。未通过快检的候选保留原因，不能直接选择。
+返回 `{policy, candidates}`，优先扫描 `logging.train_root` 下的 `<模型运行名>/checkpoints/<步数>/`，再扫描兼容目录，各组按修改时间从新到旧排列。候选项含 name、path、status、detail 和 size_bytes。BC 使用 .pt，原生策略使用 pretrained_model/train_config.json。未通过快检的候选保留原因，不能直接选择。
 
 ### GET /api/models/scan?policy=smolvla
 
@@ -773,7 +796,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 ### GET /api/version
 
-返回后端版本 `{"version": "1.8.6"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。`pyproject.toml`、`__init__.py`、`web/package.json` 与 `web/package-lock.json` 的项目版本必须一致（`tests/server/test_version.py` 校验）。
+返回后端版本 `{"version": "1.8.7"}`，取自 `src/ilbench/__init__.py` 的 `__version__`。前端只用它做一致性提示：前端构建版本来自 `web/package.json`，两者不同时顶栏版本号标红，说明服务端托管的 `web/dist` 落后于当前代码。`pyproject.toml`、`__init__.py`、`web/package.json` 与 `web/package-lock.json` 的项目版本必须一致（`tests/server/test_version.py` 校验）。
 
 ### POST /api/gpu/preview 和 /api/gpu/terminate
 

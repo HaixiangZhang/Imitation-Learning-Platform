@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import type { DatasetPreview, DatasetPreviewNode, DatasetScan, DatasetScanEntry } from '../api/types'
 import type { DatasetQuality } from '../api/types/quality'
 import DeleteButton from '../components/DeleteButton.vue'
+import { datasetSummary } from '../lib/datasetSummary'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import FoldPanel from '../components/FoldPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -251,7 +252,8 @@ async function start() {
   <PageHeader title="数据集检查" description="选择本地数据集，检查数据质量并按 episode 划分训练、验证和测试集。" />
 
   <div class="wide-layout">
-    <FoldPanel v-panel-size data-layout-id="parameters" title="数据集参数" v-model:open="parametersOpen">
+    <FoldPanel v-panel-size data-layout-id="parameters" title="数据集参数" v-model:open="parametersOpen"
+      :summary="datasetSummary(values['dataset.repo_id'])">
       <div class="panel-body">
         <DatasetFields ref="datasetPanel" :values="values" :disabled="locked" :ready="!!studio.config.dataset" @select="previewSelection" />
         <p class="note inspect-hint">检查会读取当前数据并生成质量报告和划分文件。导入只传递参数，不启动训练。</p>

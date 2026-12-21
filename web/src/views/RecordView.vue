@@ -98,6 +98,11 @@ function rememberPreview(name: string, enabled: boolean) {
 const checking = ref(false)
 const checks = ref<HardwareCheck[]>([])
 
+const recordSummary = computed(() => {
+  const fps = values['record.fps']
+  const episodes = values['record.episodes']
+  return [Number.isFinite(fps) && `${fps} FPS`, Number.isFinite(episodes) && `${episodes} 条`].filter(Boolean).join(' · ')
+})
 const datasetName = computed(() => String(values['record.dataset_name'] ?? '').trim())
 
 const settings = ref<RecordSettings>()
@@ -334,7 +339,7 @@ async function onCameraChanged() {
   <div class="wide-layout record-layout">
     <div class="record-main" :class="{ failed: session?.status === 'failed' }">
     <FoldPanel v-panel-size data-layout-id="record-parameters" class="parameters" title="采集参数"
-      :open="!folded" @update:open="setParametersOpen">
+      :summary="recording || loading ? '' : recordSummary" :open="!folded" @update:open="setParametersOpen">
       <template #actions>
         <span v-if="!recording && (loading || dirty)" class="tag" data-kind="shared">{{ loading ? '正在读取…' : '有未保存的修改' }}</span>
       </template>

@@ -30,6 +30,7 @@ from .api import (
     routes_terminal,
 )
 from .services import teleop_service
+from .services.connection_service import Connection
 from .services.job_service import JobService
 
 logger = logging.getLogger('ilbench.server')
@@ -73,6 +74,10 @@ async def _shutdown(app: FastAPI) -> None:
             await asyncio.to_thread(jobs.runner.shutdown)
         except Exception:
             logger.exception('failed to stop job runner')
+    try:
+        await asyncio.to_thread(app.state.connection.stop)
+    except Exception:
+        logger.exception('failed to stop remote inference connection')
     stream = getattr(app.state, 'stream', None)
     if stream is not None:
         try:
@@ -92,6 +97,7 @@ async def lifespan(app: FastAPI):
 def create_app(job_service: JobService | None = None) -> FastAPI:
     app = FastAPI(title=PROJECT_NAME, version=__version__, lifespan=lifespan)
     app.state.jobs = job_service or JobService()
+    app.state.connection = Connection()
 
     origins = [
         item.strip()

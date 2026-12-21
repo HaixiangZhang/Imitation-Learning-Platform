@@ -169,7 +169,10 @@ const record = computed(() => manifest.value?.record ?? null)
         </div>
 
         <div v-if="splitRows.length" class="quality-block">
-          <span class="quality-label">数据划分</span>
+          <span class="quality-label">数据划分 · 按实际轨迹数</span>
+          <div v-if="splitRows.some(item => item.value)" class="split-bar" aria-hidden="true">
+            <span v-for="item in splitRows" :key="item.label" :style="{ flexGrow: item.value }" />
+          </div>
           <div class="quality-meta">
             <span v-for="item in splitRows" :key="item.label">
               {{ item.label }} <b class="mono">{{ item.value }}</b>
@@ -193,6 +196,11 @@ const record = computed(() => manifest.value?.record ?? null)
 </template>
 
 <style scoped>
+.split-bar { display: flex; height: 6px; overflow: hidden; border-radius: 4px; background: var(--bone); }
+.split-bar span { background: var(--accent); }
+.split-bar span:nth-child(2) { opacity: .55; }
+.split-bar span:last-child { opacity: .22; }
+
 .quality-actions {
   display: flex;
   align-items: center;

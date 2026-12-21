@@ -28,6 +28,30 @@ async function mockStudio(page: Page) {
   return calls
 }
 
+test('窄屏选中短线不遮挡文字，删除仅在勾选后显示红框', async ({ page }) => {
+  const calls = await mockStudio(page)
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.goto('/jobs?id=latest')
+  const row = page.getByRole('button', { name: /older/ })
+  await row.click()
+  await expect(row).toHaveClass(/active/)
+  const title = row.locator('.job-title')
+  await expect(title).toBeVisible()
+  expect((await title.boundingBox())!.x - (await row.boundingBox())!.x).toBeGreaterThanOrEqual(10)
+  expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+
+  const remove = page.getByRole('button', { name: /删除选中的/ })
+  await expect(remove).toBeDisabled()
+  const red = 'rgb(186, 39, 55)' // 浅色主题 --danger
+  await expect(remove).not.toHaveCSS('border-color', red)
+  await page.getByTitle('选择 older', { exact: true }).check()
+  await expect(remove).toBeEnabled()
+  await expect(remove).toHaveCSS('border-color', red)
+  page.once('dialog', dialog => dialog.dismiss())
+  await remove.click()
+  expect(calls).not.toContain('/api/jobs/delete')
+})
+
 test('completed jobs stop refreshing, and a hidden tab pauses its list', async ({ page }) => {
   const calls = await mockStudio(page)
   await page.clock.install()
@@ -103,7 +127,7 @@ test('setup diagnoses hardware separately and defaults to a dry run', async ({ p
     route.fulfill({ json: { ok: false, checks: [
       { ok: true, message: '从臂全部关节有反馈' }, { ok: false, message: '主臂缺少有效位置反馈' },
     ] } }))
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   await page.getByRole('button', { name: '只读检查连接' }).click()
   await expect(page.locator('.teleop-panel')).toContainText('主臂缺少有效位置反馈')
   await page.getByLabel('我已确认现场安全、急停可用').check()
@@ -141,7 +165,7 @@ test('hybrid mode only maps gripper keys', async ({ page }) => {
     if (req.url().endsWith('/step')) steps.push(req.postDataJSON().joints)
     return route.fulfill({ json: { active, phase: active ? 'following' : 'idle', mode: 'hybrid', step: 0.02, execute: false, message: '演练', action: [] } })
   })
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   await page.getByLabel('自定义（主臂 + 键盘夹爪）').check()
   await page.getByLabel('我已确认现场安全、急停可用').check()
   await page.getByRole('button', { name: '开始（演练）' }).click()
@@ -206,7 +230,7 @@ test('live hybrid detaches before a separately confirmed return, and stop interr
         peak_error_rad: [0.12, 0, 0.13, 0, 0, 0], peak_speed_rad_s: [1, 0, 2, 0, 0, 0] },
       mode: 'hybrid', step: 0.02, execute: true, last_error: null, last_action: null } })
   })
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   await expect(page.getByRole('button', { name: '回零并失能' })).toHaveCount(0)
   await page.getByText('跟随监测 · 49.8 Hz · 单步限幅 3 轴次').click()
   await expect(page.locator('.follow-metrics tbody tr')).toHaveCount(6)
@@ -243,7 +267,7 @@ test('lost leader never triggers return and stale confirmations cannot authorize
     return route.fulfill({ json: { active: true, phase: 'holding', started_at: session, mode: 'hybrid',
       step: 0.02, execute: true, last_error: '主臂位置读取超时', last_action: null } })
   })
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   const start = page.getByRole('button', { name: '回零并失能' })
   const confirm = page.getByRole('button', { name: '确认路径安全，开始回零' })
   await expect(page.getByText('主臂位置读取超时', { exact: true })).toBeVisible()
@@ -281,7 +305,7 @@ test('stopping supersedes a return request still waiting for its response', asyn
     active = false
     return route.fulfill({ json: { active: false, ok: true } })
   })
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   await page.getByRole('button', { name: '回零并失能' }).click()
   const response = page.waitForResponse('**/api/teleop/return-zero')
   await page.getByRole('button', { name: '确认路径安全，开始回零' }).click()
@@ -316,7 +340,7 @@ test('idle teleop edits speed without changing follow frequency and resets confi
     }
     return route.fulfill({ json: { revision: (saved ? 'b' : 'a').repeat(64), values } })
   })
-  await page.goto('/setup')
+  await page.goto('/setup?section=teleop')
   const confirm = page.getByLabel('我已确认现场安全、急停可用')
   await confirm.check()
   await page.getByText('遥操作参数', { exact: true }).click()
@@ -381,4 +405,20 @@ test('本地设备推理默认只读，切换模式或更换模型清除确认',
   const start = page.waitForRequest('**/api/launch')
   await page.getByRole('button', { name: '开始本地推理（真机）' }).click()
   expect((await start).postDataJSON()).toMatchObject({ action: 'inference', confirm: true, local_mode: 'execute' })
+})
+
+test('运行详情只显示所选内容，切换作业后回到日志', async ({ page }) => {
+  await mockStudio(page)
+  await page.goto('/jobs?id=latest')
+  const group = page.getByRole('group', { name: '运行详情' })
+  const logs = page.locator('.log-panel')
+  await expect(logs).toBeVisible()
+  for (const [name, text] of [['结果', '任务结果'], ['指标', '作业指标'], ['文件', '输出文件'], ['配置', '实际执行命令']]) {
+    await group.getByRole('button', { name }).click()
+    await expect(page.getByText(text, { exact: true })).toBeVisible()
+    await expect(logs).toBeHidden()
+  }
+  await page.getByRole('button', { name: /older/ }).click()
+  await expect(page.locator('.detail-meta')).toContainText('older')
+  await expect(logs).toBeVisible()
 })

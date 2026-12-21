@@ -137,7 +137,7 @@ def test_artifacts_summary(tmp_path):
     client = client_for(tmp_path)
     data = client.get('/api/artifacts').json()
     assert set(data) >= {'dataset', 'weights', 'jobs', 'configs'}
-    assert data['weights']['path'] == 'var/jobs'
+    assert data['weights']['path'] == 'outputs/train'
     assert isinstance(data['weights']['count'], int)
 
 

@@ -109,6 +109,10 @@ cd web && npm run build
 
 - 可调整的卡片使用 `v-panel-size` 和页内唯一、稳定的 `data-layout-id`。保存仅写入布局 JSON，禁止将任意 CSS、脚本或用户指定的文件路径写入前端源码。
 
+### 工作区布局
+
+浅色主题下主工作区使用纯白 `--workspace`，侧边栏使用 `--rail`，深色主题按同名变量切换。每页保留 `PageHeader` 和卡片内操作，不添加全局顶栏、底栏。主按钮、输入框及面板内边距复用 `--control-height` 和 `--panel-padding`。视频区域只显示设备实际画面或操作提示，不填充示意图。
+
 ### 参数卡片模板
 
-新建或调整参数区时复用 `web/src/components/FoldPanel.vue`。传入 `title`、`v-model:open`、`v-panel-size` 和唯一的 `data-layout-id`。正文自行包裹 `.panel-body`，右上角操作放入 `#actions`。收起时只留靠左的标题和箭头，使用 `v-show` 保留输入和草稿。终端、预览和停止操作须独立于参数卡。测试应覆盖键盘切换、折叠后状态保留及安全确认。
+新建或调整参数区时复用 `web/src/components/FoldPanel.vue`。传入 `title`、`v-model:open`、`v-panel-size` 和唯一的 `data-layout-id`。正文自行包裹 `.panel-body`，右上角操作放入 `#actions`。收起时保留靠左的标题和箭头，可用 `summary` 提供当前非敏感参数摘要，禁止回显令牌、连接地址和本地路径。保持按钮的无障碍名称稳定，使用 `v-show` 保留输入和草稿。终端、预览和停止操作须独立于参数卡。测试应覆盖键盘切换、折叠后状态保留及安全确认。

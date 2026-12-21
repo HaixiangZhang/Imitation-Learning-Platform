@@ -36,21 +36,22 @@ async function change(event: Event) {
 
 .policy-label {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 13px;
 }
 
 .policy-select select {
-  min-width: 104px;
+  min-width: 120px;
+  min-height: var(--control-height);
   padding: 6px 26px 6px 9px;
   border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  background-color: var(--paper);
+  border-radius: var(--radius-sm);
+  background-color: var(--field);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13px;
   appearance: none;
   background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
     linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-  background-position: calc(100% - 13px) 13px, calc(100% - 9px) 13px;
+  background-position: calc(100% - 13px) center, calc(100% - 9px) center;
   background-size: 4px 4px, 4px 4px;
   background-repeat: no-repeat;
 }

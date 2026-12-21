@@ -35,7 +35,7 @@ const datasetMeta = computed(() => {
   return parts.join(' · ') || '已发现数据集'
 })
 const weightsPath = computed(
-  () => artifacts.value?.weights.latest || artifacts.value?.weights.path || 'var/jobs',
+  () => artifacts.value?.weights.latest || artifacts.value?.weights.path || studio.config.logging?.train_root || '—',
 )
 const weightsMeta = computed(() => {
   const item = artifacts.value?.weights
@@ -65,20 +65,17 @@ onMounted(() => {
 </script>
 
 <template>
-  <PageHeader
-    title="工作台"
-    description="机器人模仿学习实验平台 · 查看数据集、模型权重和实验进度。"
-  >
-    <template #actions>
-      <RouterLink to="/jobs" class="btn ghost">运行记录</RouterLink>
-      <RouterLink to="/record" class="btn primary">
-        <AppIcon name="record" class="icon" />
-        开始采集
-      </RouterLink>
-    </template>
-  </PageHeader>
+  <PageHeader title="工作台" />
 
-  <ExperimentRibbon :active-action="activeAction" />
+  <section class="panel getting-started" aria-labelledby="guide-title">
+    <h2 id="guide-title" class="panel-title">使用说明</h2>
+    <p>
+      首次使用请先前往<RouterLink to="/setup">环境准备</RouterLink>，检查并绑定 Python 环境。
+      如需采集数据或连接真机，再手动扫描并核对设备。
+    </p>
+    <p>点击下方步骤进入对应页面。已有数据集可从检查开始，已有模型可直接进入推理。</p>
+    <ExperimentRibbon :active-action="activeAction" />
+  </section>
 
   <div v-if="runningJob" class="running-banner">
     <span class="running-mark"><i class="dot"></i>正在运行</span>
@@ -103,7 +100,7 @@ onMounted(() => {
     <section v-panel-size data-layout-id="outputs" class="panel">
       <header class="panel-head">
         <span class="panel-title">产物</span>
-        <span class="mono muted">local artifacts</span>
+        <span class="muted">本地文件</span>
       </header>
       <div class="panel-body tight panel-scroll">
         <RouterLink to="/inspect" class="artifact-row">
@@ -159,6 +156,24 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.getting-started {
+  padding: var(--panel-padding);
+  resize: none;
+}
+.getting-started p {
+  margin-top: 6px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.getting-started p a {
+  margin-inline: 4px;
+  color: var(--clay);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+.getting-started .ribbon { margin-top: 16px; }
+
 .running-banner {
   display: flex;
   align-items: center;

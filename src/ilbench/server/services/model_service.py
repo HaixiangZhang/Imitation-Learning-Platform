@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ...config import source
+from ...config import load, source
 from ...models import checkpoints as scan_checkpoints, inspect_pretrained, scan as scan_models
 from ...paths import CONFIG_DIR, PROJECT_ROOT, VAR_DIR
 from ..api.schemas import ConfigSaveFile
@@ -71,7 +71,11 @@ def open_models_folder() -> dict:
 
 
 def checkpoints(policy: str) -> dict:
-    return scan_checkpoints(_policy(policy), PROJECT_ROOT, VAR_DIR)
+    name = _policy(policy)
+    if not _path(name).is_file():
+        raise ValueError('未知策略：' + name)
+    root = load(['policy=' + name], config_dir=CONFIG_DIR).logging.train_root
+    return scan_checkpoints(name, PROJECT_ROOT, VAR_DIR, train_root=root)
 
 
 def apply(policy: str, path: str | None = None, save: bool = True) -> dict:

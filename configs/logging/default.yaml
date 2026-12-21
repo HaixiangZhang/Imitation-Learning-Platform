@@ -1,1 +1,4 @@
 output: var/outputs/run
+
+# 训练权重按模型运行隔离，作业删除不会删除权重。
+train_root: outputs/train

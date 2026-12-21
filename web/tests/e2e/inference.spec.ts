@@ -68,3 +68,97 @@ test('手填的路径可以恢复，不冒充通过检查的数据集', async ({
   await expect(page.getByLabel(/固定划分文件/)).toHaveValue('manual/split.json')
   await expect(page.getByText(/当前没有有效检查记录/)).toBeVisible()
 })
+
+test('两端连接分别启停，切换角色卸载相机并撤销真机授权', async ({ page }) => {
+  const writes = await mockInference(page, { paths: [] })
+  const url = 'http://127.0.0.1:9600/predict'
+  const checkpoint = 'outputs/train/bc_run/checkpoints/001000/bc.pt'
+  const calls: unknown[] = []
+  let role: string | null = null
+  await page.route('**/api/inference/connection**', route => {
+    const request = route.request()
+    if (request.method() === 'POST') {
+      const body = request.postDataJSON()
+      calls.push(body)
+      role = request.url().endsWith('/start') ? body.role : null
+    }
+    return route.fulfill({ json: { running: Boolean(role), role, url } })
+  })
+  await page.route('**/api/models/checkpoints?*', route => route.fulfill({
+    json: { policy: 'bc', candidates: [{ status: 'ok', path: checkpoint }] },
+  }))
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  await click('远程推理')
+  await page.getByLabel('SSH 目标').fill('user@gpu')
+  await click('一键连接')
+  await expect(page.getByRole('combobox', { name: '远端推理地址' })).toHaveValue(url)
+  await click('断开隧道')
+  await expect(page.getByLabel('SSH 目标')).toBeVisible()
+  await page.getByLabel('真机推理（把动作下发给从臂）').check()
+  await page.getByLabel('我确认现场安全，允许驱动真实机械臂').check()
+  await click('服务器端')
+  await expect(page.locator('[data-layout-id="stream"]')).toHaveCount(0)
+  await expect(page.getByText('真机推理（把动作下发给从臂）')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '一键启动服务' })).toBeDisabled()
+  await page.locator('.policy-select select').selectOption('bc')
+  await click('扫描权重')
+  await page.getByRole('combobox', { name: 'Checkpoint 路径' }).click()
+  await page.getByRole('option', { name: checkpoint }).click()
+  await page.getByLabel(/设备/).selectOption('cpu')
+  await page.getByLabel('服务令牌').fill('server-only')
+  await click('一键启动服务')
+  await click('停止策略服务')
+  await expect(page.getByLabel('服务令牌')).toHaveValue('')
+  await click('主机端')
+  await expect(page.getByLabel('真机推理（把动作下发给从臂）')).not.toBeChecked()
+  await expect(page.locator('input[type=password]')).toHaveValue('')
+  expect(calls).toEqual([
+    { role: 'host', target: 'user@gpu' }, { role: 'host' },
+    { role: 'server', policy: 'bc', checkpoint, token: 'server-only', device: 'cpu' }, { role: 'server' },
+  ])
+  expect(writes).toEqual([])
+})
+
+test('隧道启动失败保留手工地址并允许重试', async ({ page }) => {
+  await mockInference(page, { paths: [] })
+  await page.route('**/api/inference/connection/start', route =>
+    route.fulfill({ status: 400, json: { error: 'SSH 目标不可达' } }))
+  await page.getByRole('button', { name: '远程推理', exact: true }).click()
+  const address = page.getByRole('combobox', { name: '远端推理地址' })
+  await address.fill('https://example.invalid/predict')
+  await page.getByLabel('SSH 目标').fill('user@gpu')
+  const connect = page.getByRole('button', { name: '一键连接' })
+  await connect.click()
+  await expect(page.getByText('SSH 目标不可达')).toBeVisible()
+  await expect(address).toHaveValue('https://example.invalid/predict')
+  await expect(connect).toBeEnabled()
+})
+
+test('远程推理按角色显示可折叠的字段说明，切换说明保留输入', async ({ page }) => {
+  const writes = await mockInference(page, { paths: [] })
+  await page.getByRole('button', { name: '远程推理', exact: true }).click()
+  const ssh = page.getByLabel('SSH 目标')
+  await ssh.fill('user@gpu')
+  const help = page.locator('.field-help')
+  await expect(help).toHaveCount(4)
+  await expect(page.locator('.field-help[open]')).toHaveCount(0)
+  for (const item of await help.all()) {
+    await item.locator('summary').click()
+    await expect(item.locator('div')).toBeVisible()
+    await item.locator('summary').click()
+    await expect(item.locator('div')).toBeHidden()
+  }
+  await expect(ssh).toHaveValue('user@gpu')
+  await page.getByText('如何获取远端推理地址？').click()
+  await expect(help.filter({ hasText: '远端推理地址' })).toContainText('127.0.0.1:9500/predict')
+  await page.getByRole('button', { name: '收起远程推理使用说明' }).click()
+  await expect(page.getByRole('button', { name: '展开远程推理使用说明' })).toBeVisible()
+  await page.getByRole('button', { name: '服务器端', exact: true }).click()
+  await expect(help).toHaveCount(3)
+  await expect(page.locator('.field-help[open]')).toHaveCount(0)
+  await page.getByText('如何生成服务令牌？').click()
+  await expect(page.getByText(/secrets.token_urlsafe/)).toBeVisible()
+  await page.getByText('如何选择策略和权重路径？').click()
+  await expect(help.filter({ hasText: '策略和权重路径' })).toContainText('outputs/train/')
+  expect(writes).toEqual([])
+})

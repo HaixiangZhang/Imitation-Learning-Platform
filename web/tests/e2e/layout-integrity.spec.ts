@@ -134,3 +134,45 @@ test('外观独立于布局，跟随系统并在刷新后保留用户选择', as
   await picker.selectOption('light')
   await expect(html).toHaveAttribute('data-theme', 'light')
 })
+
+test('纯白工作区与灰色侧栏分离，桌面与窄屏都能隐藏和恢复导航', async ({ page }) => {
+  await page.goto('/inspect')
+  const sidebar = page.locator('.sidebar')
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  const main = page.locator('.main')
+  await expect(main).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(sidebar).not.toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(main).not.toHaveCSS('border-top-left-radius', '0px')
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    await page.getByRole('button', { name: '收起侧边栏' }).click()
+    await expect(nav).toBeHidden()
+    await page.getByRole('button', { name: '展开侧边栏' }).click()
+    await expect(nav).toBeVisible()
+    await expect(page.getByRole('heading', { name: '数据集检查' })).toBeVisible()
+  }
+})
+
+test('工作台首次使用指南保留实验流程，标题区不重复展示入口', async ({ page }) => {
+  await page.route('**/api/artifacts*', r => r.fulfill({ json: { dataset: {}, weights: {}, jobs: {}, configs: {} } }))
+  await page.goto('/')
+  const guide = page.getByRole('region', { name: '使用说明' })
+  await expect(guide).toContainText('首次使用请先前往环境准备')
+  await expect(guide.locator('.ribbon-step')).toHaveCount(5)
+  await expect(page.locator('.page-header a')).toHaveCount(0)
+  await guide.getByRole('link', { name: '环境准备' }).click()
+  await expect(page).toHaveURL(/\/setup$/)
+})
+
+test('拖动侧栏无蓝色竖线，仍能调整宽度', async ({ page }) => {
+  await page.goto('/inspect')
+  const side = page.getByRole('separator', { name: '调整侧边栏宽度' })
+  const box = (await side.boundingBox())!
+  const x = box.x + box.width / 2
+  await page.mouse.move(x, 160)
+  await page.mouse.down()
+  await page.mouse.move(x + 30, 160)
+  await expect(side).toHaveAttribute('aria-valuenow', '262')
+  expect(await side.evaluate(el => getComputedStyle(el, '::before').content)).toBe('none')
+  await page.mouse.up()
+})

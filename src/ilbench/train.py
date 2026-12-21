@@ -1,32 +1,18 @@
-import json
-
 from . import result
 from .config import load, snapshot
 from .data.quality import fingerprint
 from .hub import disable, local_path
+from .metrics import read_metrics
 from .models import require
 from .policies.registry import load_plugin
+from .policies.training_output import model_directory, saved_weights
 
 MODEL_SUFFIXES = ('.pt', '.safetensors', '.bin')
 
 
-def read_metrics(path):
-    """读取 metrics.jsonl，跳过无法解析的行。"""
-    file = path / 'metrics.jsonl'
-    if not file.is_file():
-        return []
-    rows = []
-    for line in file.read_text().splitlines():
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            continue
-    return rows
-
-
 def best_val(rows):
     """返回 (最小 val_mse, 对应 step)；没有验证记录时返回 (None, None)。"""
-    scored = [row for row in rows if isinstance(row.get('val_mse'), (int, float))]
+    scored = [row for row in rows if type(row.get('val_mse')) in (int, float)]
     if not scored:
         return None, None
     best = min(scored, key=lambda row: row['val_mse'])
@@ -35,8 +21,11 @@ def best_val(rows):
 
 def checkpoint(path):
     """返回输出目录里最新的权重文件；原生后端没产出权重时返回 None。"""
-    files = [item for item in path.rglob('*') if item.is_file() and item.suffix in MODEL_SUFFIXES]
-    return max(files, key=lambda item: item.stat().st_mtime) if files else None
+    model = model_directory(path)
+    if model is None:
+        files = [item for item in path.rglob('*') if item.is_file() and item.suffix in MODEL_SUFFIXES]
+        return max(files, key=lambda item: item.stat().st_mtime) if files else None
+    return next(iter(saved_weights(model)), None)
 
 
 def main(argv=None):
@@ -52,7 +41,7 @@ def main(argv=None):
     path = snapshot(c)
     rows = read_metrics(path)
     mse, best_step = best_val(rows)
-    steps = rows[-1].get('step') if rows else c.train.steps
+    steps = next((r['step'] for r in reversed(rows) if type(r.get('step')) is int), c.train.steps)
     metrics = {'steps': steps}
     if mse is not None:
         metrics['val_mse'] = mse

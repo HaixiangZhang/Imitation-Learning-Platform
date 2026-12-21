@@ -299,6 +299,7 @@ onUnmounted(() => {
         >
           <template #toolbar>
             <DeleteButton
+              class="delete-jobs"
               :label="`删除选中的 ${checkedIds.length} 条运行记录`"
               :message="`永久删除选中的 ${checkedIds.length} 条运行记录及其作业目录？此操作无法撤销。`"
               :disabled="!checkedIds.length || deleting" @confirm="confirmDelete"
@@ -345,6 +346,11 @@ onUnmounted(() => {
 
 .jobs-side .panel-body {
   overflow: auto;
+}
+
+.delete-jobs:enabled {
+  color: var(--danger);
+  border-color: var(--danger);
 }
 
 .jobs-main {

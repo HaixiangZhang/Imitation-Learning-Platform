@@ -5,6 +5,7 @@ import pytest
 
 from ilbench.config import load
 from ilbench.data.dataset import split
+from ilbench.policies.training_output import model_directory
 
 torch = pytest.importorskip('torch')
 from ilbench.policies.bc import runtime, trainer
@@ -27,7 +28,7 @@ def setup(tmp_path, monkeypatch):
     manifest = tmp_path / 'manifest.json'
     manifest.write_text(json.dumps({'train': [0], 'val': [1], 'test': [2]}))
     c = load(['policy=bc', 'train.device=cpu', 'train.steps=1', 'train.checkpoint_every=1',
-              f'dataset.split_file={manifest}', f'logging.output={tmp_path}'])
+              f'dataset.split_file={manifest}', f'logging.output={tmp_path}', f'logging.train_root={tmp_path}/outputs/train'])
     ds = Episodes()
     monkeypatch.setattr(trainer, 'dataset', lambda c: ds)
     return c, ds
@@ -59,7 +60,7 @@ def one_step(setup, tmp_path):
     torch.set_num_threads(1)
     try:
         trainer.train(c)
-        checkpoint = tmp_path / 'bc.pt'
+        checkpoint = model_directory(tmp_path) / 'checkpoints/000001/bc.pt'
         c.train.update(steps=2, resume=str(checkpoint))
         yield c, ds, checkpoint
     finally:
@@ -71,6 +72,10 @@ def test_cpu_resume_saves_once_per_step(one_step, tmp_path):
     trainer.train(c)
     metrics = (tmp_path / 'metrics.jsonl').read_text().splitlines()
     assert [json.loads(row)['step'] for row in metrics] == [1, 2]
+    assert (checkpoint.parents[2] / 'metrics.jsonl').read_text().splitlines() == metrics[:1]
+    assert (model_directory(tmp_path) / 'metrics.jsonl').read_text().splitlines() == metrics[1:]
+    assert torch.load(checkpoint, weights_only=True)['step'] == 1
+    checkpoint = model_directory(tmp_path) / 'checkpoints/000002/bc.pt'
     state = torch.load(checkpoint, weights_only=True)
     assert state['step'] == 2
     assert all(item['step'].item() == 2 for item in state['optimizer']['state'].values())

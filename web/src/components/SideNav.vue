@@ -49,7 +49,7 @@ function active(to: string) {
   <aside class="sidebar" :class="{ collapsed }" :style="{ '--sidebar-width': width + 'px' }">
     <div class="brand-row">
       <RouterLink to="/" class="brand" aria-label="ILBench" title="ILBench · 机器人模仿学习实验平台">
-        <img src="/ilbench.svg" alt="" width="24" height="24" />
+        <img src="/ilbench.svg" alt="" width="28" height="28" />
         <span class="brand-name">ILBench</span>
       </RouterLink>
       <button
@@ -57,16 +57,17 @@ function active(to: string) {
         class="icon-btn nav-toggle"
         :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
         :aria-label="collapsed ? '展开侧边栏' : '收起侧边栏'"
+        aria-controls="main-nav"
         :aria-expanded="!collapsed"
         @click="collapsed = !collapsed"
       >
-        <AppIcon name="chevron" />
+        <AppIcon :name="collapsed ? 'sidebarOpen' : 'sidebar'" />
       </button>
     </div>
 
     <slot />
 
-    <nav class="nav" aria-label="主导航">
+    <nav id="main-nav" class="nav" aria-label="主导航">
       <div v-for="group in groups" :key="group.label" class="nav-group">
         <div class="nav-group-label">{{ group.label }}</div>
         <RouterLink
