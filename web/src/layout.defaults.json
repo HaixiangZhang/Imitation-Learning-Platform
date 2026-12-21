@@ -1,5 +1,4 @@
 {
-  "start": "/config",
   "width": 205,
   "collapsed": false,
   "pages": {
@@ -50,14 +49,12 @@
       }
     },
     "/": {
-      "split": 503,
+      "split": 507,
       "panels": {
         "outputs": {
-          "width": 573,
           "height": 376
         },
         "recent": {
-          "width": 516,
           "height": 373
         }
       }
