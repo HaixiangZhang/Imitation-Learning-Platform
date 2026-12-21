@@ -94,5 +94,5 @@ legend { font-weight: 600; padding: 0; }
 label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 input { width: 7em; max-width: 42%; padding: 6px; }
 button { margin: 0 6px 6px 0; }
-[role=alert] { color: var(--danger, #b33022); }
+[role=alert] { color: var(--danger); }
 </style>

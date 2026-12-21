@@ -74,7 +74,7 @@ const initialLayout = loadDefaults()
 
 router.afterEach((to, from, failure) => {
   if (!failure && to.path !== from.path) useStudio().clearSelection()
-  document.title = `${to.meta.title ?? 'Studio'} · WorkStation`
+  document.title = `${to.meta.title ?? '工作台'} · ILBench`
 })
 
 export default router

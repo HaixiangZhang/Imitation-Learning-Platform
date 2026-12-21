@@ -14,6 +14,7 @@ const {
   policy,
   policies,
   policyErrors,
+  variants,
   params,
   activePath,
   activeFile,
@@ -104,6 +105,14 @@ async function onPolicy(event: Event) {
   target.value = policy.value
 }
 
+async function openVariant(target: string, path: string) {
+  if (loading.value || saving.value) return
+  await setPolicy(target)
+  if (policy.value !== target) return
+  const param = params.value.find(item => item.path === path)
+  if (param) await choose(param)
+}
+
 async function requestSave() {
   if (saving.value || loading.value || !dirty.value.length) return
   impacts.value = await fetchSharedImpact()
@@ -190,7 +199,7 @@ onBeforeUnmount(() => {
 <template>
   <PageHeader
     title="配置中心"
-    description="左侧参数树与右侧 YAML 源码双向联动。保存会直接改写 configs/ 下的文件，并自动备份到 var/config-backups。"
+    description="展开参数组或对比策略差异。保存前自动备份原文件。"
   >
     <template #actions>
       <label class="policy-pick">
@@ -220,8 +229,7 @@ onBeforeUnmount(() => {
     <summary>部分策略无法加载，影响范围可能不完整（{{ Object.keys(policyErrors).join('、') }}）</summary>
     <p v-for="(message, name) in policyErrors" :key="name">{{ name }} · {{ message }}</p>
   </details>
-  <p v-if="!policy" class="note">请选择策略以查看和编辑配置。</p>
-  <div v-show="policy" class="config-layout">
+  <div class="config-layout">
     <section v-panel-size data-layout-id="tree" class="panel tree-panel">
       <header class="panel-head">
         <span class="panel-title">参数</span>
@@ -232,7 +240,11 @@ onBeforeUnmount(() => {
       <div class="tree-body">
         <ConfigTree
           v-if="params.length"
+          :key="policy"
           :params="params"
+          :policy="policy"
+          :variants="variants"
+          @variant="openVariant"
           :selected="selectedPath"
           :changed="modified"
           @select="choose"
@@ -503,7 +515,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(30, 29, 26, 0.34);
+  background: color-mix(in srgb, var(--ink) 34%, transparent);
   backdrop-filter: blur(2px);
 }
 

@@ -139,7 +139,7 @@ onUnmounted(() => studio.stopHealthPolling())
 }
 
 .version[data-mismatch='true'] {
-  border-color: #d9b9b0;
+  border-color: var(--danger-line);
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -164,7 +164,7 @@ onUnmounted(() => studio.stopHealthPolling())
   gap: 18px;
   margin-bottom: 22px;
   padding: 13px 16px;
-  border: 1px solid #d9b9b0;
+  border: 1px solid var(--danger-line);
   border-left: 2px solid var(--danger);
   border-radius: 8px;
   background: var(--danger-soft);

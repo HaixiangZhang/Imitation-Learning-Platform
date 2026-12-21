@@ -35,6 +35,7 @@ def test_versions_stay_in_sync():
     assert ilbench.__version__ == pyproject
     assert frontend['version'] == pyproject
     lock = json.loads((SOURCE_ROOT / 'web' / 'package-lock.json').read_text(encoding='utf-8'))
+    assert frontend['name'] == lock['name'] == lock['packages']['']['name'] == 'ilbench-web'
     assert lock['version'] == lock['packages']['']['version'] == pyproject
 
 
@@ -42,6 +43,7 @@ def test_version_endpoint_reports_package_version(tmp_path):
     service = JobService(store=JobStore(tmp_path / 'jobs'), runner=Runner())
     client = TestClient(create_app(service), base_url=BASE_URL)
 
+    assert client.app.title == ilbench.PROJECT_NAME == 'ILBench'
     response = client.get('/api/version')
 
     assert response.status_code == 200

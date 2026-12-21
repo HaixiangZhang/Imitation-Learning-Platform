@@ -461,7 +461,7 @@ async function start() {
 
 .scan-row:hover {
   border-color: var(--clay);
-  background: white;
+  background: var(--paper);
 }
 
 .scan-name {

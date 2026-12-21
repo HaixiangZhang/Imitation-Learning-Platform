@@ -552,7 +552,7 @@ async function onCameraChanged() {
 .robot-warning {
   margin-bottom: 16px;
   padding: 9px 11px;
-  border: 1px solid #d9b9b0;
+  border: 1px solid var(--danger-line);
   border-radius: 7px;
   background: var(--danger-soft);
 }

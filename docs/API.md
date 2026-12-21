@@ -1,4 +1,4 @@
-# Studio API
+# ILBench API
 
 服务默认监听 `http://127.0.0.1:8765`，所有业务接口位于 `/api`。OpenAPI 文档在 `/docs`，原始 schema 在 `/openapi.json`。
 
@@ -69,7 +69,7 @@
 
 ### GET /api/config/workspace?policy=bc
 
-返回配置组合视图，供配置中心定位源码。工作区、预览和影响查询共用按 YAML 文件状态失效的磁盘组合缓存，未保存的草稿单独组合。若其他策略无法组合，`policy_errors` 按策略名返回错误，影响范围仅统计组合成功的策略。直接加载损坏的策略会返回 400。
+返回配置组合视图，供配置中心定位源码。显式传入空值 `?policy=` 时使用 config.yaml 默认策略，无法组合时尝试首个有效策略。`policy_variants` 按路径返回已保存的策略差异，仅列出值不同或部分策略独有的标量，排除凭据。工作区、预览和影响查询共用按 YAML 文件状态失效的磁盘组合缓存，未保存的草稿单独组合。若其他策略无法组合，`policy_errors` 按策略名返回错误，影响范围仅统计组合成功的策略。直接加载损坏的策略会返回 400。
 
 ```json
 {
@@ -637,7 +637,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### GET /api/docs/{name}
 
 ```json
-{"name": "API.md", "content": "# Studio API\n", "modified": 1797425000}
+{"name": "API.md", "content": "# ILBench API\n", "modified": 1797425000}
 ```
 
 文档名非法返回 400，文件不存在返回 404。
@@ -645,7 +645,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### POST /api/docs/{name}
 
 ```json
-{"content": "# Studio API\n"}
+{"content": "# ILBench API\n"}
 ```
 
 保存前把原文件备份到 `var/docs-backups/<文件名>.<时间戳>`（目录不存在则创建），再用临时文件 + `os.replace` 原子替换，返回新的 `modified`：

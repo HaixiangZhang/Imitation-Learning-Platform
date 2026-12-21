@@ -16,6 +16,8 @@ import { valueKey } from '../lib/config'
 import { errorMessage } from '../lib/format'
 import { useToast } from './useToast'
 
+type Workspace = ConfigWorkspace & { policy_variants?: Record<string, Record<string, unknown>> }
+
 export interface EditorFile {
   path: string
   name: string
@@ -39,6 +41,7 @@ export function useConfigEditor() {
   const toast = useToast()
   const policy = ref('')
   const policies = ref<string[]>([])
+  const variants = ref<NonNullable<Workspace['policy_variants']>>({})
   const policyErrors = ref<Record<string, string>>({})
   const params = ref<ConfigParam[]>([])
   const files = reactive<Record<string, EditorFile>>({})
@@ -102,11 +105,10 @@ export function useConfigEditor() {
     loading.value = true
     conflict.value = null
     try {
-      if (!target) {
-        policies.value = await api.get<string[]>('/policies')
-        return
-      }
-      const workspace = await api.get<ConfigWorkspace>(workspacePath(target))
+      const workspace = await api.get<Workspace>(workspacePath(target))
+      window.clearTimeout(timer)
+      sequence++
+      variants.value = workspace.policy_variants ?? {}
       policy.value = workspace.policy
       policies.value = workspace.policies
       policyErrors.value = workspace.policy_errors ?? {}
@@ -292,6 +294,10 @@ export function useConfigEditor() {
       })
       conflict.value = null
       applySaved(result, pending)
+      const savedPolicy = policy.value
+      void api.get<Workspace>(workspacePath(savedPolicy), { silent: true }).then(workspace => {
+        if (policy.value === savedPolicy) variants.value = workspace.policy_variants ?? {}
+      }).catch(() => toast.push('info', '策略差异暂未更新，请重新加载。'))
       toast.push('ok', `配置已保存，备份到 ${result.backup}`)
     } catch (cause) {
       const pendingConflict = await detectConflict()
@@ -352,6 +358,7 @@ export function useConfigEditor() {
     policy,
     policies,
     policyErrors,
+    variants,
     params,
     files,
     tabs,

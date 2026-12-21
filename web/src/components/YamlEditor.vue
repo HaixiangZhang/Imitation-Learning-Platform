@@ -48,7 +48,7 @@ const theme = EditorView.theme(
       color: 'var(--muted)',
       paddingRight: '10px',
     },
-    '.cm-activeLine': { backgroundColor: 'rgba(184, 92, 56, 0.055)' },
+    '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--clay) 8%, transparent)' },
     '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--clay)' },
     '&.cm-focused': { outline: 'none' },
     '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection': {
@@ -61,14 +61,14 @@ const theme = EditorView.theme(
 )
 
 const highlight = HighlightStyle.define([
-  { tag: tags.comment, color: '#9b958b', fontStyle: 'italic' },
-  { tag: tags.propertyName, color: '#1e1d1a', fontWeight: '650' },
-  { tag: tags.string, color: '#8a5a3b' },
-  { tag: tags.number, color: '#4b6b53' },
-  { tag: tags.bool, color: '#4b6b53' },
-  { tag: tags.null, color: '#8c9199' },
-  { tag: tags.atom, color: '#4b6b53' },
-  { tag: tags.punctuation, color: '#7c776e' },
+  { tag: tags.comment, color: 'var(--muted)', fontStyle: 'italic' },
+  { tag: tags.propertyName, color: 'var(--ink)', fontWeight: '650' },
+  { tag: tags.string, color: 'var(--ink-soft)' },
+  { tag: tags.number, color: 'var(--clay)' },
+  { tag: tags.bool, color: 'var(--clay)' },
+  { tag: tags.null, color: 'var(--muted)' },
+  { tag: tags.atom, color: 'var(--clay)' },
+  { tag: tags.punctuation, color: 'var(--muted)' },
 ])
 
 function build(content: string): EditorState {

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { sidebarWidth as width, sidebarCollapsed as collapsed, savingLayout } from '../lib/layout'
+import { sidebarWidth as width, sidebarCollapsed as collapsed, resetSidebar, savingLayout } from '../lib/layout'
 import { useRoute } from 'vue-router'
 
 import { dragWidth } from '../composables/usePanelResize'
+import ThemePicker from './ThemePicker.vue'
 import AppIcon from './AppIcon.vue'
 
 const route = useRoute()
@@ -13,8 +14,7 @@ function setWidth(next: number) {
 }
 
 function reset() {
-  collapsed.value = false
-  width.value = 232
+  resetSidebar()
   emit('reset')
 }
 
@@ -48,9 +48,9 @@ function active(to: string) {
 <template>
   <aside class="sidebar" :class="{ collapsed }" :style="{ '--sidebar-width': width + 'px' }">
     <div class="brand-row">
-      <RouterLink to="/" class="brand" aria-label="WorkStation">
-        <span class="brand-name">WorkStation</span>
-        <span class="brand-initial" aria-hidden="true">W</span>
+      <RouterLink to="/" class="brand" aria-label="ILBench" title="ILBench · 机器人模仿学习实验平台">
+        <img src="/ilbench.svg" alt="" width="24" height="24" />
+        <span class="brand-name">ILBench</span>
       </RouterLink>
       <button
         type="button"
@@ -85,6 +85,7 @@ function active(to: string) {
     </nav>
 
     <div class="layout-actions">
+      <ThemePicker />
       <button type="button" class="icon-btn" title="保存当前布局到前端源码" aria-label="保存当前布局"
         :disabled="savingLayout" @click="emit('save')">
         <AppIcon name="save" />
@@ -107,8 +108,8 @@ function active(to: string) {
       @pointerdown="dragWidth($event, width, setWidth)"
       @keydown.left.prevent="setWidth(width - 16)"
       @keydown.right.prevent="setWidth(width + 16)"
-      @keydown.home.prevent="setWidth(232)"
-      @dblclick="setWidth(232)"
+      @keydown.home.prevent="resetSidebar()"
+      @dblclick="resetSidebar()"
     />
   </aside>
 </template>

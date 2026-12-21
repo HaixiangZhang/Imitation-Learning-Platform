@@ -137,7 +137,7 @@ ul {
   padding: 4px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
-  box-shadow: 0 6px 18px #38281a14;
+  box-shadow: 0 6px 18px #07172c14;
   background: var(--paper);
   list-style: none;
 }

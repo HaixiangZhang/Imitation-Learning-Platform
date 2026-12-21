@@ -900,6 +900,7 @@ onBeforeUnmount(() => {
 .setup-shelf .fold-panel:not(.is-collapsed) { flex: 1 1 min(360px, 100%); }
 .setup-shelf .files-panel:not(.is-collapsed) { flex: 0 1 220px; }
 .setup-shelf .doc-panel:not(.is-collapsed) { flex-basis: min(640px, 100%); }
+.setup-shelf .fold-panel[style*="width:"]:not(.is-collapsed) { flex: 0 1 auto; }
 .setup-shelf .is-collapsed { order: -1; }
 .check-log { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-mono); }
 .runtime-group, .runtime-body { min-width: 0; }
@@ -976,7 +977,7 @@ onBeforeUnmount(() => {
 }
 
 .chip[data-ok='false'] {
-  border-color: #d9b9b0;
+  border-color: var(--danger-line);
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -1099,7 +1100,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   padding: 9px 12px;
-  border: 1px solid #d9b9b0;
+  border: 1px solid var(--danger-line);
   border-radius: var(--radius-sm);
   background: var(--danger-soft);
   color: var(--ink-soft);

@@ -91,7 +91,7 @@ function choose(item: ModelCandidate) {
 .path-head, .path-entry { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .scan, .toggle { color: var(--ink-soft); font-size: 12px; background: none; border: 0; padding: 2px 0; }
 .scan:hover, .toggle:hover { color: var(--clay); }
-.path-entry { background: white; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
+.path-entry { background: var(--paper); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
 .path-entry:focus-within { border-color: var(--clay); }
 .path-entry input { min-width: 0; border: 0; min-height: 36px; }
 .toggle { flex: none; border-left: 1px solid var(--line); padding: 2px 10px; }

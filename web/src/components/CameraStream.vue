@@ -230,7 +230,7 @@ defineExpose({ stopAll, refresh })
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: #14130f;
+  background: #101114;
 }
 
 .stream-frame img {
@@ -245,7 +245,7 @@ defineExpose({ stopAll, refresh })
   inset: 0;
   display: grid;
   place-items: center;
-  color: #9a9489;
+  color: #adb4c0;
   font-size: 12px;
 }
 

@@ -1,6 +1,8 @@
-# Robot Learning Studio · v1.8.6
+# ILBench · 机器人模仿学习实验平台
 
-在本机完成机械臂数据采集、质量检查、策略训练、推理和实验评估。FastAPI 与 Vue 3 提供 Studio 界面，CLI 复用相同的业务模块。默认使用 DM 从臂、Dynamixel 主臂和 OpenCV 相机。
+Robot Imitation Learning Platform · v1.8.6
+
+ILBench 在本机完成机械臂数据采集、质量检查、策略训练、推理和实验评估。FastAPI 与 Vue 3 提供 Studio 界面，CLI 复用相同的业务模块。默认使用 DM 从臂、Dynamixel 主臂和 OpenCV 相机。
 
 本版默认使用 CPU。体积对照、策略实测与未验收项见[性能与回归记录](docs/PERFORMANCE.md)。
 
@@ -25,6 +27,6 @@ ilbench-studio
 | 创建环境、检查安装、查询模型 ID | [环境](docs/ENVIRONMENT.md) |
 | 下载、迁移底模及配套资源 | [模型](docs/MODELS.md) |
 | 采集、检查、训练、部署策略服务、推理、评估与遥操作 | [操作手册](docs/USAGE.md) |
-| 查询接口与请求示例 | [Studio API](docs/API.md) |
+| 查询接口与请求示例 | [ILBench API](docs/API.md) |
 | 查找模块、回归用例、双 USB 排障与清理记录 | [架构与交接](docs/DESIGN.md) |
 | 开发、验证与发布 | [开发约定](docs/DEVELOPMENT.md) · [待办与现场验收](docs/TODO.md) |

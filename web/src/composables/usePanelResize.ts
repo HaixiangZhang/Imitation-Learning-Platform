@@ -1,5 +1,5 @@
 import { onMounted, shallowRef, watch } from 'vue'
-import { captureLayout, pageLayout, parametersFolded, tuningFolded, tuningWidth, saveDefaults, savingLayout } from '../lib/layout'
+import { captureLayout, pageLayout, resetPage, saveDefaults, savingLayout } from '../lib/layout'
 import { useToast } from './useToast'
 import { useRoute } from 'vue-router'
 
@@ -69,17 +69,10 @@ export function usePanelResize() {
   }
 
   function resetPanels() {
-    if (route.path === '/train') {
-      tuningFolded.value = false
-      tuningWidth.value = undefined
-    }
-    if (route.path === '/record') parametersFolded.value = false
+    resetPage(route.path)
     layout.value?.style.removeProperty('--split-width')
     layout.value?.classList.remove('split-adjusted')
-    document.querySelectorAll<HTMLElement>('.content .panel').forEach(panel => {
-      panel.style.removeProperty('width')
-      panel.style.removeProperty('height')
-    })
+    restoreSplit()
   }
 
   return { layout, splitWidth, setSplit, resetPanels, saveLayout }

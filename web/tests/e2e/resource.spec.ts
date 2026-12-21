@@ -33,8 +33,7 @@ test('慢速编辑器不阻塞参数树，下载结束后定位已选择的行',
   } }))
   await page.goto('/config', { waitUntil: 'domcontentloaded' })
   try {
-    await expect(page.locator('.policy-pick select')).toHaveValue('')
-    await page.locator('.policy-pick select').selectOption('bc')
+    await expect(page.locator('.policy-pick select')).toHaveValue('bc')
     await page.locator('.tree-key[title="seed"]').click()
     await expect(page.getByText('正在加载 YAML 编辑器…')).toBeVisible()
   } finally {
@@ -85,4 +84,31 @@ test('断流后替换快照并从新文件字节数续读', async ({ page }) => 
   await page.goto('/jobs?id=run')
   await expect(page.locator('.log-panel pre')).toHaveText('新日志已续读', { timeout: 12000 })
   expect(offsets).toEqual(['?offset=70001', '?offset=70002'])
+})
+
+test('配置中心默认折叠全部分组，搜索展开并可直接定位其他策略', async ({ page }) => {
+  await page.route('**/api/config/workspace?*', route => {
+    const policy = new URL(route.request().url()).searchParams.get('policy') || 'bc'
+    const file = 'configs/policy/' + policy + '.yaml'
+    return route.fulfill({ json: {
+      policy, policies: ['bc', 'act'], policy_variants: { 'policy.name': { bc: 'bc', act: 'act' } },
+      files: [{ path: file, name: file, hash: 'demo', content: 'name: ' + policy }],
+      params: [{ path: 'policy.name', local_path: 'name', file, line: 1, value: policy,
+        kind: 'string', editable: true, used_by: [policy] }],
+    } })
+  })
+  await page.goto('/config')
+  await expect(page.getByRole('button', { name: '展开全部节点' })).toBeVisible()
+  const field = page.locator('.tree-key[title="policy.name"]')
+  await expect(field).toBeHidden()
+  const search = page.getByPlaceholder('搜索参数路径、文件名或值')
+  await search.fill('name')
+  await expect(field).toBeVisible()
+  await search.clear()
+  await expect(field).toBeHidden()
+  await page.getByText('策略差异 · 1', { exact: true }).click()
+  await page.getByText('policy · 1', { exact: true }).click()
+  await page.getByRole('button', { name: 'act · act' }).click()
+  await expect(page.locator('.policy-pick select')).toHaveValue('act')
+  await expect(field).toBeVisible()
 })

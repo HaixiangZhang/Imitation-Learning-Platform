@@ -369,7 +369,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(30, 29, 26, 0.34);
+  background: rgb(5 14 30 / 38%);
   backdrop-filter: blur(2px);
 }
 
@@ -450,7 +450,7 @@ onBeforeUnmount(() => {
   padding: 9px 11px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: white;
+  background: var(--paper);
   text-align: left;
   cursor: pointer;
 }
@@ -492,7 +492,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: #14130f;
+  background: #101114;
 }
 
 .preview img {
@@ -508,7 +508,7 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
   padding: 0 18px;
-  color: #9a9489;
+  color: #adb4c0;
   font-size: 12px;
   text-align: center;
 }
