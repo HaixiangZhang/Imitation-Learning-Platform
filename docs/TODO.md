@@ -1,6 +1,6 @@
 # ILBench 待办清单
 
-> 工作区版本 **v1.8.7**，未发布。后续小节中的旧规划版本仅作历史标记，发布顺序待确认。见[开发约定](DEVELOPMENT.md#6-自动审批分支与发布)。
+> 当前版本 **[v1.8.7](https://github.com/HaixiangZhang/Imitation-Learning-Platform/releases/tag/v1.8.7)**，详见[改动记录](../CHANGELOG.md)。后续小节中的旧规划版本仅作历史标记，发布顺序待确认。见[开发约定](DEVELOPMENT.md#6-自动审批分支与发布)。
 
 ## 1. 当前状态
 
