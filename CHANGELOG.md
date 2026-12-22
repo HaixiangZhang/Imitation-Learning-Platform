@@ -2,7 +2,7 @@
 
 ## v1.8.7 · 2026-12-22 分支更新
 
-本次记录覆盖 [v1.8.6 代码基线至 v1.8.7 的改动](https://github.com/HaixiangZhang/robot-workstaion/compare/cdb1fcf...13e859d)。版本号沿用本批次确定的 v1.8.7，Python 包、Studio 接口与前端保持一致。日期为分支记录日期，不代表已发布 GitHub Release。
+本次记录覆盖 [v1.8.6 代码基线至 v1.8.7 的改动](https://github.com/HaixiangZhang/Imitation-Learning-Platform/compare/cdb1fcf...13e859d)。版本号沿用本批次确定的 v1.8.7，Python 包、Studio 接口与前端保持一致。日期为分支记录日期，不代表已发布 GitHub Release。
 
 ### 训练与评估
 
