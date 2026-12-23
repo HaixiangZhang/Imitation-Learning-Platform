@@ -26,8 +26,8 @@ def apply(body: ModelApplyRequest):
 
 
 @router.get('/models/checkpoints')
-def checkpoints(policy: str = Query('bc')):
-    return model_service.checkpoints(policy)
+def checkpoints(policy: str = Query('bc'), inference: bool = False):
+    return model_service.checkpoints(policy, inference=inference)
 
 
 @router.post('/models/recommend')

@@ -171,8 +171,19 @@ def scan(policy_name, pretrained=None, root=None) -> dict:
     }
 
 
-def checkpoints(policy: str, root=None, var_dir=None, train_root=None) -> dict:
-    """仅查找训练输出与权重目录，不跟随 last 等链接，也不扫描数据集和标定缓存。"""
+def _last_alias(step: Path) -> bool:
+    """只为已经扫描的同级步数生成别名，不遍历链接目标。"""
+    if step.parent.name != 'checkpoints' or not step.name.isdecimal():
+        return False
+    try:
+        target = (step.parent / 'last').readlink()
+    except OSError:
+        return False
+    return target == Path(step.name) or target == step.absolute()
+
+
+def checkpoints(policy: str, root=None, var_dir=None, train_root=None, *, inference=False) -> dict:
+    """推理只校验模型本身，续训另外要求完整的训练状态。"""
     if policy not in EXPECTED_PRETRAINED:
         raise ValueError(f'未知策略：{policy}')
     base = Path(root) if root is not None else PROJECT_ROOT
@@ -211,22 +222,32 @@ def checkpoints(policy: str, root=None, var_dir=None, train_root=None) -> dict:
             if policy == 'bc':
                 targets = [here / name for name in files if name.endswith('.pt') and not name.startswith('.')]
             elif here.name == 'pretrained_model':
-                targets = [here / 'train_config.json']
+                targets = [here if inference else here / 'train_config.json']
             else:
                 continue
             for path in targets:
                 if path.is_symlink():
                     continue
-                item = inspect_resume(policy, path, base)
+                if inference and policy != 'bc':
+                    item = _checked('inference.checkpoint', path, lambda: model_size(path, policy))
+                else:
+                    item = inspect_resume(policy, path, base)
                 try:
                     modified = path.lstat().st_mtime_ns
                 except OSError:
                     modified = 0
-                label = path.name if policy == 'bc' else here.parent.name
-                if primary_run:
-                    step = here if policy == 'bc' else here.parent
-                    label = f'{step.parent.parent.name} · {step.name}'
-                found.append((not primary_run, -modified, {**item, 'name': label, 'path': _relative(path, base)}))
+                step = here if policy == 'bc' else here.parent
+                choices = [step]
+                if inference and item['status'] == 'ok' and _last_alias(step):
+                    choices.insert(0, step.parent / 'last')
+                for choice in choices:
+                    candidate = choice / path.relative_to(step)
+                    label = choice.name if policy != 'bc' or choice.name == 'last' else path.name
+                    if primary_run:
+                        label = f'{choice.parent.parent.name} · {choice.name}'
+                    found.append((not primary_run, -modified, {
+                        **item, 'name': label, 'path': _relative(candidate, base),
+                    }))
     found.sort(key=lambda row: (row[0], row[1], row[2]['path']))
     return {'policy': policy, 'candidates': [item for _, _, item in found]}
 

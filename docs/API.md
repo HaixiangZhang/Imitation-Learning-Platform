@@ -563,6 +563,8 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 返回 `{policy, candidates}`，优先扫描 `logging.train_root` 下的 `<模型运行名>/checkpoints/<步数>/`，再扫描兼容目录，各组按修改时间从新到旧排列。候选项含 name、path、status、detail 和 size_bytes。BC 使用 .pt，原生策略使用 pretrained_model/train_config.json。未通过快检的候选保留原因，不能直接选择。
 
+推理页传入 `inference=true`，原生策略返回 `pretrained_model` 目录，无需续训状态。若 `checkpoints/last` 直接链接到同级有效数字步数，同时返回别名与原路径。默认续训扫描不跟随链接。
+
 ### GET /api/models/scan?policy=smolvla
 
 返回的 `models_dir` 是 Studio 所在电脑上项目模型目录的绝对路径。检查结果包括权重大小 `size_bytes`。若本地权重结构正确但缺少外部视觉模型缓存，会另附 `warning`。

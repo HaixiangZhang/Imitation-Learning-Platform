@@ -162,3 +162,19 @@ test('远程推理按角色显示可折叠的字段说明，切换说明保留�
   await expect(help.filter({ hasText: '策略和权重路径' })).toContainText('outputs/train/')
   expect(writes).toEqual([])
 })
+
+test('推理扫描保留 last 和数字步数，可选择 last 目录', async ({ page }) => {
+  await mockInference(page, { paths: [] })
+  const paths = ['001000', 'last'].map(step => `outputs/train/act_run/checkpoints/${step}/pretrained_model`)
+  await page.route('**/api/models/checkpoints?*', route => {
+    expect(new URL(route.request().url()).searchParams.get('inference')).toBe('true')
+    return route.fulfill({ json: { policy: 'act', candidates: paths.map(path => ({ status: 'ok', path })) } })
+  })
+  await page.locator('.policy-select select').selectOption('act')
+  await page.getByRole('button', { name: '扫描权重' }).click()
+  const field = page.getByRole('combobox', { name: 'Checkpoint 路径' })
+  await field.click()
+  await expect(page.getByRole('option', { name: paths[0] })).toBeVisible()
+  await page.getByRole('option', { name: paths[1] }).click()
+  await expect(field).toHaveValue(paths[1])
+})

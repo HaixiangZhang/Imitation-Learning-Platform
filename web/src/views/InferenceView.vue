@@ -112,10 +112,10 @@ async function scan() {
   scanning.value = true
   message.value = ''
   try {
-    const result = await scanCheckpoints(studio.selectedPolicy)
+    const result = await scanCheckpoints(studio.selectedPolicy, 'inference')
     if (id !== scanId) return
     candidates.value = (result.candidates ?? []).filter(item => item.status === 'ok')
-      .map(item => item.path.replace(/\/train_config\.json$/, ''))
+      .map(item => item.path)
     if (!candidates.value.length) message.value = '未找到可用权重，可手动填写路径。'
   } catch (cause) {
     if (id === scanId) message.value = errorMessage(cause)
