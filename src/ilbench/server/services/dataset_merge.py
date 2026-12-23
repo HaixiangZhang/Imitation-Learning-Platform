@@ -1,4 +1,4 @@
-"""离线合并的路径、版本检查和发布。调用方持有 dataset_lock。"""
+"""离线数据集的路径、版本检查和发布。调用方持有 dataset_lock。"""
 
 import hashlib
 import json
@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from ...data.merge import merge_pair, validate_pair
@@ -13,11 +14,11 @@ from ...paths import display_path
 from .dataset_integrity import inspect_datasets
 
 
-class MergeConflict(ValueError):
+class DatasetConflict(ValueError):
     """预检后任一输入或输出发生变化。"""
 
 
-def _path(project: Path, value: str) -> Path:
+def local_path(project: Path, value: str) -> Path:
     if not value or '\x00' in value or '..' in Path(value).parts or '://' in value:
         raise ValueError('请填写有效本地路径，不允许使用 .. 或远程地址')
     try:
@@ -25,7 +26,7 @@ def _path(project: Path, value: str) -> Path:
     except RuntimeError as exc:
         raise ValueError('无法解析用户主目录，请使用绝对路径') from exc
     if any(p.is_symlink() for p in (path, *path.parents)):
-        raise ValueError('合并路径不允许包含符号链接')
+        raise ValueError('数据集路径不允许包含符号链接')
     return path
 
 
@@ -47,14 +48,14 @@ def _output_parent(data: Path, target: Path) -> Path:
     return base
 
 
-def _snapshot(first: Path, second: Path, target: Path) -> tuple[str, int]:
+def snapshot(sources: tuple[Path, ...], target: Path) -> tuple[str, int]:
     digest = hashlib.sha256(os.fsencode(target))
     size = 0
 
     def fail(error):
         raise error
 
-    for root in (first, second):
+    for root in sources:
         if not (root / 'meta/info.json').is_file():
             raise ValueError(f'缺少数据集元数据：{root}/meta/info.json')
         for folder, dirs, files in os.walk(root, onerror=fail):
@@ -72,6 +73,12 @@ def _snapshot(first: Path, second: Path, target: Path) -> tuple[str, int]:
             if any((Path(folder) / name).is_symlink() for name in dirs):
                 raise ValueError('源数据集不能包含符号链接')
     return digest.hexdigest(), size
+
+
+def check_output(data: Path, target: Path, size: int) -> None:
+    parent = _output_parent(data, target)
+    if shutil.disk_usage(parent).free < size:
+        raise ValueError(f'磁盘空间不足，预计需要 {size:,} 字节')
 
 
 def _verify(data: Path, roots: dict[str, Path]) -> None:
@@ -100,40 +107,43 @@ def _publish(source: Path, target: Path) -> None:
 def prepare_merge(project: Path, data: Path, first: str, second: str, output: str,
                   revision: str | None = None) -> dict:
     """未提供 revision 时仅检查。提供版本时重新验证并原子发布。"""
-    a, b = _path(project, first), _path(project, second)
+    a, b = local_path(project, first), local_path(project, second)
     if not a.is_dir() or not b.is_dir():
         raise ValueError('两个源路径均须为已有数据集目录')
     if a.samefile(b) or a.is_relative_to(b) or b.is_relative_to(a):
         raise ValueError('请选择两个不同且不互相嵌套的数据集')
-    target = _path(data / 'recordings' if Path(output).name == output else project, output)
+    target = local_path(data / 'recordings' if Path(output).name == output else project, output)
     if target.is_relative_to(a) or target.is_relative_to(b):
         raise ValueError('输出目录不能位于源数据集内')
-    parent = _output_parent(data, target)
-    version, size = _snapshot(a, b, target)
+    version, size = snapshot((a, b), target)
     if revision is not None and revision != version:
-        raise MergeConflict('数据集或输出路径已变化，请重新检查')
-    if shutil.disk_usage(parent).free < size:
-        raise ValueError(f'磁盘空间不足，预计需要 {size:,} 字节')
+        raise DatasetConflict('数据集或输出路径已变化，请重新检查')
+    check_output(data, target, size)
     summary = validate_pair(a, b)
     _verify(data, {'数据集 A': a, '数据集 B': b})
     report = dict(first=display_path(a, project), second=display_path(b, project),
                   output=display_path(target, project), revision=version, **summary)
-    if revision is None:
-        return report
+    if revision is not None:
+        save_dataset(data, (a, b), target, version, summary, lambda dest: merge_pair(a, b, dest))
+    return report
 
+
+def save_dataset(data: Path, sources: tuple[Path, ...], target: Path, version: str,
+                 summary: dict, write: Callable[[Path], None]) -> None:
+    """在同一文件系统写入、验证，源目录仍匹配快照时才发布。"""
+    _output_parent(data, target)
     target.parent.mkdir(parents=True, exist_ok=True)
     _output_parent(data, target)
     with tempfile.TemporaryDirectory(prefix='.merge-', dir=target.parent) as tmp:
         destination = Path(tmp) / 'dataset'
         destination.mkdir()
-        merge_pair(a, b, destination)
-        _verify(data, {'合并结果': destination})
+        write(destination)
+        _verify(data, {'输出数据集': destination})
         info = json.loads((destination / 'meta/info.json').read_text('utf-8'))
         for key, field in [('episodes', 'total_episodes'), ('frames', 'total_frames'), ('fps', 'fps')]:
             if info.get(field) != summary[key]:
-                raise ValueError('合并结果与预检数量或帧率不符，已取消保存')
-        if _snapshot(a, b, target)[0] != version:
-            raise MergeConflict('合并期间源数据集发生变化，请重新检查')
+                raise ValueError('输出结果与预检数量或帧率不符，已取消保存')
+        if snapshot(sources, target)[0] != version:
+            raise DatasetConflict('处理期间源数据集发生变化，请重新检查')
         _output_parent(data, target)
         _publish(destination, target)
-    return report

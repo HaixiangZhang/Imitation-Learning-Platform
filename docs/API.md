@@ -206,6 +206,12 @@
 
 `data/` 不存在时返回 `exists: false` 和空列表，不报错。
 
+### POST /api/dataset/edit/check 与 POST /api/dataset/edit
+
+先提交 `{"source":"data/recordings/pick","operation":"repair"}` 或 `{"source":"data/recordings/pick","operation":"delete","episode":2,"output":"pick_filtered"}`。轨迹编号从 1 开始。省略输出时默认另存到 `data/recordings/`，名称追加 `_repaired` 或 `_without_2`。支持与合并接口相同的输出路径规则。
+
+预检返回 `source, operation, episode, output, episodes, frames, fps, status, issues, revision`。修复时 `episode` 为 null。`ready` 表示可执行，数量为预计输出规模。`clean` 表示未发现可处理的尾段。`blocked` 表示无法执行，查看字符串数组 `issues`。预检不写数据。执行时在原请求中增加 `confirm: true` 和原样的 `revision`。成功返回同结构，目标已保存。版本冲突、作业占用或目标不可用时需重新预检。
+
 ### POST /api/dataset/merge/check 与 POST /api/dataset/merge
 
 先向 `/api/dataset/merge/check` 提交本地目录和输出名称。两个接口都仅处理本地数据。

@@ -77,7 +77,7 @@ def _batches(root, prefix, required, schemas, extra=()):
             yield batch
 
 
-def _check_indices(root, info, task_count, schemas):
+def _check_indices(root, info, task_count, schemas, *, allow_excess=False):
     required = ['episode_index', 'length', 'dataset_from_index', 'dataset_to_index']
     videos = [f'videos/{k}' for k, spec in info['features'].items() if spec['dtype'] == 'video']
     for prefix in ['data', *videos, 'meta/episodes']:
@@ -103,6 +103,8 @@ def _check_indices(root, info, task_count, schemas):
                     raise ValueError(f'{root.name} 第 {len(ends)} 条轨迹视频时间不连续')
                 video_ends[shard] = round(end)
                 length = round(end) - round(begin)
+                if length > row['length'] and allow_excess:
+                    continue
                 if length != row['length'] and len(mismatches) < 5:
                     mismatches.append(f"第 {len(ends)} 条轨迹 {video[7:]} 视频 {length} 帧，记录 {row['length']} 帧")
     if mismatches:

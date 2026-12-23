@@ -14,7 +14,7 @@ robot = ["torch", "lerobot", "av", "pyserial>=3.5,<4", "dynamixel-sdk>=3.7.31,<3
 server = ["fastapi>=0.110", "uvicorn>=0.29"]
 merge = ["pyarrow", "pandas", "av"]
 inference = ["ilbench[server]", "torch", "Pillow>=10"]
-test = ["torch", "pytest", "httpx", "Pillow>=10", "pyarrow", "pandas"]
+test = ["torch", "pytest", "httpx", "Pillow>=10", "pyarrow", "pandas", "av"]
 
 [project.scripts]
 ilbench = "ilbench.cli.main:main"

@@ -10,6 +10,7 @@ import DeleteButton from '../components/DeleteButton.vue'
 import { datasetSummary } from '../lib/datasetSummary'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import DatasetMergeCard from '../components/DatasetMergeCard.vue'
+import DatasetEditCard from '../components/DatasetEditCard.vue'
 import FoldPanel from '../components/FoldPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import QualityPanel from '../components/QualityPanel.vue'
@@ -143,11 +144,12 @@ const cleanupPrompt = computed(() => {
   return ['确认清理以下目录？永久删除的内容无法恢复。', ...paths].join('\n\n')
 })
 const merging = ref(false)
+const editing = ref(false)
 const available = ref<string[]>([])
-const mergePaths = computed(() => [...new Set([...(scan.value?.datasets ?? []).map(row => row.path), ...available.value])])
-const locked = computed(() => merging.value || checking.value || deleting.value || scanBusy.value || busy.value)
+const sourcePaths = computed(() => [...new Set([...(scan.value?.datasets ?? []).map(row => row.path), ...available.value])])
+const locked = computed(() => editing.value || merging.value || checking.value || deleting.value || scanBusy.value || busy.value)
 
-function merged(path: string) {
+function selectSaved(path: string) {
   report.value = null
   integrityMessage.value = ''
   datasetPanel.value?.select(path)
@@ -350,7 +352,8 @@ async function start() {
         </div>
       </section>
 
-      <DatasetMergeCard v-model:merging="merging" :paths="mergePaths" :disabled="locked" @merged="merged" />
+      <DatasetMergeCard v-model:merging="merging" :paths="sourcePaths" :disabled="locked" @merged="selectSaved" />
+      <DatasetEditCard v-model:editing="editing" :paths="sourcePaths" :disabled="locked" @saved="selectSaved" />
 
       <section v-panel-size data-layout-id="preview" class="panel">
         <header class="panel-head">
