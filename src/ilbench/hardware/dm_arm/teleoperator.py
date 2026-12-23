@@ -11,7 +11,7 @@ from lerobot.teleoperators import Teleoperator
 from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 
 from .config import DMLeaderConfig
-from .feedback import LeaderReader
+from .feedback import LeaderReader, read_leader_frame
 from .record_follow import RecordFollow, active_follow
 from .record_keyboard import MAX_AGE_S, read_command
 from .units import leader_angles
@@ -143,7 +143,7 @@ class DMLeader(Teleoperator):
             print(f"'{name}' motor id set to {self.bus.motors[name].id}")
 
     def _read_positions(self) -> dict[str, int]:
-        raw = self.bus.sync_read(normalize=False, data_name="Present_Position")
+        raw = read_leader_frame(self.bus)
         missing = [
             f"{name} (ID {motor.id})" for name, motor in self.bus.motors.items()
             if raw.get(name) is None or not np.isfinite(raw[name])
