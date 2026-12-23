@@ -206,6 +206,22 @@
 
 `data/` 不存在时返回 `exists: false` 和空列表，不报错。
 
+### POST /api/dataset/merge/check 与 POST /api/dataset/merge
+
+先向 `/api/dataset/merge/check` 提交本地目录和输出名称。两个接口都仅处理本地数据。
+
+```json
+{"first":"data/recordings/pick_a","second":"data/recordings/pick_b","output":"pick_all"}
+```
+
+预检不创建目标目录。成功返回解析后的路径、预计总量、每秒帧数和版本标识。
+
+```json
+{"first":"data/recordings/pick_a","second":"data/recordings/pick_b","output":"data/recordings/pick_all","episodes":50,"frames":21336,"fps":30,"revision":"..."}
+```
+
+执行时将原请求加上预检返回的 `revision` 和布尔值 `confirm: true`，提交到 `/api/dataset/merge`。完成后返回同结构结果。输出名称默认解析到 `data/recordings/`，指定路径须位于项目 `data/` 内。服务端重新核对输入、目标与版本，按第一份、第二份的顺序合并，在临时目录校验通过后才发布。失败时读取响应中的 `error`。遇到冲突应重新检查，不能覆盖已有数据集。
+
 ### GET /api/dataset/quality?path=...&policy=bc
 
 读取数据集目录下的 `quality.json`、`manifest.json`、`split.json`，供数据检查页展示质量状态。`path` 缺省时回落到当前策略的 `dataset.root` 或最近一次 inspect 任务输出。缺失或损坏的文件返回 `null` 并写入 `warnings`，不会返回 500。

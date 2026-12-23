@@ -9,6 +9,7 @@ import type { DatasetQuality } from '../api/types/quality'
 import DeleteButton from '../components/DeleteButton.vue'
 import { datasetSummary } from '../lib/datasetSummary'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
+import DatasetMergeCard from '../components/DatasetMergeCard.vue'
 import FoldPanel from '../components/FoldPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import QualityPanel from '../components/QualityPanel.vue'
@@ -141,7 +142,18 @@ const cleanupPrompt = computed(() => {
     (item.operation === 'quarantine' ? '移入隔离区   ' : '永久删除   ') + item.root)
   return ['确认清理以下目录？永久删除的内容无法恢复。', ...paths].join('\n\n')
 })
-const locked = computed(() => checking.value || deleting.value || scanBusy.value || busy.value)
+const merging = ref(false)
+const available = ref<string[]>([])
+const mergePaths = computed(() => [...new Set([...(scan.value?.datasets ?? []).map(row => row.path), ...available.value])])
+const locked = computed(() => merging.value || checking.value || deleting.value || scanBusy.value || busy.value)
+
+function merged(path: string) {
+  report.value = null
+  integrityMessage.value = ''
+  datasetPanel.value?.select(path)
+  void datasetPanel.value?.refresh()
+  void scanData()
+}
 const statusLabel = { complete: '完整', incomplete: '不完整', unknown: '无法判定' }
 
 function clearDataset(root: string) {
@@ -255,7 +267,8 @@ async function start() {
     <FoldPanel v-panel-size data-layout-id="parameters" title="数据集参数" v-model:open="parametersOpen"
       :summary="datasetSummary(values['dataset.repo_id'])">
       <div class="panel-body">
-        <DatasetFields ref="datasetPanel" :values="values" :disabled="locked" :ready="!!studio.config.dataset" @select="previewSelection" />
+        <DatasetFields ref="datasetPanel" :values="values" :disabled="locked" :ready="!!studio.config.dataset"
+          @select="previewSelection" @loaded="available = $event.paths ?? []" />
         <p class="note inspect-hint">检查会读取当前数据并生成质量报告和划分文件。导入只传递参数，不启动训练。</p>
         <div class="form-actions">
           <span class="form-message">{{ message }}</span>
@@ -336,6 +349,8 @@ async function start() {
           <p v-else-if="!scanBusy" class="note">扫描后可点选数据集，也可直接在「本地路径」输入其他目录。</p>
         </div>
       </section>
+
+      <DatasetMergeCard v-model:merging="merging" :paths="mergePaths" :disabled="locked" @merged="merged" />
 
       <section v-panel-size data-layout-id="preview" class="panel">
         <header class="panel-head">

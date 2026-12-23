@@ -12,8 +12,9 @@ dependencies = ["PyYAML>=6", "ruamel.yaml>=0.18", "numpy"]
 [project.optional-dependencies]
 robot = ["torch", "lerobot", "av", "pyserial>=3.5,<4", "dynamixel-sdk>=3.7.31,<3.9"]
 server = ["fastapi>=0.110", "uvicorn>=0.29"]
+merge = ["pyarrow", "pandas", "av"]
 inference = ["ilbench[server]", "torch", "Pillow>=10"]
-test = ["torch", "pytest", "httpx", "Pillow>=10"]
+test = ["torch", "pytest", "httpx", "Pillow>=10", "pyarrow", "pandas"]
 
 [project.scripts]
 ilbench = "ilbench.cli.main:main"

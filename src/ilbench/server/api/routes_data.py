@@ -16,6 +16,7 @@ from ...paths import CONFIG_DIR, JOBS_DIR, PROJECT_ROOT, display_path, resolve_p
 from ..services.config_service import resolve
 from ..services.training_runs import model_folders, training_runs
 from ..services.dataset_integrity import inspect_datasets, quarantine, remove_empty
+from ..services.dataset_merge import MergeConflict, prepare_merge
 from .schemas import DatasetPreviewRequest
 from .schemas_data import DatasetQualityResponse
 
@@ -58,6 +59,44 @@ def training_metrics(folder: str) -> dict:
 @router.get('/dataset/scan')
 def scan():
     return catalog.scan(DATA_DIR, PROJECT_ROOT)
+
+
+class MergePaths(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True, str_max_length=4096)
+    first: str
+    second: str
+    output: str
+
+
+class MergeRequest(MergePaths):
+    revision: str
+    confirm: bool = False
+
+
+def _merge(body: MergePaths, jobs, revision: str | None = None) -> dict:
+    with dataset_lock:
+        if jobs.list(status='running'):
+            raise HTTPException(409, '请等待运行中的作业结束后再合并数据集')
+        try:
+            return prepare_merge(PROJECT_ROOT, DATA_DIR, body.first, body.second, body.output, revision)
+        except MergeConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except FileExistsError as exc:
+            raise HTTPException(409, '输出目录已存在，请选择新路径') from exc
+        except OSError as exc:
+            raise ValueError('无法读写数据集，请检查路径、权限及磁盘空间') from exc
+
+
+@router.post('/dataset/merge/check')
+def check_dataset_merge(body: MergePaths, jobs=Depends(get_jobs)) -> dict:
+    return _merge(body, jobs)
+
+
+@router.post('/dataset/merge')
+def merge_datasets(body: MergeRequest, jobs=Depends(get_jobs)) -> dict:
+    if not body.confirm or not body.revision:
+        raise ValueError('请先检查并确认合并数据集')
+    return _merge(body, jobs, body.revision)
 
 
 def _integrity_roots() -> dict[str, Path]:
