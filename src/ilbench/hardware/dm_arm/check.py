@@ -6,7 +6,7 @@ from lerobot.motors.dynamixel import DynamixelMotorsBus
 
 from ...config import load
 from .can import MotorBus, MotorParam
-from .feedback import LeaderReader
+from .feedback import LeaderReader, read_leader_frame
 from .params import preflight_ports
 from .robot import follower_motors
 from .teleoperator import leader_motors
@@ -98,7 +98,7 @@ def read_leader_positions(config) -> dict[str, int]:
     try:
         bus.connect(handshake=False)
         bus.set_baudrate(int(args.baudrate))
-        positions = reader.read(lambda: bus.sync_read("Present_Position", normalize=False))
+        positions = reader.read(lambda: read_leader_frame(bus))
         missing = [name for name in bus.motors if positions.get(name) is None]
         if missing:
             raise RuntimeError("无反馈：" + ", ".join(missing))
