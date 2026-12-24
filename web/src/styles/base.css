@@ -260,7 +260,7 @@ p {
     padding-inline: 6px;
   }
 
-  .sidebar.collapsed :is(.brand, .brand-status, .nav) {
+  .sidebar.collapsed :is(.brand, .brand-status) {
     display: none;
   }
 
@@ -1186,8 +1186,7 @@ summary {
   }
 
   .nav-group-label,
-  .sidebar-grip,
-  .sidebar.collapsed .nav {
+  .sidebar-grip {
     display: none;
   }
 
@@ -1244,11 +1243,5 @@ summary {
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
-  }
-}
-
-@container main (min-width: 741px) {
-  :is(.wide-layout, .experiment-layout):has(> .fold-panel.is-collapsed) {
-    grid-template-columns: max-content minmax(0, 1fr);
   }
 }

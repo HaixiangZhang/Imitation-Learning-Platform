@@ -6,7 +6,7 @@ import { pingRemoteInference, predictRemote, type ConnectionRole } from '../api/
 import { api } from '../api/client'
 import { scanCheckpoints } from '../api/models'
 import FieldHelp from '../components/FieldHelp.vue'
-import FoldPanel from '../components/FoldPanel.vue'
+import PageSection from '../components/PageSection.vue'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import RecordHistoryInput from '../components/RecordHistoryInput.vue'
 import CameraStream from '../components/CameraStream.vue'
@@ -14,6 +14,8 @@ import CameraTestDialog from '../components/CameraTestDialog.vue'
 import ConfigForm from '../components/ConfigForm.vue'
 import PolicySelect from '../components/PolicySelect.vue'
 import PageHeader from '../components/PageHeader.vue'
+import SubNav from '../components/SubNav.vue'
+import { subCollapsed, type SubNavItem } from '../lib/subnav'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage } from '../lib/format'
 import { getByPath, useConfigForm, type FieldSpec } from '../lib/config'
@@ -52,10 +54,18 @@ const server = computed(() => mode.value === 'remote' && role.value === 'server'
 const connecting = ref(false)
 const { studio, busy, message, validate, launch } = useExperiment('inference')
 const config = computed(() => studio.config)
-const parametersOpen = ref(true)
 const dataset = ref<InstanceType<typeof DatasetFields>>()
 const ready = computed(() => !studio.loading && studio.policies.length > 0)
-const tunnel = computed(() => `http://127.0.0.1:${getByPath(config.value, 'remote.server.port') ?? 9000}/predict`)
+const port = computed(() => {
+  const value = Number(getByPath(config.value, 'remote.server.port'))
+  return Number.isInteger(value) && value > 0 && value <= 65535 ? value : 9000
+})
+const localPort = ref('')
+const forwardedPort = computed(() => {
+  const value = Number(localPort.value)
+  return /^[0-9]{1,5}$/.test(localPort.value) && value > 0 && value <= 65535 ? value : port.value
+})
+const tunnel = computed(() => `http://127.0.0.1:${forwardedPort.value}/predict`)
 
 // useConfigForm 切换策略时重置参数。保留用户已选的数据集及其划分，不跨策略复用权重。
 let previous: Record<string, unknown> = {}
@@ -112,10 +122,10 @@ async function scan() {
   scanning.value = true
   message.value = ''
   try {
-    const result = await scanCheckpoints(studio.selectedPolicy)
+    const result = await scanCheckpoints(studio.selectedPolicy, 'inference')
     if (id !== scanId) return
     candidates.value = (result.candidates ?? []).filter(item => item.status === 'ok')
-      .map(item => item.path.replace(/\/train_config\.json$/, ''))
+      .map(item => item.path)
     if (!candidates.value.length) message.value = '未找到可用权重，可手动填写路径。'
   } catch (cause) {
     if (id === scanId) message.value = errorMessage(cause)
@@ -180,7 +190,6 @@ function switchRole(next: ConnectionRole) {
   stream.value?.stopAll()
   resetConnection()
   message.value = ''
-  parametersOpen.value = true
   role.value = next
 }
 const visibleLocalFields = computed(() => localFields.filter(f =>
@@ -204,7 +213,7 @@ const isRealRobot = computed(() => executeArm.value && confirmSafety.value)
 
 const inferenceSummary = computed(() => {
   const policy = studio.selectedPolicy?.toUpperCase()
-  if (server.value) return policy
+  if (server.value) return [policy, '服务器端'].filter(Boolean).join(' · ')
   if (!deviceMode.value) return ['离线回放', policy].filter(Boolean).join(' · ')
   const execution = isRealRobot.value ? '真机执行' : executeArm.value ? '待安全确认' : '只读'
   return [execution, mode.value === 'remote' ? '主机端' : policy].filter(Boolean).join(' · ')
@@ -230,11 +239,11 @@ const defaultCameraFps = computed(() => {
 })
 
 function switchMode(next: Mode) {
-  if (locked.value) return
-  parametersOpen.value = true
-  mode.value = next
+  if (locked.value || mode.value === next) return
+  stream.value?.stopAll()
+  resetConnection()
   message.value = ''
-  remoteError.value = ''
+  mode.value = next
 }
 
 async function start() {
@@ -402,13 +411,59 @@ async function onCameraUnbound() {
     message.value = `相机已解绑，但刷新配置失败：${errorMessage(cause)}`
   }
 }
+
+const inferenceTitle = computed(() => mode.value === 'local' ? '本地推理' : '远程推理')
+const inferenceItems = computed(() => {
+  const items: SubNavItem[] = [
+    { title: '本地推理', summary: mode.value === 'local' ? inferenceSummary.value : '本机模型与设备',
+      group: '参数', target: '.page-header', disabled: locked.value && mode.value !== 'local' },
+    { title: '远程推理', summary: mode.value === 'remote' ? inferenceSummary.value : '主机端与服务器端',
+      group: '参数', target: '.page-header', disabled: locked.value && mode.value !== 'remote' },
+  ]
+  if (server.value) {
+    items.push({ title: '服务器端部署', summary: '启动与部署说明', group: '功能', target: '.server-deployment' })
+  } else {
+    items.push({
+      title: deviceMode.value ? '推理确认' : '回放操作',
+      summary: deviceMode.value ? '只读与真机安全确认' : '校验配置与离线回放',
+      group: '功能',
+      target: deviceMode.value ? '.inference-layout .safety-line' : '.inference-layout .local-actions',
+    })
+    if (deviceMode.value) {
+      items.push({ title: '相机画面', summary: '实时预览与相机测试', group: '参数', target: '[data-layout-id="stream"]' })
+    }
+    if (mode.value === 'remote') {
+      items.push(
+        { title: '连接服务器', summary: 'SSH 隧道设置', group: '功能', target: '.inference-layout .connection-controls' },
+        { title: '使用说明', summary: '远程验证与执行', group: '功能', target: '[data-layout-id="remote-help"]' },
+      )
+    }
+  }
+  return items
+})
+const section = ref<string>(inferenceTitle.value)
+function selectSection(title: string) {
+  if (title === '本地推理' || title === '远程推理') {
+    const next = title === '本地推理' ? 'local' : 'remote'
+    switchMode(next)
+    if (mode.value !== next) return
+  }
+  section.value = title
+}
+watch([inferenceTitle, deviceMode, role], () => { section.value = inferenceTitle.value })
+const showInputs = computed(() => subCollapsed.value || section.value === inferenceTitle.value)
+const showActions = computed(() => subCollapsed.value || ['推理确认', '回放操作'].includes(section.value))
+const showConnection = computed(() => section.value === '连接服务器' && mode.value === 'remote' && !server.value)
+const showForm = computed(() => showInputs.value || showActions.value || showConnection.value)
+const showCamera = computed(() => subCollapsed.value || section.value === '相机画面')
 </script>
 
 <template>
+  <SubNav :section="section" :items="inferenceItems" @update:section="selectSection" />
   <PageHeader title="模型推理" :description="description">
     <template #actions>
       <PolicySelect v-if="mode === 'local' || server" :inert="connecting" />
-      <div class="mode-switch" role="group" aria-label="推理模式">
+      <div v-if="subCollapsed" class="mode-switch" role="group" aria-label="推理模式">
         <button
           class="btn"
           :class="{ active: mode === 'local' }"
@@ -447,12 +502,11 @@ async function onCameraUnbound() {
       <li>只读演练</li>
     </ol>
   </div>
-  <div class="wide-layout">
-    <FoldPanel v-panel-size data-layout-id="parameters" v-model:open="parametersOpen"
-      :summary="inferenceSummary"
-      :title="mode === 'local' ? '推理参数' : server ? '服务器端参数' : '远程推理参数'">
+  <div class="wide-layout inference-layout">
+    <PageSection v-show="showForm" v-panel-size data-layout-id="parameters"
+      :title="subCollapsed ? inferenceTitle : section">
       <div class="panel-body">
-        <div v-show="mode === 'local' || server" class="paths" :inert="connecting">
+        <div v-show="showInputs && (mode === 'local' || server)" class="paths" :inert="connecting">
           <label v-if="!server" class="check-row local-source">
             <input v-model="liveLocal" type="checkbox" :disabled="busy" />
             <span>接入从臂和相机（默认只读）</span>
@@ -482,12 +536,13 @@ async function onCameraUnbound() {
             <code>python -c "import torch; print(torch.cuda.is_available())"</code>
           </FieldHelp>
         </div>
-        <RemoteConnection v-if="mode === 'remote'" :key="role" v-model:pending="connecting"
-          :role="role" :disabled="busy || saving || predicting || pinging || studio.loading"
+        <RemoteConnection v-if="mode === 'remote'" v-show="showInputs || showConnection"
+          :key="role" v-model:pending="connecting" v-model:local-port="localPort"
+          :role="role" :port="port" :disabled="busy || saving || predicting || pinging || studio.loading"
           :policy="studio.selectedPolicy" :checkpoint="local.values['inference.checkpoint'] || ''"
           :device="local.values['inference.device']" @reset="resetConnection"
           @connected="remote.values['remote.url'] = $event" />
-        <div v-if="mode === 'remote' && !server" class="paths" :inert="connecting">
+        <div v-if="mode === 'remote' && !server" v-show="showInputs" class="paths" :inert="connecting">
           <div class="field">
             <label class="field-label" for="remote.url">远端推理地址</label>
             <RecordHistoryInput id="remote.url" label="远端推理地址" read-only-list
@@ -496,7 +551,7 @@ async function onCameraUnbound() {
             <span class="field-hint">更改地址后请重新输入令牌。</span>
           </div>
           <FieldHelp title="如何获取远端推理地址？">
-            <p>「一键连接」会自动填入 <code>{{ tunnel }}</code>。手动建立 SSH 隧道时，使用主机端转发的端口，两端默认端口可在 <code>configs/remote/default.yaml</code> 的 <code>server.port</code> 核对。</p>
+            <p>「一键连接」会自动填入隧道地址，当前转发地址为 <code>{{ tunnel }}</code>。更改本地转发端口后，以实际返回的地址为准。两端默认端口可在 <code>configs/remote/default.yaml</code> 的 <code>server.port</code> 核对。</p>
             <p>使用其他服务时，请向部署者获取完整的预测接口地址，确认可信后再输入令牌。</p>
           </FieldHelp>
           <ConfigForm :fields="remoteFields.slice(1, 2)" :values="remote.values" :disabled="busy || predicting || pinging" />
@@ -509,8 +564,10 @@ async function onCameraUnbound() {
             <p>最大测试帧数限制本次推理步数。首次验证可填 10，先只读运行，确认结果后再增加。</p>
           </FieldHelp>
         </div>
-        <button v-if="!server" type="button" class="btn save" :disabled="connecting || saving || busy || !loaded || (mode === 'local' && !studio.selectedPolicy)"
+        <button v-if="!server" v-show="showInputs" type="button" class="btn save" :disabled="connecting || saving || busy || !loaded || (mode === 'local' && !studio.selectedPolicy)"
           @click="savePaths">{{ mode === 'local' ? '保存路径' : '保存地址' }}</button>
+        <div v-show="showActions || server">
+          <p v-if="!subCollapsed && !server" class="note">{{ inferenceSummary }}</p>
           <div v-if="deviceMode" class="safety-line" :inert="connecting">
             <label class="check-row">
               <input v-model="executeArm" type="checkbox" :disabled="busy" />
@@ -523,7 +580,7 @@ async function onCameraUnbound() {
             <p class="note robot-hint"><span v-if="mode === 'remote'">只读推理也会向该地址发送关节位置和相机画面。</span>真机执行会使能电机并让夹爪回零，请确认现场安全。</p>
           </div>
 
-        <div v-if="mode === 'local'" class="form-actions">
+        <div v-if="mode === 'local'" class="form-actions local-actions">
           <span class="form-message">{{ message }}</span>
           <button class="btn" type="button" :disabled="busy || studio.loading || !studio.selectedPolicy" @click="check">校验配置</button>
           <button class="btn" :class="isRealRobot ? 'danger' : 'primary'" type="button"
@@ -564,13 +621,14 @@ async function onCameraUnbound() {
             </button>
           </div>
         </template>
+        </div>
       </div>
-    </FoldPanel>
+    </PageSection>
 
-    <div class="wide-aside">
-      <FoldPanel v-if="server" title="服务器端部署">
+    <div v-show="subCollapsed || !showForm || showConnection || section === '回放操作'" class="wide-aside">
+      <PageSection v-if="server" class="server-deployment" title="服务器端部署">
         <div class="panel-body deployment">
-          <p>选择训练时的策略、可信的本机权重和设备，设置强随机令牌。主机端需使用同一令牌，令牌不会写入历史。</p>
+          <p>首次连接时，展开「SSH 配对」生成配对码，等待主机端申请并核对指纹后授权。选择训练时的策略、可信的本机权重和设备，生成并复制服务令牌。主机端需使用同一令牌，令牌不会写入历史。</p>
           <p>启动后保持服务运行，由主机端连接本机 SSH。每次只接受一个推理作业，关闭页面不会停止服务。</p>
           <details>
             <summary>使用终端启动</summary>
@@ -578,19 +636,19 @@ async function onCameraUnbound() {
             <pre>python scripts/serve_remote.py --policy bc --checkpoint models/run/bc.pt --device cpu</pre>
           </details>
         </div>
-      </FoldPanel>
-      <section v-else v-panel-size data-layout-id="stream" class="panel">
+      </PageSection>
+      <section v-else-if="deviceMode" v-show="showCamera" v-panel-size data-layout-id="stream" class="panel">
         <header class="panel-head">
           <span class="panel-title">实时画面</span>
           <div class="panel-tools">
             <span class="tag" data-kind="shared">MJPEG</span>
-            <button class="btn ghost camera-test" type="button" @click="openCameraTest">
+            <button class="btn ghost camera-test" type="button" :disabled="locked" @click="openCameraTest">
               测试相机
             </button>
           </div>
         </header>
         <div class="panel-body">
-          <CameraStream ref="stream" :paused="busy || predicting || cameraTestOpen" />
+          <CameraStream ref="stream" :paused="!showCamera || busy || predicting || cameraTestOpen" />
           <p v-if="!cameraDevices.length" class="note stream-note">
             尚未配置相机。点击「测试相机」扫描设备并在弹窗中绑定，绑定结果会写入
             configs/camera 组。
@@ -599,27 +657,34 @@ async function onCameraUnbound() {
         </div>
       </section>
 
-      <div v-if="mode === 'remote' && !server" class="aside-grid">
-        <FoldPanel v-panel-size data-layout-id="remote" title="连接服务器">
+      <section v-else class="panel">
+        <header class="panel-head"><span class="panel-title">离线回放</span></header>
+        <div class="panel-body deployment">
+          <p>选择策略与对应权重，使用已检查的数据集回放。离线模式不连接相机或机械臂。</p>
+          <p>如需实时推理，请在「本地推理」中勾选「接入从臂和相机」，先进行只读演练。</p>
+        </div>
+      </section>
+
+      <div v-if="mode === 'remote' && !server" v-show="!showCamera || subCollapsed" class="aside-grid">
+        <PageSection v-show="subCollapsed || showConnection" v-panel-size data-layout-id="remote" :title="subCollapsed ? '连接服务器' : '连接说明'">
           <div class="panel-body deployment">
-            <p>在服务器上选择「服务器端」并启动服务。本机填写 SSH 目标后点「一键连接」，地址自动填入后再输入令牌。</p>
+            <p>首次连接请展开「SSH 配对」。已有 SSH 配置时，直接填写目标并点击「一键连接」。</p>
             <details>
               <summary>1 · 准备服务器</summary>
               <p>在服务器安装训练时使用的依赖，复制对应权重和处理器，并核对相机键、任务和归一化设置。</p>
             </details>
             <details>
               <summary>2 · 从工作站连接</summary>
-              <p>将 user@GPU_HOST 换成 GPU 电脑的 SSH 用户和地址，在本机执行并保持连接。</p>
-              <pre>python scripts/bind_remote.py user@GPU_HOST</pre>
-              <p>在左侧填写以下地址和同一令牌，依次测试连接、单帧预测和只读推理。每台服务同时只运行一个推理作业。</p>
+              <p>粘贴服务器端生成的配对码，点击「申请配对」。核对双方指纹，等待服务器授权后点击「一键连接」。</p>
+              <p>在「远程推理」填写以下地址和同一令牌，依次测试连接、单帧预测和只读推理。每台服务同时只运行一个推理作业。</p>
               <pre>{{ tunnel }}</pre>
               <button class="btn" type="button" :disabled="locked"
-                @click="remote.values['remote.url'] = tunnel">填入隧道地址</button>
+                @click="remote.values['remote.url'] = tunnel; section = '远程推理'">填入隧道地址</button>
             </details>
           </div>
-        </FoldPanel>
+        </PageSection>
 
-        <FoldPanel v-panel-size data-layout-id="remote-help" title="远程推理使用说明">
+        <PageSection v-show="subCollapsed || section === '使用说明'" v-panel-size data-layout-id="remote-help" title="远程推理使用说明">
           <div class="panel-body">
             <ul class="check-list">
               <li>在可信服务器上先加载模型，配置相同的相机键、任务和归一化。填写完整预测地址（如 https://host/predict）。工作台不会上传权重或启动远端服务。</li>
@@ -629,7 +694,7 @@ async function onCameraUnbound() {
               <li>先只读检查预测。双重确认后才由本机限位、限制单步变化并下发。超时、反馈异常或动作无效时停止。可在运行记录点「停止」。</li>
             </ul>
           </div>
-        </FoldPanel>
+        </PageSection>
       </div>
     </div>
   </div>

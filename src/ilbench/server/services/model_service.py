@@ -70,12 +70,12 @@ def open_models_folder() -> dict:
     return {'ok': True}
 
 
-def checkpoints(policy: str) -> dict:
+def checkpoints(policy: str, *, inference: bool = False) -> dict:
     name = _policy(policy)
     if not _path(name).is_file():
         raise ValueError('未知策略：' + name)
     root = load(['policy=' + name], config_dir=CONFIG_DIR).logging.train_root
-    return scan_checkpoints(name, PROJECT_ROOT, VAR_DIR, train_root=root)
+    return scan_checkpoints(name, PROJECT_ROOT, VAR_DIR, train_root=root, inference=inference)
 
 
 def apply(policy: str, path: str | None = None, save: bool = True) -> dict:

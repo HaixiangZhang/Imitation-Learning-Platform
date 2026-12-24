@@ -220,7 +220,8 @@ def main(argv=None):
         if code:
             return code
     else:
-        subprocess.run(args, check=True, env=hub.env(c))
+        # 保留独立采集子进程，与 Studio 共用重录清理逻辑。
+        subprocess.run([*args[:2], 'ilbench.runtime.record_retry', *args[3:]], check=True, env=hub.env(c))
     if dataset_dir is None:
         print('[record] record.dataset_name 与 dataset.root 都未配置，跳过本地数据检查')
         return 0

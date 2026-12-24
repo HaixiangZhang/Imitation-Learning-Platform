@@ -116,6 +116,10 @@ class Motor:
 class MotorBus:
     """通过 USB-CAN 适配器访问 DM 电机总线。"""
 
+    # DM USB-CAN 连发时末帧偶尔滞留。错开发送，正常回包窗口后只补查一次。
+    QUERY_GAP_S = 0.0005
+    REQUERY_AFTER_S = 0.008
+
     LIMITS = {
         MotorType.DM4310: (12.5, 30.0, 10.0),
         MotorType.DM4310_48V: (12.5, 50.0, 10.0),
@@ -136,6 +140,7 @@ class MotorBus:
         self.baudrate = baudrate
         self.timeout = timeout
         self.motors: dict[int, Motor] = {}
+        self.position_retries: dict[int, int] = {}
         self._serial = None
         self._buffer = b""
         # DM USB-CAN 适配器 30 字节帧：DLC 在 18，数据在 21..28，末字节保留。
@@ -255,21 +260,44 @@ class MotorBus:
 
     def refresh_positions(self, motors: dict[str, Motor]) -> None:
         """等到本轮各电机均有反馈，避免把默认零值或过期位置当作实测值。"""
-        # 上轮控制命令也会产生反馈。先消化已排队的回包，不能让它们满足本轮查询。
-        self.receive()
-        previous = {name: motor.feedback_count for name, motor in motors.items()}
-        for motor in motors.values():
+        previous = {}
+        for name, motor in motors.items():
+            if previous:
+                time.sleep(self.QUERY_GAP_S)
+            # 发往其他轴的查询也可能带出上轮控制反馈，逐轴清理后再记基线。
+            self.receive()
+            previous[name] = motor.feedback_count
             self.refresh_motor_status(motor)
-        deadline = time.monotonic() + self.timeout
+        sent = time.monotonic()
+        deadline = sent + self.timeout
+        wake = min(deadline, sent + self.REQUERY_AFTER_S)
         while missing := [name for name, m in motors.items() if m.feedback_count == previous[name]]:
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 raise RuntimeError("DM 关节位置反馈超时，请检查供电和 CAN 接线：" + ", ".join(missing))
+            if now >= wake:
+                wake = deadline
+                self._requery_missing(motors, previous, missing, deadline)
+                continue
             if os.name == "posix" and hasattr(self._serial, "fileno"):
                 # 串口可读时立即处理，避免固定轮询间隔增加每帧延迟。
-                select.select([self._serial], [], [], max(0.0, deadline - time.monotonic()))
+                select.select([self._serial], [], [], max(0.0, wake - time.monotonic()))
             else:
-                time.sleep(0.001)
+                time.sleep(min(0.001, wake - now))
             self.receive()
+
+    def _requery_missing(self, motors, previous, missing, deadline) -> None:
+        for index, name in enumerate(missing):
+            if index:
+                time.sleep(self.QUERY_GAP_S)
+            self.receive()
+            if time.monotonic() >= deadline:
+                return
+            motor = motors[name]
+            if motor.feedback_count == previous[name]:
+                mid = motor.slave_id
+                self.position_retries[mid] = self.position_retries.get(mid, 0) + 1
+                self.refresh_motor_status(motor)
 
     def receive(self) -> None:
         data = self._buffer + self._read_available()

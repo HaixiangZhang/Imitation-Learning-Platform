@@ -139,11 +139,13 @@ test('setup diagnoses hardware separately and defaults to a dry run', async ({ p
 test('remote motion requires both confirmations and uses dedicated fields', async ({ page }) => {
   await mockStudio(page)
   await page.goto('/inference')
-  await page.getByRole('button', { name: '远程推理', exact: true }).click()
+  await page.getByRole('link', { name: '定位远程推理' }).click()
+  await page.getByRole('link', { name: '定位连接服务器' }).click()
   await page.getByText('2 · 从工作站连接').click()
   await page.getByRole('button', { name: '填入隧道地址' }).click()
   await expect(page.getByPlaceholder('http://127.0.0.1:9000/predict')).toHaveValue('http://127.0.0.1:9000/predict')
   await page.locator('input[type=password]').fill('test-only')
+  await page.getByRole('link', { name: '定位推理确认' }).click()
   await page.getByLabel('真机推理（把动作下发给从臂）').check()
   await expect(page.getByRole('button', { name: /开始远程推理/ })).toBeDisabled()
   await page.getByLabel('我确认现场安全，允许驱动真实机械臂').check()
@@ -386,6 +388,7 @@ test('recording hides policy and only accepts focused keyboard steps', async ({ 
 test('本地设备推理默认只读，切换模式或更换模型清除确认', async ({ page }) => {
   await mockStudio(page)
   await page.goto('/inference')
+  await page.getByRole('button', { name: '收起子侧边栏' }).click()
   await expect(page.getByText('开始离线回放')).toBeVisible()
   await page.locator('.policy-select select').selectOption('bc')
   await page.getByLabel(/接入从臂和相机/).check()

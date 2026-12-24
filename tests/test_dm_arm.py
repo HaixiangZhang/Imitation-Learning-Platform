@@ -178,6 +178,75 @@ def test_missing_feedback_must_not_be_reported_as_zero():
 
 
 @pytest.fixture
+def position_bus(monkeypatch):
+    from types import SimpleNamespace
+    from ilbench.hardware.dm_arm import can
+
+    clock = SimpleNamespace(now=0.0)
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(can, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    bus = can.MotorBus("fake", timeout=0.02)
+    motors = {f"joint_{i}": can.Motor(can.MotorType.DM4340, i, 16 + i) for i in (1, 2)}
+    for motor in motors.values():
+        bus.add_motor(motor)
+    return bus, motors, clock
+
+
+def test_only_missing_axis_is_queried_again(position_bus):
+    bus, motors, clock = position_bus
+    sent = []
+
+    def send(can_id, *payload):
+        assert can_id == 0x7FF and payload[1:] == (0, 0xCC, 0, 0, 0, 0)
+        sent.append((payload[0], clock.now))
+        if len(sent) == 1:
+            motors["joint_1"].update_state(1, 0, 0)
+            # 第二轴的旧回包先于它的查询到达，不能用于本轮。
+            motors["joint_2"].update_state(-1, 0, 0)
+        elif len(sent) == 3:
+            motors["joint_2"].update_state(2, 0, 0)
+
+    bus._send = send
+    bus.refresh_positions(motors)
+    assert [mid for mid, _ in sent] == [1, 2, 2]
+    assert sent[1][1] == pytest.approx(bus.QUERY_GAP_S)
+    assert sent[2][1] - sent[1][1] == pytest.approx(bus.REQUERY_AFTER_S)
+    assert motors["joint_2"].position == 2
+    assert bus.position_retries == {2: 1}
+
+
+@pytest.mark.parametrize("timeout, expected", [(0.004, [1, 2]), (0.02, [1, 2, 1, 2])])
+def test_position_retry_does_not_extend_timeout(position_bus, timeout, expected):
+    bus, motors, clock = position_bus
+    bus.timeout = timeout
+    sent = []
+    bus.refresh_motor_status = lambda motor: sent.append(motor.slave_id)
+    with pytest.raises(RuntimeError, match="joint_1, joint_2"):
+        bus.refresh_positions(motors)
+    assert sent == expected
+    assert clock.now == pytest.approx(bus.QUERY_GAP_S + timeout)
+
+
+def test_retry_skips_axis_recovered_during_first_requery(position_bus):
+    bus, motors, _ = position_bus
+    sent = []
+
+    def query(motor):
+        sent.append(motor.slave_id)
+        if len(sent) == 3:
+            for m in motors.values():
+                m.update_state(1, 0, 0)
+
+    bus.refresh_motor_status = query
+    bus.refresh_positions(motors)
+    assert sent == [1, 2, 1]
+    assert bus.position_retries == {1: 1}
+
+
+@pytest.fixture
 def fake_dm_bus(monkeypatch):
     pytest.importorskip("lerobot")
     from ilbench.hardware.dm_arm import robot
@@ -258,6 +327,64 @@ def test_partial_enable_failure_disables_before_close(fake_dm_bus):
     assert bus.enabled == [1, 2]
     assert set(bus.enabled) <= set(bus.disabled)
     assert not bus.is_open
+
+
+def test_leader_retry_discards_queued_partial_packet():
+    from types import SimpleNamespace
+    from ilbench.hardware.dm_arm.feedback import LeaderReader, read_leader_frame
+
+    events = []
+
+    class Serial:
+        in_waiting = 0
+
+        def reset_input_buffer(self):
+            events.append("discard")
+            self.in_waiting = 0
+
+    serial = Serial()
+
+    def sync_read(data_name, normalize):
+        assert data_name == "Present_Position" and not normalize
+        assert serial.in_waiting == 0
+        events.append("read")
+        if len(events) == 1:
+            serial.in_waiting = 8
+            raise ConnectionError("Incorrect status packet")
+        return {"joint_1": 2048}
+
+    bus = SimpleNamespace(port_handler=SimpleNamespace(ser=serial), sync_read=sync_read)
+    reader = LeaderReader(load([]))
+    assert reader.read(lambda: read_leader_frame(bus)) == {"joint_1": 2048}
+    assert events == ["read", "discard", "read"]
+    assert (reader.retry_count, reader.recoveries) == (1, 1)
+
+
+def test_leader_deadline_preserves_sdk_error(monkeypatch):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+    from ilbench.hardware.dm_arm import feedback
+
+    reader = feedback.LeaderReader(load([]))
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(feedback, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def no_packet():
+        clock.now += 0.042
+        raise ConnectionError("There is no status packet!")
+
+    def submit(fn, *args):
+        future = Future()
+        try:
+            future.set_result(fn(*args))
+        except TimeoutError as exc:
+            future.set_exception(exc)
+        return future
+
+    with pytest.raises(TimeoutError, match="no status packet") as error:
+        reader.bounded_read(SimpleNamespace(submit=submit), no_packet, 0.12)
+    assert isinstance(error.value.__cause__, ConnectionError)
+    assert (reader.retry_count, reader.recoveries) == (2, 0)
 
 
 @pytest.mark.parametrize("failure", ["missing", "timeout", "invalid", None])

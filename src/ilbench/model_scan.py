@@ -79,7 +79,7 @@ def _safetensors(path: Path) -> set[str]:
     return set(header)
 
 
-def _torch_archive(path: Path, *, bc: bool = False) -> None:
+def _torch_archive(path: Path, *, bc: bool = False, teacher: bool = False) -> None:
     # torch.save 的 zip 尾部目录和 pickle 操作码可静态检查，绝不调用 pickle.load/torch.load。
     try:
         with zipfile.ZipFile(path) as archive:
@@ -87,12 +87,15 @@ def _torch_archive(path: Path, *, bc: bool = False) -> None:
             meta = next((name for name in files if name.endswith('/data.pkl')), None)
             if not meta or not any('/data/' in name for name in files):
                 raise ValueError('缺少张量或元数据')
-            if bc:
+            if bc or teacher:
                 if archive.getinfo(meta).file_size > MAX_HEADER:
                     raise ValueError('元数据过大')
                 names = {arg for _, arg, _ in pickletools.genops(archive.read(meta)) if isinstance(arg, str)}
-                if not {'dims', 'weights', 'optimizer', 'step', 'split'} <= names:
-                    raise ValueError('缺少 BC 续训字段')
+                required = {'dims', 'weights', 'split'}
+                if not teacher:
+                    required.update({'optimizer', 'step'})
+                if not required <= names:
+                    raise ValueError('缺少 BC 教师字段' if teacher else '缺少 BC 续训字段')
     except (zipfile.BadZipFile, ValueError, RuntimeError, EOFError, IndexError) as exc:
         raise ValueError(f'{path.name} 无法确认 PyTorch 归档完整性：{exc}') from exc
 
@@ -202,6 +205,11 @@ def dependency_warning(folder: Path, cache_root: Path, *, config=None, processor
         required.append(WEIGHTS)
     missing = [names[0] for names in required if not any((local / name).is_file() for name in names)]
     return f'{model_id} 离线依赖缺失，请检查 {", ".join(missing)}' if missing else ''
+
+
+def teacher_size(path: Path) -> int:
+    _torch_archive(_file(path.parent, path.name), teacher=True)
+    return path.stat().st_size
 
 
 def resume_size(path: Path, policy: str) -> int:

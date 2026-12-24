@@ -8,5 +8,6 @@ import App from './App.vue'
 import router from './router'
 import './styles/tokens.css'
 import './styles/base.css'
+import './styles/subnav.css'
 
 createApp(App).directive('panel-size', panelSize).use(createPinia()).use(router).mount('#app')

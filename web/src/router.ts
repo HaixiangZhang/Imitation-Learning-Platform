@@ -10,12 +10,12 @@ const router = createRouter({
       name: 'dashboard',
       component: () => import('./views/DashboardView.vue'),
       meta: { title: '工作台' },
-    },
-    {
-      path: '/setup',
-      name: 'setup',
-      component: () => import('./views/EnvironmentView.vue'),
-      meta: { title: '环境准备' },
+      children: [{
+        path: 'setup',
+        name: 'setup',
+        component: () => import('./views/EnvironmentView.vue'),
+        meta: { title: '环境准备' },
+      }],
     },
     {
       path: '/record',

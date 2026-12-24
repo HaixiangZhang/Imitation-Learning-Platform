@@ -331,17 +331,17 @@ onUnmounted(() => {
 <style scoped>
 .jobs-layout {
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-columns: clamp(320px, 32%, 460px) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
 
 .jobs-side {
   position: sticky;
-  top: 88px;
+  top: 16px;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 112px);
+  max-height: calc(100dvh - 32px);
 }
 
 .jobs-side .panel-body {
@@ -363,7 +363,7 @@ onUnmounted(() => {
   place-items: center;
 }
 
-@media (max-width: 820px) {
+@container main (max-width: 740px) {
   .jobs-layout {
     grid-template-columns: 1fr;
   }

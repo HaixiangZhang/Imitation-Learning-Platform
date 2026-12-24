@@ -12,6 +12,7 @@ import sys
 import threading
 
 from .record_progress import RecordProgress
+from .record_retry import run_record
 from .record_control import RecordControl, RecordStopped
 
 logger = logging.getLogger(__name__)
@@ -140,7 +141,7 @@ class RecordSession:
             for worker in workers:
                 worker.start()
             with self.progress.observe(lerobot_record):
-                lerobot_record.main()
+                run_record(lerobot_record)
             return STOPPED if self.stop.is_set() or (self.folder / 'disable').exists() else 0
         except RecordStopped:
             print('[record] 已停止采集，未完成的轨迹不作为完整演示保存。')

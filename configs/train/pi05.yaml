@@ -2,6 +2,7 @@ batch_size: 8 # [TUNE]
 steps: 50000 # [TUNE]
 lr: 0.0001 # [TUNE]
 device: cpu # [TUNE]
+gpu_count: 1 # [TUNE] CUDA only, batch_size is global
 extra: {} # [POLICY] native CLI overrides
 
 checkpoint_every: 1000 # [TUNE]

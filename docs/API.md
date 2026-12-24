@@ -206,6 +206,28 @@
 
 `data/` 不存在时返回 `exists: false` 和空列表，不报错。
 
+### POST /api/dataset/edit/check 与 POST /api/dataset/edit
+
+先提交 `{"source":"data/recordings/pick","operation":"repair"}` 或 `{"source":"data/recordings/pick","operation":"delete","episode":2,"output":"pick_filtered"}`。轨迹编号从 1 开始。省略输出时默认另存到 `data/recordings/`，名称追加 `_repaired` 或 `_without_2`。支持与合并接口相同的输出路径规则。
+
+预检返回 `source, operation, episode, output, episodes, frames, fps, status, issues, revision`。修复时 `episode` 为 null。`ready` 表示可执行，数量为预计输出规模。`clean` 表示未发现可处理的尾段。`blocked` 表示无法执行，查看字符串数组 `issues`。预检不写数据。执行时在原请求中增加 `confirm: true` 和原样的 `revision`。成功返回同结构，目标已保存。版本冲突、作业占用或目标不可用时需重新预检。
+
+### POST /api/dataset/merge/check 与 POST /api/dataset/merge
+
+先向 `/api/dataset/merge/check` 提交本地目录和输出名称。两个接口都仅处理本地数据。
+
+```json
+{"first":"data/recordings/pick_a","second":"data/recordings/pick_b","output":"pick_all"}
+```
+
+预检不创建目标目录。成功返回解析后的路径、预计总量、每秒帧数和版本标识。
+
+```json
+{"first":"data/recordings/pick_a","second":"data/recordings/pick_b","output":"data/recordings/pick_all","episodes":50,"frames":21336,"fps":30,"revision":"..."}
+```
+
+执行时将原请求加上预检返回的 `revision` 和布尔值 `confirm: true`，提交到 `/api/dataset/merge`。完成后返回同结构结果。输出名称默认解析到 `data/recordings/`，指定路径须位于项目 `data/` 内。服务端重新核对输入、目标与版本，按第一份、第二份的顺序合并，在临时目录校验通过后才发布。失败时读取响应中的 `error`。遇到冲突应重新检查，不能覆盖已有数据集。
+
 ### GET /api/dataset/quality?path=...&policy=bc
 
 读取数据集目录下的 `quality.json`、`manifest.json`、`split.json`，供数据检查页展示质量状态。`path` 缺省时回落到当前策略的 `dataset.root` 或最近一次 inspect 任务输出。缺失或损坏的文件返回 `null` 并写入 `warnings`，不会返回 500。
@@ -388,8 +410,17 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 ### 本机连接管理
 
 - `GET /api/inference/connection` 返回 `{running, role, url, error}`，仅指当前 Studio 管理的进程，不保证远程服务已就绪。
-- `POST /api/inference/connection/start` 接受 `{role:"host", target:"user@gpu"}` 或 `{role:"server", policy, checkpoint, device, token}`。令牌仅传入服务子进程环境，不保存或回显。服务器只监听回环地址。主机以非交互 SSH 连接，必须已信任目标指纹。
+- `POST /api/inference/connection/start` 主机端接受 `{role:"host", target:"user@gpu:2222", local_port:9100}`。可省略 SSH 端口（沿用 SSH 配置），可省略本地端口（沿用 `remote.server.port`），端口范围 1–65535。目标也可用 SSH 别名。转发两端仅限回环地址，返回的 URL 使用本地端口。服务器端接受 `{role:"server", policy, checkpoint, device, token}`。令牌仅传入服务子进程环境，不保存或回显。服务器只监听回环地址。主机以非交互 SSH 连接，必须已信任目标指纹。
 - `POST /api/inference/connection/stop` 接受 `{role}`。角色不一致、重复启动、远程作业期间断开隧道都会被拒绝。管理接口限本机，POST 使用 JSON。
+
+### SSH 配对
+
+以下操作均为 `POST /api/inference/pairing/<操作>`，限本机客户端、受信任的本地 Origin 和 JSON。无参数时发送 `{}`。状态包含 `active`、剩余秒数 `seconds`、服务器指纹 `server_fingerprint` 和待授权工作站指纹 `fingerprint`。
+
+- `interfaces` 返回候选私网 IPv4 列表 `addresses`。
+- `invite` 接收 `{address, ssh_port}`，登录端口默认 22。返回状态和一次性 `code`，限时 180 秒，只在选定 IP 的 TCP 8767 等待配对。请勿记录请求凭据或响应。
+- `join` 接收 `{code}`，核验临时 TLS 证书、服务端口和已登记的目标公钥，返回 `{target, fingerprint, server_fingerprint}`。不启动隧道。
+- `status` 返回状态，不返回配对码。`approve` 接收人工核对过的 `{fingerprint}`，仅授权当前有效请求。`cancel` 关闭待处理邀请，不撤销已有授权。两者均返回更新后的状态。
 
 ### POST /api/inference/remote/ping
 
@@ -562,6 +593,8 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 ### GET /api/models/checkpoints?policy=bc
 
 返回 `{policy, candidates}`，优先扫描 `logging.train_root` 下的 `<模型运行名>/checkpoints/<步数>/`，再扫描兼容目录，各组按修改时间从新到旧排列。候选项含 name、path、status、detail 和 size_bytes。BC 使用 .pt，原生策略使用 pretrained_model/train_config.json。未通过快检的候选保留原因，不能直接选择。
+
+推理页传入 `inference=true`，原生策略返回 `pretrained_model` 目录，无需续训状态。若 `checkpoints/last` 直接链接到同级有效数字步数，同时返回别名与原路径。默认续训扫描不跟随链接。
 
 ### GET /api/models/scan?policy=smolvla
 

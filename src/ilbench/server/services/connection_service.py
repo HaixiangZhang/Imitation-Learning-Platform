@@ -4,6 +4,7 @@ import subprocess
 import sys
 from threading import Lock
 
+from .ssh_pairing import Pairing, pinned_options
 from ...config import load
 from ...paths import CONFIG_DIR, PROJECT_ROOT
 from ...remote_connection import port_number, server_args, tunnel
@@ -12,6 +13,7 @@ from ...remote_connection import port_number, server_args, tunnel
 class Connection:
     def __init__(self):
         self._lock = Lock()
+        self.pairing = Pairing()
         self._process = None
         self._role = None
         self._url = ''
@@ -40,7 +42,11 @@ class Connection:
             env.pop('ILBENCH_REMOTE_TOKEN', None)
             env.pop('STUDIO_TOKEN', None)
             if body.role == 'host':
-                command = tunnel(body.target, port, interactive=False)
+                local_port = getattr(body, 'local_port', None)
+                command = tunnel(body.target, port, interactive=False, local_port=local_port)
+                command[1:1] = pinned_options(body.target)
+                if local_port is not None:
+                    port = local_port
             else:
                 token = body.token.get_secret_value()
                 if not token or not token.isascii() or not token.isprintable() or ' ' in token:

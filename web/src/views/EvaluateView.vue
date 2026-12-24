@@ -1,12 +1,13 @@
 <script setup lang="ts">
+import { subCollapsed } from '../lib/subnav'
 import { ref } from 'vue'
 
-import FoldPanel from '../components/FoldPanel.vue'
+import PageSection from '../components/PageSection.vue'
+import SubNav from '../components/SubNav.vue'
 import PageHeader from '../components/PageHeader.vue'
 import TrainingCurve from '../components/TrainingCurve.vue'
 import { useExperiment } from '../composables/useExperiment'
 
-const parametersOpen = ref(true)
 const trials = ref('')
 const { busy, message, launch } = useExperiment('evaluate')
 
@@ -17,9 +18,14 @@ async function start() {
   }
   await launch({}, { trials: trials.value.trim() })
 }
+const section = ref('训练结果')
 </script>
 
 <template>
+  <SubNav v-model:section="section" :items="[
+    { group: '参数', title: '评估输入', target: '[data-layout-id=input]', summary: busy ? '正在提交' : '试验结果 JSON 与格式示例' },
+    { group: '功能', title: '训练结果', target: '[data-layout-id=training-curve]', summary: '任务指标与训练曲线' },
+  ]" />
   <PageHeader
     title="实验评估"
     description="查看训练曲线，或从试验结果 JSON 计算任务成功率。"
@@ -29,10 +35,9 @@ async function start() {
     </template>
   </PageHeader>
 
-  <TrainingCurve />
-
-  <div class="experiment-layout">
-    <FoldPanel v-panel-size data-layout-id="input" title="评估输入" v-model:open="parametersOpen">
+  <div class="experiment-layout evaluation-layout">
+    <TrainingCurve v-show="subCollapsed || section === '训练结果'" />
+    <PageSection v-show="subCollapsed || section === '评估输入'" v-panel-size data-layout-id="input" title="评估输入">
       <div class="panel-body">
         <label class="field wide">
           <span class="field-label">试验结果 JSON 路径</span>
@@ -54,9 +59,9 @@ async function start() {
           </button>
         </div>
       </div>
-    </FoldPanel>
+    </PageSection>
 
-    <aside class="experiment-aside">
+    <aside v-show="subCollapsed || section === '评估输入'" class="experiment-aside">
       <section v-panel-size data-layout-id="format" class="panel">
         <header class="panel-head"><span class="panel-title">输入格式</span></header>
         <div class="panel-body">
@@ -72,3 +77,19 @@ async function start() {
     </aside>
   </div>
 </template>
+
+<style scoped>
+.evaluation-layout { row-gap: 16px; }
+.evaluation-layout > .training-curve { grid-column: 1 / -1; margin-bottom: 0; }
+.evaluation-layout > .experiment-aside { min-width: 0; }
+.evaluation-layout > :deep(.column-grip) { grid-row: 2; }
+@container main (min-width: 741px) {
+  .dual-focus .content > .evaluation-layout.experiment-layout:has(> .column-grip) {
+    grid-template-columns: clamp(280px, var(--split-width, 38%), min(50%, 100% - 320px)) minmax(0, 1fr);
+    grid-template-rows: max-content 1fr;
+  }
+  .dual-focus .evaluation-layout > :deep(.column-grip) { grid-row: 1 / 3; }
+  .dual-focus .evaluation-layout > .training-curve { grid-column: 2; grid-row: 1 / 3; }
+  .dual-focus .evaluation-layout > .experiment-aside { grid-column: 1; position: static; }
+}
+</style>

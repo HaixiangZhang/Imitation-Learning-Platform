@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { subCollapsed } from '../lib/subnav'
 import { computed, onMounted, ref, watch } from 'vue'
 
 import { useRouter } from 'vue-router'
@@ -9,14 +10,16 @@ import type { DatasetQuality } from '../api/types/quality'
 import DeleteButton from '../components/DeleteButton.vue'
 import { datasetSummary } from '../lib/datasetSummary'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
-import FoldPanel from '../components/FoldPanel.vue'
+import DatasetMergeCard from '../components/DatasetMergeCard.vue'
+import DatasetEditCard from '../components/DatasetEditCard.vue'
+import PageSection from '../components/PageSection.vue'
+import SubNav from '../components/SubNav.vue'
 import PageHeader from '../components/PageHeader.vue'
 import QualityPanel from '../components/QualityPanel.vue'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage } from '../lib/format'
 import { useConfigForm } from '../lib/config'
 
-const parametersOpen = ref(true)
 const { studio, busy, message, launch } = useExperiment('inspect')
 const { values, collect } = useConfigForm(datasetFields, computed(() => studio.config))
 const datasetPanel = ref<InstanceType<typeof DatasetFields>>()
@@ -141,7 +144,19 @@ const cleanupPrompt = computed(() => {
     (item.operation === 'quarantine' ? '移入隔离区   ' : '永久删除   ') + item.root)
   return ['确认清理以下目录？永久删除的内容无法恢复。', ...paths].join('\n\n')
 })
-const locked = computed(() => checking.value || deleting.value || scanBusy.value || busy.value)
+const merging = ref(false)
+const editing = ref(false)
+const available = ref<string[]>([])
+const sourcePaths = computed(() => [...new Set([...(scan.value?.datasets ?? []).map(row => row.path), ...available.value])])
+const locked = computed(() => editing.value || merging.value || checking.value || deleting.value || scanBusy.value || busy.value)
+
+function selectSaved(path: string) {
+  report.value = null
+  integrityMessage.value = ''
+  datasetPanel.value?.select(path)
+  void datasetPanel.value?.refresh()
+  void scanData()
+}
 const statusLabel = { complete: '完整', incomplete: '不完整', unknown: '无法判定' }
 
 function clearDataset(root: string) {
@@ -246,29 +261,23 @@ async function start() {
   }
 }
 
+const section = ref('数据集来源')
 </script>
 
 <template>
+  <SubNav v-model:section="section" :items="[
+    { group: '参数', title: '数据集来源', target: '[data-layout-id=source]', summary: scanBusy ? '扫描中' : datasetSummary(values['dataset.repo_id']) || '数据集参数与完整性检查' },
+    { group: '功能', title: '数据预览', target: '[data-layout-id=preview]', summary: previewBusy ? '读取中' : '统计、特征、任务与目录结构' },
+    { group: '功能', title: '质量报告', target: '[data-layout-id=quality]', summary: qualityBusy ? '分析中' : '查看质量指标' },
+    { group: '工具', title: '合并数据集', target: '[data-layout-id=dataset-merge]', summary: merging ? '正在合并' : '检查兼容性并另存' },
+    { group: '工具', title: '修复与删除轨迹', target: '[data-layout-id=dataset-edit]', summary: editing ? '正在另存' : '检查尾帧或删除单条' },
+  ]" />
   <PageHeader title="数据集检查" description="选择本地数据集，检查数据质量并按 episode 划分训练、验证和测试集。" />
 
   <div class="wide-layout">
-    <FoldPanel v-panel-size data-layout-id="parameters" title="数据集参数" v-model:open="parametersOpen"
-      :summary="datasetSummary(values['dataset.repo_id'])">
-      <div class="panel-body">
-        <DatasetFields ref="datasetPanel" :values="values" :disabled="locked" :ready="!!studio.config.dataset" @select="previewSelection" />
-        <p class="note inspect-hint">检查会读取当前数据并生成质量报告和划分文件。导入只传递参数，不启动训练。</p>
-        <div class="form-actions">
-          <span class="form-message">{{ message }}</span>
-          <button class="btn" type="button" :disabled="locked || !trainingRoot" @click="openTraining">导入到模型训练</button>
-          <button class="btn primary" type="button" :disabled="locked" @click="start">
-            {{ busy ? '正在提交…' : '检查数据集' }}
-          </button>
-        </div>
-      </div>
-    </FoldPanel>
-
+    <div id="inspect-parameters" v-show="subCollapsed" />
     <div class="wide-aside">
-      <section v-panel-size data-layout-id="source" class="panel">
+      <section v-panel-size data-layout-id="source" v-show="subCollapsed || section === '数据集来源'" class="panel">
         <header class="panel-head">
           <span class="panel-title">数据集来源</span>
           <div class="source-actions">
@@ -335,9 +344,29 @@ async function start() {
           </template>
           <p v-else-if="!scanBusy" class="note">扫描后可点选数据集，也可直接在「本地路径」输入其他目录。</p>
         </div>
+        <!-- 切换并排布局时移动同一份表单，保留路径选择与未提交的草稿。 -->
+        <Teleport defer to="#inspect-parameters" :disabled="!subCollapsed">
+          <PageSection v-panel-size data-layout-id="parameters" title="数据集参数">
+            <div class="panel-body">
+              <DatasetFields ref="datasetPanel" :values="values" :disabled="locked" :ready="!!studio.config.dataset"
+                @select="previewSelection" @loaded="available = $event.paths ?? []" />
+              <p class="note inspect-hint">检查会读取当前数据并生成质量报告和划分文件。导入只传递参数，不启动训练。</p>
+              <div class="form-actions">
+                <span class="form-message">{{ message }}</span>
+                <button class="btn" type="button" :disabled="locked || !trainingRoot" @click="openTraining">导入到模型训练</button>
+                <button class="btn primary" type="button" :disabled="locked" @click="start">
+                  {{ busy ? '正在提交…' : '检查数据集' }}
+                </button>
+              </div>
+            </div>
+          </PageSection>
+        </Teleport>
       </section>
 
-      <section v-panel-size data-layout-id="preview" class="panel">
+      <DatasetMergeCard v-show="subCollapsed || section === '合并数据集'" v-model:merging="merging" :paths="sourcePaths" :disabled="locked" @merged="selectSaved" />
+      <DatasetEditCard v-show="subCollapsed || section === '修复与删除轨迹'" v-model:editing="editing" :paths="sourcePaths" :disabled="locked" @saved="selectSaved" />
+
+      <section v-panel-size data-layout-id="preview" v-show="subCollapsed || section === '数据预览'" class="panel">
         <header class="panel-head">
           <span class="panel-title">数据预览</span>
           <button class="btn ghost preview-refresh" type="button" :disabled="previewBusy" @click="loadPreview">
@@ -380,43 +409,42 @@ async function start() {
               </ul>
             </div>
           </template>
-          <p v-else class="note">正在读取数据集…</p>
+          <p v-else-if="previewBusy" class="note">正在读取数据集…</p>
+          <section data-layout-id="tree" class="preview-section" aria-label="目录结构">
+            <span class="preview-label">目录结构
+              <span v-if="preview?.truncated" class="tag" data-kind="shared">已截断</span>
+            </span>
+            <div class="tree-body">
+              <div v-if="flatTree.length" class="tree">
+                <div
+                  v-for="(node, index) in flatTree"
+                  :key="index"
+                  class="tree-row"
+                  :style="{ paddingLeft: `${node.depth * 14}px` }"
+                >
+                  <span class="tree-icon" :data-type="node.type">{{ node.type === 'dir' ? '▸' : '·' }}</span>
+                  <span class="tree-name" :class="{ 'tree-dir': node.type === 'dir' }">{{ node.name }}</span>
+                  <span v-if="node.type === 'file'" class="tree-size mono">{{ formatSize(node.size) }}</span>
+                </div>
+              </div>
+              <p v-else class="note">暂无目录内容。</p>
+            </div>
+          </section>
         </div>
       </section>
 
-      <QualityPanel
+      <QualityPanel v-show="subCollapsed || section === '质量报告'"
         :data="quality"
         :busy="qualityBusy"
         :message="qualityMessage"
         @refresh="loadQuality()"
       />
-
-      <section v-panel-size data-layout-id="tree" class="panel">
-        <header class="panel-head">
-          <span class="panel-title">目录结构</span>
-          <span v-if="preview?.truncated" class="tag" data-kind="shared">已截断</span>
-        </header>
-        <div class="panel-body tree-body">
-          <div v-if="flatTree.length" class="tree">
-            <div
-              v-for="(node, index) in flatTree"
-              :key="index"
-              class="tree-row"
-              :style="{ paddingLeft: `${node.depth * 14}px` }"
-            >
-              <span class="tree-icon" :data-type="node.type">{{ node.type === 'dir' ? '▸' : '·' }}</span>
-              <span class="tree-name" :class="{ 'tree-dir': node.type === 'dir' }">{{ node.name }}</span>
-              <span v-if="node.type === 'file'" class="tree-size mono">{{ formatSize(node.size) }}</span>
-            </div>
-          </div>
-          <p v-else class="note">暂无目录内容。</p>
-        </div>
-      </section>
     </div>
   </div>
 </template>
 
 <style scoped>
+#inspect-parameters { min-width: 0; }
 .integrity { display: grid; gap: 9px; margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .integrity .note { overflow-wrap: anywhere; white-space: pre-line; }
 .integrity-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 12px; overflow-wrap: anywhere; }

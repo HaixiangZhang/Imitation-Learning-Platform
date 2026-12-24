@@ -38,7 +38,7 @@ def is_dm(config) -> bool:
 def collect_errors(config) -> list[dict]:
     """收集所有跨字段错误，不抛异常；供需要结构化 errors 的接口使用。"""
     errors: list[dict] = []
-    for check in (_policy, _plugins, _camera, _ports, _safety, _teleop_tolerances, _dataset_split):
+    for check in (_policy, _training, _plugins, _camera, _ports, _safety, _teleop_tolerances, _dataset_split):
         errors.extend(check(config))
     return errors
 
@@ -47,6 +47,59 @@ def validate_cross_fields(config) -> None:
     errors = collect_errors(config)
     if errors:
         raise ConfigValidationError(errors)
+
+
+def validate_training(config: dict) -> None:
+    """供选卡和命令构造复核，避免配置加载后改动绕过约束。"""
+    errors = _training(config)
+    if errors:
+        raise ConfigValidationError(errors)
+
+
+def _training(config) -> list[dict]:
+    train = config.get('train')
+    if not isinstance(train, dict):
+        return []
+    issues = []
+    count = train.get('gpu_count', 1)
+    batch = train.get('batch_size')
+    sharded = train.get('model_sharding', False)
+    if type(sharded) is not bool:
+        issues.append(_issue('train.model_sharding', sharded, 'boolean', '模型分片开关必须为布尔值'))
+    elif sharded:
+        policy = config.get('policy')
+        if (not isinstance(policy, dict) or policy.get('name') != 'smolvla'
+                or policy.get('native_type') != 'smolvla' or policy.get('plugin') != 'ilbench.policies.smolvla:Plugin'):
+            issues.append(_issue('train.model_sharding', True, 'smolvla', '模型分片仅支持内置 SmolVLA 策略'))
+        backend = config.get('backend')
+        if not isinstance(backend, dict) or backend.get('train_command') != 'lerobot-train':
+            issues.append(_issue('backend.train_command', None, 'lerobot-train', '模型分片仅支持内置 lerobot-train 入口'))
+        if count != 2:
+            issues.append(_issue('train.gpu_count', count, 2, '模型分片需要恰好两张 GPU'))
+        if type(batch) is not int or batch < 1:
+            issues.append(_issue('train.batch_size', batch, 'integer >= 1', '模型分片的全局批大小必须为正整数'))
+        if train.get('resume') is not None:
+            issues.append(_issue('train.resume', None, 'null', '模型分片仅支持新训练，请清空续训路径'))
+        if train.get('extra') != {}:
+            issues.append(_issue('train.extra', None, '{}', '模型分片不支持高级覆盖，请清空 train.extra'))
+    if type(count) is not int or count < 1:
+        issues.append(_issue('train.gpu_count', count, 'integer >= 1', 'GPU 数量必须为正整数'))
+    elif count > 1:
+        if train.get('device') != 'cuda':
+            issues.append(_issue('train.device', train.get('device'), 'cuda', '多卡训练需要选择 cuda'))
+        if not sharded and (type(batch) is not int or batch < count or batch % count):
+            issues.append(_issue('train.batch_size', batch, f'multiple of {count}', '全局批大小必须为 GPU 数量的正整数倍'))
+    if 'distill_teacher' in train or 'distill_weight' in train:
+        teacher = train.get('distill_teacher')
+        weight = train.get('distill_weight', 0.5)
+        policy = config.get('policy')
+        if isinstance(policy, dict) and policy.get('name') and policy['name'] != 'bc':
+            issues.append(_issue('train.distill_teacher', None, 'bc', '动作蒸馏目前仅支持 BC 策略'))
+        if teacher is not None and (not isinstance(teacher, str) or not teacher.strip() or not teacher.endswith('.pt')):
+            issues.append(_issue('train.distill_teacher', None, '*.pt', '教师权重需为本地 BC .pt 文件或 null'))
+        if type(weight) not in (float, int) or not 0 < weight <= 1:
+            issues.append(_issue('train.distill_weight', str(weight), '(0, 1]', '蒸馏权重必须大于 0 且不超过 1'))
+    return issues
 
 
 def _dataset_split(config) -> list[dict]:

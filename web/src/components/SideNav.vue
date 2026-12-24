@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { sidebarWidth as width, sidebarCollapsed as collapsed, resetSidebar, savingLayout } from '../lib/layout'
-import { useRoute } from 'vue-router'
 
 import { dragWidth } from '../composables/usePanelResize'
 import ThemePicker from './ThemePicker.vue'
 import AppIcon from './AppIcon.vue'
 
-const route = useRoute()
 const emit = defineEmits<{ reset: []; save: [] }>()
 
 function setWidth(next: number) {
@@ -23,7 +21,6 @@ const groups = [
     label: '实验',
     items: [
       { to: '/', label: '工作台', icon: 'home' },
-      { to: '/setup', label: '环境准备', icon: 'terminal' },
       { to: '/record', label: '数据采集', icon: 'record' },
       { to: '/inspect', label: '数据集检查', icon: 'inspect' },
       { to: '/train', label: '模型训练', icon: 'train' },
@@ -40,9 +37,6 @@ const groups = [
   },
 ]
 
-function active(to: string) {
-  return to === '/' ? route.path === '/' : route.path.startsWith(to)
-}
 </script>
 
 <template>
@@ -58,7 +52,7 @@ function active(to: string) {
         :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
         :aria-label="collapsed ? '展开侧边栏' : '收起侧边栏'"
         aria-controls="main-nav"
-        :aria-expanded="!collapsed"
+        :aria-pressed="collapsed"
         @click="collapsed = !collapsed"
       >
         <AppIcon :name="collapsed ? 'sidebarOpen' : 'sidebar'" />
@@ -77,7 +71,7 @@ function active(to: string) {
           :title="item.label"
           :aria-label="item.label"
           class="nav-item"
-          :class="{ active: active(item.to) }"
+          active-class="active"
         >
           <AppIcon :name="item.icon" class="nav-icon" />
           <span>{{ item.label }}</span>

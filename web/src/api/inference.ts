@@ -38,7 +38,7 @@ export interface ConnectionStatus {
 }
 
 type ConnectionStart =
-  | { role: 'host'; target: string }
+  | { role: 'host'; target: string; local_port?: number }
   | { role: 'server'; policy: string; checkpoint: string; device: 'cpu' | 'cuda'; token: string }
 
 const connectionPath = '/inference/connection'
@@ -48,4 +48,28 @@ export const connection = {
   status: () => api.get<ConnectionStatus>(connectionPath, options),
   start: (body: ConnectionStart) => api.post<ConnectionStatus>(connectionPath + '/start', body, options),
   stop: (role: ConnectionRole) => api.post<ConnectionStatus>(connectionPath + '/stop', { role }, options),
+}
+
+export interface PairingStatus {
+  active: boolean
+  seconds: number
+  server_fingerprint: string
+  fingerprint: string
+}
+
+export interface PairingResult {
+  target: string
+  fingerprint: string
+  server_fingerprint: string
+}
+
+const pairingPath = '/inference/pairing'
+export const pairing = {
+  interfaces: () => api.post<{ addresses: string[] }>(pairingPath + '/interfaces', {}, options),
+  invite: (address: string, ssh_port: number) =>
+    api.post<PairingStatus & { code: string }>(pairingPath + '/invite', { address, ssh_port }, options),
+  status: () => api.post<PairingStatus>(pairingPath + '/status', {}, options),
+  cancel: () => api.post<PairingStatus>(pairingPath + '/cancel', {}, options),
+  approve: (fingerprint: string) => api.post<PairingStatus>(pairingPath + '/approve', { fingerprint }, options),
+  join: (code: string) => api.post<PairingResult>(pairingPath + '/join', { code }, options),
 }

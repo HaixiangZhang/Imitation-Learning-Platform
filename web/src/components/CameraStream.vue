@@ -154,7 +154,7 @@ defineExpose({ stopAll, refresh })
 
         <div class="stream-frame">
           <img
-            v-if="visible && isLive(item.name)"
+            v-if="visible && !paused && isLive(item.name)"
             :key="sessions[item.name]"
             :src="srcFor(item.name)"
             :alt="item.name"

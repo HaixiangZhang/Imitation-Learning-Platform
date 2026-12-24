@@ -393,9 +393,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .config-layout {
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-columns: clamp(340px, 34%, 480px) minmax(0, 1fr);
   gap: 18px;
-  height: clamp(520px, calc(100vh - 250px), 920px);
+  height: clamp(520px, calc(100dvh - 175px), 920px);
 }
 
 .tree-panel,
@@ -710,7 +710,7 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
 }
 
-@media (max-width: 1080px) {
+@container main (max-width: 740px) {
   .config-layout {
     grid-template-columns: 1fr;
     height: auto;

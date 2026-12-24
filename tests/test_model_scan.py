@@ -156,7 +156,28 @@ def test_checkpoint_priority_and_link_filter(tmp_path):
     result = models.checkpoints('bc', tmp_path)['candidates']
     assert [item['path'] for item in result] == [p.relative_to(tmp_path).as_posix() for p in (primary, old)]
     assert result[0]['name'] == 'bc_example · 000002'
+    inference = models.checkpoints('bc', tmp_path, inference=True)['candidates']
+    assert 'outputs/train/bc_example/checkpoints/last/bc.pt' in {item['path'] for item in inference}
     custom = tmp_path / 'newroot'
     primary.parents[3].rename(custom)
     candidates = models.checkpoints('bc', tmp_path, train_root='newroot')['candidates']
     assert candidates[0]['path'] == 'newroot/bc_example/checkpoints/000002/bc.pt'
+
+
+@pytest.mark.parametrize('target', ['000010', 'absolute', 'missing', '../external', 'last', 'directory'])
+def test_inference_last_is_local_and_does_not_require_optimizer(tmp_path, target):
+    checkpoints = tmp_path / 'outputs/train/run/checkpoints'
+    step = checkpoints / '000010'
+    model(step / 'pretrained_model')
+    last = checkpoints / 'last'
+    if target == 'directory':
+        model(last / 'pretrained_model')
+    else:
+        last.symlink_to(step if target == 'absolute' else target, target_is_directory=True)
+    items = models.checkpoints('smolvla', tmp_path, inference=True)['candidates']
+    paths = {item['path'] for item in items if item['status'] == 'ok'}
+    assert 'outputs/train/run/checkpoints/000010/pretrained_model' in paths
+    assert ('outputs/train/run/checkpoints/last/pretrained_model' in paths) == (
+        target in ('000010', 'absolute', 'directory')
+    )
+    assert not any(item['status'] == 'ok' for item in models.checkpoints('smolvla', tmp_path)['candidates'])
