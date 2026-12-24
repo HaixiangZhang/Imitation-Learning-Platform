@@ -6,6 +6,8 @@ import type { ConfigImpact, ConfigParam } from '../api/types/config'
 import AppIcon from '../components/AppIcon.vue'
 import ConfigTree from '../components/ConfigTree.vue'
 import FileTabs from '../components/FileTabs.vue'
+import SubNav from '../components/SubNav.vue'
+import { subCollapsed } from '../lib/subnav'
 import PageHeader from '../components/PageHeader.vue'
 import { useConfigEditor } from '../composables/useConfigEditor'
 import { diffLines } from '../lib/config'
@@ -197,6 +199,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <SubNav :width="360" :items="[
+    { title: '参数树', summary: '筛选与策略差异', group: '参数', icon: 'config', target: '.tree-panel' },
+    { title: 'YAML 编辑器', summary: dirty.length ? dirty.length + ' 个文件未保存' : '编辑与预览', group: '功能', icon: 'terminal', target: '.editor-panel' },
+  ]" />
   <PageHeader
     title="配置中心"
     description="展开参数组或对比策略差异。保存前自动备份原文件。"
@@ -229,33 +235,35 @@ onBeforeUnmount(() => {
     <summary>部分策略无法加载，影响范围可能不完整（{{ Object.keys(policyErrors).join('、') }}）</summary>
     <p v-for="(message, name) in policyErrors" :key="name">{{ name }} · {{ message }}</p>
   </details>
-  <div class="config-layout">
-    <section v-panel-size data-layout-id="tree" class="panel tree-panel">
-      <header class="panel-head">
-        <span class="panel-title">参数</span>
-        <span class="tree-meta">
-          {{ params.length }} 项<template v-if="modified.size"> · 已改 {{ modified.size }}</template>
-        </span>
-      </header>
-      <div class="tree-body">
-        <ConfigTree
-          v-if="params.length"
-          :key="policy"
-          :params="params"
-          :policy="policy"
-          :variants="variants"
-          @variant="openVariant"
-          :selected="selectedPath"
-          :changed="modified"
-          @select="choose"
-          @update="update"
-        />
-        <div v-else class="empty">
-          <strong>暂无参数</strong>
-          <span>{{ loading ? '正在读取配置…' : '检查 configs/ 是否完整' }}</span>
+  <div class="config-layout" :class="{ docked: !subCollapsed }">
+    <Teleport defer to="#subnav-body" :disabled="subCollapsed">
+      <section v-panel-size data-layout-id="tree" class="panel tree-panel">
+        <header class="panel-head">
+          <span class="panel-title">参数</span>
+          <span class="tree-meta">
+            {{ params.length }} 项<template v-if="modified.size"> · 已改 {{ modified.size }}</template>
+          </span>
+        </header>
+        <div class="tree-body">
+          <ConfigTree
+            v-if="params.length"
+            :key="policy"
+            :params="params"
+            :policy="policy"
+            :variants="variants"
+            @variant="openVariant"
+            :selected="selectedPath"
+            :changed="modified"
+            @select="choose"
+            @update="update"
+          />
+          <div v-else class="empty">
+            <strong>暂无参数</strong>
+            <span>{{ loading ? '正在读取配置…' : '检查 configs/ 是否完整' }}</span>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </Teleport>
 
     <section v-panel-size data-layout-id="editor" class="panel editor-panel">
       <FileTabs
@@ -723,5 +731,20 @@ onBeforeUnmount(() => {
   .editor-panel {
     height: 560px;
   }
+}
+
+.config-layout.docked {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+.config-layout.docked > :deep(.column-grip) {
+  display: none;
+}
+
+#subnav-body .tree-panel {
+  min-height: 360px;
+  max-width: 100%;
+  max-height: none;
+  resize: none;
 }
 </style>

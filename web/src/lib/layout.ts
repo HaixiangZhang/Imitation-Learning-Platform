@@ -44,7 +44,7 @@ export function resetPage(path: string) {
     tuningWidth.value = saved?.tuningWidth ?? undefined
   }
   if (path === '/record') parametersFolded.value = Boolean(saved?.folded)
-  document.querySelectorAll<HTMLElement>('.content .panel[data-layout-id]').forEach(el => {
+  document.querySelectorAll<HTMLElement>(':is(.content, #subnav-body) .panel[data-layout-id]').forEach(el => {
     applySize(el, saved?.panels[el.dataset.layoutId!])
   })
 }
@@ -66,7 +66,7 @@ export async function loadDefaults() {
 
 export function captureLayout(page: string, layout: HTMLElement | null) {
   const sizes = { ...pageLayout(page)?.panels }
-  for (const el of document.querySelectorAll<HTMLElement>('.content .panel[data-layout-id]')) {
+  for (const el of document.querySelectorAll<HTMLElement>(':is(.content, #subnav-body) .panel[data-layout-id]')) {
     const width = Math.round(parseFloat(el.style.width)) || undefined
     const height = Math.round(parseFloat(el.style.height)) || undefined
     const id = el.dataset.layoutId!

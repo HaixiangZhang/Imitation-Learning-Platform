@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import ArmReturnControls from '../components/ArmReturnControls.vue'
 import DocReader from '../components/DocReader.vue'
 import FoldPanel from '../components/FoldPanel.vue'
 import TeleopSettings from '../components/TeleopSettings.vue'
 import PageHeader from '../components/PageHeader.vue'
+import SubNav from '../components/SubNav.vue'
+import { subCollapsed, type SubNavItem } from '../lib/subnav'
 import { listDocs, readDoc, saveDoc } from '../api/docs'
 import { checkTeleop, startTeleop, stepTeleop } from '../api/teleop'
 import type { DocFile } from '../api/types/docs'
@@ -24,6 +26,7 @@ const studio = useStudio()
 /* ---------- 运行时 / 硬件信息 ---------- */
 
 const route = useRoute()
+const router = useRouter()
 const sections = [
   { key: 'runtime', label: '环境与硬件', icon: 'monitor', detail: '检查运行环境、绑定解释器和扫描设备。' },
   { key: 'docs', label: '文档', icon: 'jobs', detail: '阅读与编辑项目文档。' },
@@ -32,6 +35,11 @@ const sections = [
 ]
 const current = computed(() => sections.find(item => item.key === route.query.section))
 const section = computed(() => current.value?.key)
+const showRuntime = computed(() => section.value === 'runtime' || (!section.value && !subCollapsed.value))
+
+function sectionRoute(key: string) {
+  return { path: '/setup', query: section.value === key ? {} : { section: key } }
+}
 const filesOpen = ref(true)
 const editing = ref(false)
 
@@ -510,38 +518,53 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', guardUnload)
   detachKeyboard()
 })
+
+const setupItems = computed<SubNavItem[]>(() => {
+  const summaries: Record<string, string> = {
+    runtime: bindingSummary.value,
+    docs: docDirty.value ? '草稿未保存' : docsStatus.value === 'ready' ? docFiles.value.length + ' 份文档' : '阅读与编辑',
+    teleop: teleopActive.value ? '会话中' : '演练与控制',
+    commands: commandCount + ' 条命令',
+  }
+  return sections.map<SubNavItem>(item => ({
+    title: item.label,
+    summary: summaries[item.key],
+    icon: item.icon,
+    group: item.key === 'runtime' ? '参数' : '功能',
+    active: item.key === (section.value ?? 'runtime'),
+    action: () => router.push({ path: '/setup', query: { section: item.key } }),
+  }))
+})
 </script>
 
 <template>
-  <PageHeader title="环境准备" description="点击下方入口展开内容，再次点击即可收起。">
+  <SubNav :items="setupItems" />
+  <PageHeader title="环境准备" :description="current?.detail || '检查运行环境与硬件，按需阅读文档或进行遥操作。'">
     <template #actions>
       <RouterLink to="/record" class="btn ghost">下一步：数据采集</RouterLink>
-      <button v-if="section === 'runtime'" class="btn primary" type="button"
+      <button v-if="showRuntime" class="btn primary" type="button"
         :disabled="studio.runtimeStatus === 'loading'" @click="studio.loadRuntime('scan')">
         {{ studio.runtimeStatus === 'loading' ? '读取中…' : '手动扫描' }}
       </button>
     </template>
   </PageHeader>
 
-  <nav aria-label="环境准备项目" class="setup-index">
-    <RouterLink v-for="item in sections" :key="item.key"
-      :to="{ path: '/setup', query: section === item.key ? {} : { section: item.key } }"
+  <nav v-if="subCollapsed" aria-label="环境准备项目" class="setup-index">
+    <RouterLink v-for="(item, index) in sections" :key="item.key"
+      :to="sectionRoute(item.key)"
       :aria-expanded="section === item.key" aria-controls="setup-content" :title="item.detail"
       class="panel setup-link" :aria-label="item.label">
       <AppIcon :name="item.icon" :size="20" />
       <span class="setup-label">
         <span class="panel-title">{{ item.label }}</span>
-        <small v-if="item.key === 'runtime'">{{ bindingSummary }}</small>
-        <small v-else-if="item.key === 'docs'">{{ docDirty ? '草稿未保存' : docsStatus === 'ready' ? docFiles.length + ' 份文档' : '阅读与编辑' }}</small>
-        <small v-else-if="item.key === 'teleop'">{{ teleopActive ? '会话中' : '演练与控制' }}</small>
-        <small v-else>{{ commandCount }} 条命令</small>
+        <small>{{ setupItems[index].summary }}</small>
       </span>
       <AppIcon name="chevron" class="next" />
     </RouterLink>
   </nav>
 
   <div id="setup-content">
-  <section v-if="section === 'runtime'" class="panel diagnostics">
+  <section v-if="showRuntime" class="panel diagnostics">
       <div class="panel-body">
         <h2 class="panel-title">环境信息</h2>
         <p v-if="studio.runtimeStatus === 'unavailable'" class="note">
@@ -747,7 +770,7 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="panel-body teleop-body">
-          <template v-if="!teleopActive">
+          <div v-if="!teleopActive" class="teleop-options">
             <div class="teleop-form">
               <span class="group-label">模式</span>
               <label class="check-row">
@@ -778,6 +801,9 @@ onBeforeUnmount(() => {
             <TeleopSettings :disabled="teleopStarting || teleopChecking || unavailable"
               @blocked="settingsBlocked = $event"
               @saved="teleopConfirmed = false; teleopExecuteConfirm = false; teleopMessage = ''; teleopError = ''" />
+          </div>
+          <div class="teleop-controls">
+          <template v-if="!teleopActive">
             <div class="safety-line teleop-safety">
               <label class="check-row">
                 <input v-model="teleopConfirmed" type="checkbox" :disabled="teleopStarting || teleopChecking" />
@@ -917,6 +943,7 @@ onBeforeUnmount(() => {
           </div>
 
           <p v-if="teleopError" class="error-text">{{ teleopError }}</p>
+          </div>
         </div>
       </section>
 
@@ -953,6 +980,7 @@ onBeforeUnmount(() => {
 .follow-metrics table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
 .follow-metrics th { text-align: right; }
 .setup-index { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.dual-focus .setup-index { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .setup-link { resize: none; display: flex; align-items: center; gap: 9px; padding: 14px; min-width: 0; color: var(--ink); text-decoration: none; }
 .setup-label { display: grid; gap: 4px; min-width: 0; }
 .setup-link .icon { color: var(--clay); flex: none; }
@@ -1221,9 +1249,18 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-.teleop-body {
+.teleop-body, .teleop-options, .teleop-controls {
   display: grid;
+  min-width: 0;
+  align-content: start;
   gap: 12px;
+}
+
+@container main (min-width: 900px) {
+  .dual-focus .teleop-body:has(.teleop-options) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+  }
 }
 
 .teleop-form {

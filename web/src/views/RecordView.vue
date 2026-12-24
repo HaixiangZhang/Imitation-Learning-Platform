@@ -15,6 +15,8 @@ import ConfigForm from '../components/ConfigForm.vue'
 import RecordHistoryInput from '../components/RecordHistoryInput.vue'
 import FoldPanel from '../components/FoldPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
+import SubNav from '../components/SubNav.vue'
+import type { SubNavItem } from '../lib/subnav'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage } from '../lib/format'
 import { fieldTag, getByPath, tagText, useConfigForm, type FieldSpec } from '../lib/config'
@@ -324,9 +326,29 @@ async function onCameraChanged() {
     loading.value = false
   }
 }
+
+const recordItems = computed(() => {
+  const items: SubNavItem[] = [
+    { title: '采集参数', summary: '遥操作、任务与数据集', group: '参数', icon: 'config', target: '.record-layout .primary-grid' },
+    { title: '采集时序', summary: recordSummary.value || '频率、轨迹与时长', group: '参数', icon: 'jobs', target: '.record-timing' },
+    { title: '采集备注', summary: '操作者与场景', group: '参数', icon: 'copy', target: '.record-notes' },
+  ]
+  if (savedDevices.value.length) {
+    items.push({ title: '设备覆盖项', summary: '已保存的设备设置', group: '参数', icon: 'monitor', target: '.record-devices' })
+  }
+  if (!recording.value) {
+    items.push({ title: '开始采集', summary: '前往安全确认与预检', group: '功能', icon: 'record', target: '.record-layout .top-actions' })
+  }
+  if (session.value && session.value.status !== 'stopped') {
+    items.push({ title: '采集终端', summary: recording.value ? '进度与停止' : '查看日志', group: '功能', icon: 'terminal', target: '[data-layout-id="record-terminal"]' })
+  }
+  items.push({ title: '相机画面', summary: recording.value ? '采集进程预览' : '实时预览与相机测试', group: '功能', icon: 'monitor', target: '.record-layout .wide-aside' })
+  return items
+})
 </script>
 
 <template>
+  <SubNav :items="recordItems" />
   <PageHeader
     title="数据采集"
     description="连接真实机械臂和遥操作设备，采集带任务指令的演示数据。"
@@ -441,12 +463,12 @@ async function onCameraChanged() {
           </div>
         </div>
 
-        <ConfigForm :fields="timingFields" :values="values" :disabled="locked" />
-        <details class="optional-fields">
+        <ConfigForm class="record-timing" :fields="timingFields" :values="values" :disabled="locked" />
+        <details class="optional-fields record-notes">
           <summary>采集备注（选填）</summary>
           <ConfigForm :fields="metadataFields" :values="values" :disabled="locked" />
         </details>
-        <details v-if="savedDevices.length" class="optional-fields" open>
+        <details v-if="savedDevices.length" class="optional-fields record-devices" open>
           <summary>已保存的设备覆盖项</summary>
           <ConfigForm :fields="savedDevices" :values="values" :disabled="locked" />
         </details>

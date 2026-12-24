@@ -6,6 +6,7 @@ import { datasetSummary } from '../lib/datasetSummary'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import ConfigForm from '../components/ConfigForm.vue'
 import FoldPanel from '../components/FoldPanel.vue'
+import SubNav from '../components/SubNav.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PolicySelect from '../components/PolicySelect.vue'
 import TrainPath from '../components/TrainPath.vue'
@@ -327,6 +328,12 @@ function closeBrowser() {
 </script>
 
 <template>
+  <SubNav :items="[
+    { group: '参数', title: '数据集与底模', icon: 'inspect', target: '[data-layout-id=parameters]', summary: datasetSummary(values['dataset.repo_id']) || '数据来源与底模路径' },
+    { group: '参数', title: '训练调参', icon: 'config', target: '[data-layout-id=tuning]', summary: tuningSummary || '步数、批量与学习率' },
+    { group: '功能', title: '训练参数建议', icon: 'evaluate', target: '[data-layout-id=config]', summary: '估算并应用建议' },
+    { group: '功能', title: '命令行', icon: 'terminal', target: '[data-layout-id=command]', summary: draftCommand === undefined ? '预览与复制命令' : '已手动编辑' },
+  ]" />
   <PageHeader
     title="模型训练"
     description="先选择策略。划分比例沿用数据集检查中的设置，指定固定划分文件时优先使用该文件。"
@@ -427,19 +434,33 @@ function closeBrowser() {
 .training-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; container-type: inline-size; }
 .training-fields :deep(.field-label) { flex-wrap: wrap; }
 .training-fields :deep(.field input), .training-fields :deep(.field select) { min-width: 0; }
-.train-workspace { position: relative; display: grid; grid-template-columns: clamp(240px, var(--tuning-width, 44%), 100% - 296px) minmax(0, 1fr); align-items: start; gap: 16px; min-width: 0; }
+/* 双侧栏展开时给调参栏保留约 64px 的拖动余量。 */
+.train-workspace { position: relative; display: grid; grid-template-columns: clamp(240px, var(--tuning-width, min(44%, 100% - 360px)), 100% - 296px) minmax(0, 1fr); align-items: start; gap: 16px; min-width: 0; }
 .train-workspace.folded { grid-template-columns: minmax(0, 1fr); }
 .train-layout > .panel, .train-workspace > .panel { min-width: 0; }
 .train-workspace .panel-head { flex-wrap: wrap; }
 .train-workspace > .column-grip { left: -14px; }
 @container main (min-width: 960px) {
-  .wide-layout.train-layout:not(:has(.folded, .is-collapsed[data-layout-id="parameters"])) {
+  .wide-layout.train-layout:not(.dual-focus *):not(:has(.folded, .is-collapsed[data-layout-id="parameters"])) {
     grid-template-columns: clamp(280px, var(--split-width, 33%), 100% - 630px) minmax(0, 1fr);
   }
 }
 @container main (max-width: 959px) {
   .train-workspace { grid-template-columns: minmax(0, 1fr); }
   .train-workspace > .column-grip { display: none; }
+}
+/* 仅改变网格位置，保留调参草稿及原先的三栏宽度。 */
+@container main (min-width: 741px) {
+  .dual-focus .wide-layout.train-layout {
+    grid-template-columns: clamp(280px, var(--split-width, 42%), 100% - 320px) minmax(0, 1fr);
+    grid-template-rows: max-content 1fr;
+    row-gap: 16px;
+  }
+  .dual-focus .train-layout > :deep(.column-grip) { grid-row: 1 / 3; }
+  .dual-focus .train-workspace { display: contents; }
+  .dual-focus .train-workspace > .column-grip { display: none; }
+  .dual-focus .train-workspace > .panel { grid-column: 1; grid-row: 2; }
+  .dual-focus .train-workspace > .wide-aside { grid-column: 2; grid-row: 1 / 3; }
 }
 .form-actions { flex-wrap: wrap; }
 @container (max-width: 335px) {

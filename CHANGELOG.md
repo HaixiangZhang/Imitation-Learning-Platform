@@ -1,5 +1,11 @@
 # ILBench 改动记录
 
+## v1.8.8 · 开发中
+
+- 九个页面新增参数与功能子侧栏。两个侧栏都收起时，桌面工作区按两列展示。任务列表和参数树可在子栏与工作区间移动。
+- 外观新增可选的「青柠晨光」，保留浅色、深色及跟随系统设置。
+- 采集页增加直达安全确认区的「开始采集」入口。离线回放与远程服务器端不显示相机测试。
+
 ## [v1.8.7](https://github.com/HaixiangZhang/Imitation-Learning-Platform/releases/tag/v1.8.7) · 2026-12-22
 
 本次记录覆盖 [v1.8.6 代码基线至 v1.8.7 的改动](https://github.com/HaixiangZhang/Imitation-Learning-Platform/compare/cdb1fcf...13e859d)。Python 包、Studio 接口与前端版本均为 v1.8.7。

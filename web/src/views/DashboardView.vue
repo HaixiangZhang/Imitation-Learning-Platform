@@ -4,6 +4,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import ExperimentRibbon from '../components/ExperimentRibbon.vue'
 import JobList from '../components/JobList.vue'
+import SubNav from '../components/SubNav.vue'
 import PageHeader from '../components/PageHeader.vue'
 import type { Artifacts } from '../api/types'
 import { actionLabels } from '../lib/format'
@@ -65,6 +66,11 @@ onMounted(() => {
 </script>
 
 <template>
+  <SubNav :items="[
+    { title: '使用说明', summary: '环境准备与实验步骤', group: '功能', icon: 'home', target: '.getting-started' },
+    { title: '最近运行', summary: jobsMeta, group: '功能', icon: 'jobs', target: '[data-layout-id=recent]' },
+    { title: '产物', summary: '数据集、权重与配置', group: '功能', icon: 'inspect', target: '[data-layout-id=outputs]' },
+  ]" />
   <PageHeader title="工作台" />
 
   <section class="panel getting-started" aria-labelledby="guide-title">

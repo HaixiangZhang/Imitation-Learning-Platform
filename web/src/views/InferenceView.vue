@@ -14,6 +14,8 @@ import CameraTestDialog from '../components/CameraTestDialog.vue'
 import ConfigForm from '../components/ConfigForm.vue'
 import PolicySelect from '../components/PolicySelect.vue'
 import PageHeader from '../components/PageHeader.vue'
+import SubNav from '../components/SubNav.vue'
+import type { SubNavItem } from '../lib/subnav'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage } from '../lib/format'
 import { getByPath, useConfigForm, type FieldSpec } from '../lib/config'
@@ -402,9 +404,37 @@ async function onCameraUnbound() {
     message.value = `相机已解绑，但刷新配置失败：${errorMessage(cause)}`
   }
 }
+
+const inferenceTitle = computed(() => mode.value === 'local' ? '推理参数' : server.value ? '服务器端参数' : '远程推理参数')
+const inferenceItems = computed(() => {
+  const items: SubNavItem[] = [
+    { title: inferenceTitle.value, summary: inferenceSummary.value || '策略、权重与设备', group: '参数', icon: 'config', target: '[data-layout-id="parameters"]' },
+  ]
+  if (server.value) {
+    items.push({ title: '服务器端部署', summary: '启动与部署说明', group: '功能', icon: 'terminal', target: '.server-deployment' })
+  } else {
+    items.push({
+      title: deviceMode.value ? '推理确认' : '回放操作',
+      summary: deviceMode.value ? '只读与真机安全确认' : '校验配置与离线回放',
+      group: '功能', icon: 'inference',
+      target: deviceMode.value ? '.inference-layout .safety-line' : '.inference-layout .local-actions',
+    })
+    if (deviceMode.value) {
+      items.push({ title: '相机画面', summary: '实时预览与相机测试', group: '功能', icon: 'monitor', target: '[data-layout-id="stream"]' })
+    }
+    if (mode.value === 'remote') {
+      items.push(
+        { title: '连接服务器', summary: 'SSH 隧道设置', group: '功能', icon: 'external', target: '[data-layout-id="remote"]' },
+        { title: '使用说明', summary: '远程验证与执行', group: '功能', icon: 'jobs', target: '[data-layout-id="remote-help"]' },
+      )
+    }
+  }
+  return items
+})
 </script>
 
 <template>
+  <SubNav :items="inferenceItems" />
   <PageHeader title="模型推理" :description="description">
     <template #actions>
       <PolicySelect v-if="mode === 'local' || server" :inert="connecting" />
@@ -447,10 +477,10 @@ async function onCameraUnbound() {
       <li>只读演练</li>
     </ol>
   </div>
-  <div class="wide-layout">
+  <div class="wide-layout inference-layout">
     <FoldPanel v-panel-size data-layout-id="parameters" v-model:open="parametersOpen"
       :summary="inferenceSummary"
-      :title="mode === 'local' ? '推理参数' : server ? '服务器端参数' : '远程推理参数'">
+      :title="inferenceTitle">
       <div class="panel-body">
         <div v-show="mode === 'local' || server" class="paths" :inert="connecting">
           <label v-if="!server" class="check-row local-source">
@@ -523,7 +553,7 @@ async function onCameraUnbound() {
             <p class="note robot-hint"><span v-if="mode === 'remote'">只读推理也会向该地址发送关节位置和相机画面。</span>真机执行会使能电机并让夹爪回零，请确认现场安全。</p>
           </div>
 
-        <div v-if="mode === 'local'" class="form-actions">
+        <div v-if="mode === 'local'" class="form-actions local-actions">
           <span class="form-message">{{ message }}</span>
           <button class="btn" type="button" :disabled="busy || studio.loading || !studio.selectedPolicy" @click="check">校验配置</button>
           <button class="btn" :class="isRealRobot ? 'danger' : 'primary'" type="button"
@@ -568,7 +598,7 @@ async function onCameraUnbound() {
     </FoldPanel>
 
     <div class="wide-aside">
-      <FoldPanel v-if="server" title="服务器端部署">
+      <FoldPanel v-if="server" class="server-deployment" title="服务器端部署">
         <div class="panel-body deployment">
           <p>选择训练时的策略、可信的本机权重和设备，设置强随机令牌。主机端需使用同一令牌，令牌不会写入历史。</p>
           <p>启动后保持服务运行，由主机端连接本机 SSH。每次只接受一个推理作业，关闭页面不会停止服务。</p>
@@ -579,12 +609,12 @@ async function onCameraUnbound() {
           </details>
         </div>
       </FoldPanel>
-      <section v-else v-panel-size data-layout-id="stream" class="panel">
+      <section v-else-if="deviceMode" v-panel-size data-layout-id="stream" class="panel">
         <header class="panel-head">
           <span class="panel-title">实时画面</span>
           <div class="panel-tools">
             <span class="tag" data-kind="shared">MJPEG</span>
-            <button class="btn ghost camera-test" type="button" @click="openCameraTest">
+            <button class="btn ghost camera-test" type="button" :disabled="locked" @click="openCameraTest">
               测试相机
             </button>
           </div>
@@ -596,6 +626,14 @@ async function onCameraUnbound() {
             configs/camera 组。
           </p>
           <p class="note stream-note">接入设备时会停止预览，将相机交给推理作业。</p>
+        </div>
+      </section>
+
+      <section v-else class="panel">
+        <header class="panel-head"><span class="panel-title">离线回放</span></header>
+        <div class="panel-body deployment">
+          <p>选择策略与对应权重，使用已检查的数据集回放。离线模式不连接相机或机械臂。</p>
+          <p>如需实时推理，请在推理参数中勾选「接入从臂和相机」，先进行只读演练。</p>
         </div>
       </section>
 

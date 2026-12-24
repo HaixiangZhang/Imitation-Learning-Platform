@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 
 import FoldPanel from '../components/FoldPanel.vue'
+import SubNav from '../components/SubNav.vue'
 import PageHeader from '../components/PageHeader.vue'
 import TrainingCurve from '../components/TrainingCurve.vue'
 import { useExperiment } from '../composables/useExperiment'
@@ -20,6 +21,11 @@ async function start() {
 </script>
 
 <template>
+  <SubNav :items="[
+    { group: '参数', title: '评估输入', icon: 'config', target: '[data-layout-id=input]', summary: busy ? '正在提交' : '试验结果 JSON' },
+    { group: '参数', title: '输入格式', icon: 'terminal', target: '[data-layout-id=format]', summary: '查看数据示例' },
+    { group: '功能', title: '训练结果', icon: 'evaluate', target: '[data-layout-id=training-curve]', summary: '任务指标与训练曲线' },
+  ]" />
   <PageHeader
     title="实验评估"
     description="查看训练曲线，或从试验结果 JSON 计算任务成功率。"
@@ -29,9 +35,8 @@ async function start() {
     </template>
   </PageHeader>
 
-  <TrainingCurve />
-
-  <div class="experiment-layout">
+  <div class="experiment-layout evaluation-layout">
+    <TrainingCurve />
     <FoldPanel v-panel-size data-layout-id="input" title="评估输入" v-model:open="parametersOpen">
       <div class="panel-body">
         <label class="field wide">
@@ -72,3 +77,19 @@ async function start() {
     </aside>
   </div>
 </template>
+
+<style scoped>
+.evaluation-layout { row-gap: 16px; }
+.evaluation-layout > .training-curve { grid-column: 1 / -1; margin-bottom: 0; }
+.evaluation-layout > .experiment-aside { min-width: 0; }
+.evaluation-layout > :deep(.column-grip) { grid-row: 2; }
+@container main (min-width: 741px) {
+  .dual-focus .content > .evaluation-layout.experiment-layout:has(> .column-grip) {
+    grid-template-columns: clamp(280px, var(--split-width, 38%), min(50%, 100% - 320px)) minmax(0, 1fr);
+    grid-template-rows: max-content 1fr;
+  }
+  .dual-focus .evaluation-layout > :deep(.column-grip) { grid-row: 1 / 3; }
+  .dual-focus .evaluation-layout > .training-curve { grid-column: 2; grid-row: 1 / 3; }
+  .dual-focus .evaluation-layout > .experiment-aside { grid-column: 1; position: static; }
+}
+</style>

@@ -3,6 +3,9 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import { api } from './api/client'
 import SideNav from './components/SideNav.vue'
+import SubSidebar from './components/SubSidebar.vue'
+import { sidebarCollapsed } from './lib/layout'
+import { resetSubNav, subCollapsed } from './lib/subnav'
 import ToastStack from './components/ToastStack.vue'
 import ColumnGrip from './components/ColumnGrip.vue'
 import { usePanelResize } from './composables/usePanelResize'
@@ -81,8 +84,8 @@ onUnmounted(() => studio.stopHealthPolling())
 </script>
 
 <template>
-  <div class="app-shell">
-    <SideNav @save="saveLayout" @reset="resetPanels">
+  <div class="app-shell" :class="{ 'dual-focus': sidebarCollapsed && subCollapsed }">
+    <SideNav @save="saveLayout" @reset="resetPanels(); resetSubNav()">
       <div class="brand-status">
         <span class="version" :data-mismatch="versionMismatch" :title="versionTitle">
           v{{ appVersion }}
@@ -93,6 +96,7 @@ onUnmounted(() => studio.stopHealthPolling())
         </span>
       </div>
     </SideNav>
+    <SubSidebar />
     <div class="main">
       <main class="content">
         <div v-if="showBanner" class="app-banner" role="alert">

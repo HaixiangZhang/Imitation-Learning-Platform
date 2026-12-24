@@ -5,6 +5,7 @@ import AppIcon from './AppIcon.vue'
 const choices = {
   light: { label: '浅色', icon: 'sun' },
   dark: { label: '深色', icon: 'moon' },
+  citrus: { label: '青柠晨光', icon: 'sun' },
   system: { label: '跟随系统', icon: 'monitor' },
 }
 type Theme = keyof typeof choices
@@ -12,7 +13,7 @@ const key = 'ilbench.theme'
 const preference = ref<Theme>('light')
 try {
   const saved = localStorage.getItem(key)
-  if (saved === 'dark' || saved === 'system') preference.value = saved
+  if (saved === 'citrus' || saved === 'dark' || saved === 'system') preference.value = saved
 } catch { /* 隐私模式仍可在当前页面切换 */ }
 
 const system = window.matchMedia('(prefers-color-scheme: dark)')

@@ -1,10 +1,10 @@
 # ILBench · 机器人模仿学习实验平台
 
-Robot Imitation Learning Platform · v1.8.7
+Robot Imitation Learning Platform · v1.8.8
 
 ILBench 在本机完成机械臂数据采集、质量检查、策略训练、推理和实验评估。FastAPI 与 Vue 3 提供 Studio 界面，CLI 复用相同的业务模块。默认使用 DM 从臂、Dynamixel 主臂和 OpenCV 相机。
 
-[v1.8.7 改动记录](CHANGELOG.md) · 训练权重按模型运行保存到 `outputs/train/<模型运行名>/checkpoints/<步数>/`。实验评估可扫描模型目录并查看训练曲线，远程推理支持双端连接。操作见[训练与推理](docs/USAGE.md)。默认使用 CPU。体积对照、策略实测与未验收项见[性能与回归记录](docs/PERFORMANCE.md)。
+[v1.8.8 改动记录](CHANGELOG.md) · 训练权重按模型运行保存到 `outputs/train/<模型运行名>/checkpoints/<步数>/`。实验评估可扫描模型目录并查看训练曲线，远程推理支持双端连接。操作见[训练与推理](docs/USAGE.md)。默认使用 CPU。体积对照、策略实测与未验收项见[性能与回归记录](docs/PERFORMANCE.md)。
 
 ## 快速开始
 
