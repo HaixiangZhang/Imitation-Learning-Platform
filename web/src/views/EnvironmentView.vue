@@ -5,7 +5,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 import AppIcon from '../components/AppIcon.vue'
 import ArmReturnControls from '../components/ArmReturnControls.vue'
 import DocReader from '../components/DocReader.vue'
-import FoldPanel from '../components/FoldPanel.vue'
+import PageSection from '../components/PageSection.vue'
 import TeleopSettings from '../components/TeleopSettings.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SubNav from '../components/SubNav.vue'
@@ -40,7 +40,6 @@ const showRuntime = computed(() => section.value === 'runtime' || (!section.valu
 function sectionRoute(key: string) {
   return { path: '/setup', query: section.value === key ? {} : { section: key } }
 }
-const filesOpen = ref(true)
 const editing = ref(false)
 
 const runtime = computed(() => studio.runtime)
@@ -529,7 +528,6 @@ const setupItems = computed<SubNavItem[]>(() => {
   return sections.map<SubNavItem>(item => ({
     title: item.label,
     summary: summaries[item.key],
-    icon: item.icon,
     group: item.key === 'runtime' ? '参数' : '功能',
     active: item.key === (section.value ?? 'runtime'),
     action: () => router.push({ path: '/setup', query: { section: item.key } }),
@@ -672,7 +670,7 @@ const setupItems = computed<SubNavItem[]>(() => {
   </section>
 
   <div v-else-if="section === 'docs'" class="docs-page">
-    <FoldPanel v-model:open="filesOpen" title="文件列表" class="files-panel">
+    <PageSection title="文件列表" class="files-panel">
         <aside class="doc-list">
           <p v-if="docsStatus === 'loading' && !docFiles.length" class="note">正在读取 docs/…</p>
           <div v-else-if="docsStatus === 'error'" class="doc-empty">
@@ -697,7 +695,7 @@ const setupItems = computed<SubNavItem[]>(() => {
             <span class="doc-meta mono">{{ formatBytes(file.size) }}</span>
           </button>
         </aside>
-    </FoldPanel>
+    </PageSection>
     <section class="panel doc-panel">
         <div class="doc-editor">
           <div class="doc-toolbar">
@@ -1007,9 +1005,8 @@ const setupItems = computed<SubNavItem[]>(() => {
 .diagnostics > .runtime-body { align-content: start; border-left: 1px solid var(--line); }
 .diagnostics > .runtime-body h2 { margin: 0; }
 .docs-page { display: grid; grid-template-columns: 230px minmax(0, 1fr); align-items: start; gap: 14px; }
-.docs-page:has(.is-collapsed) { grid-template-columns: max-content minmax(0, 1fr); }
 @container main (max-width: 800px) {
-  .diagnostics, .docs-page, .docs-page:has(.is-collapsed) { grid-template-columns: minmax(0, 1fr); }
+  .diagnostics, .docs-page { grid-template-columns: minmax(0, 1fr); }
   .diagnostics > .runtime-body { border-left: 0; border-top: 1px solid var(--line); }
 }
 .check-log { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-mono); }

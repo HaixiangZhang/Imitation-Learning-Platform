@@ -5,7 +5,7 @@ import { useRoute } from 'vue-router'
 import { datasetSummary } from '../lib/datasetSummary'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import ConfigForm from '../components/ConfigForm.vue'
-import FoldPanel from '../components/FoldPanel.vue'
+import PageSection from '../components/PageSection.vue'
 import { subCollapsed } from '../lib/subnav'
 import SubNav from '../components/SubNav.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -14,7 +14,7 @@ import TrainPath from '../components/TrainPath.vue'
 import TrainRecommendation from '../components/TrainRecommendation.vue'
 import { applyModel, scanModels, scanCheckpoints } from '../api/models'
 import ColumnGrip from '../components/ColumnGrip.vue'
-import { tuningFolded, tuningWidth } from '../lib/layout'
+import { tuningWidth } from '../lib/layout'
 import GpuCleanup from '../components/GpuCleanup.vue'
 import type { ModelApplyRequest, ModelScanResult, ModelCandidate, TrainingRecommendation } from '../api/types/model'
 import { useExperiment } from '../composables/useExperiment'
@@ -24,10 +24,6 @@ import { getByPath, useConfigForm, type FieldSpec } from '../lib/config'
 
 const section = ref('数据集与底模')
 const visible = (...titles: string[]) => subCollapsed.value || titles.includes(section.value)
-const resumeOpen = ref(true)
-const distillOpen = ref(true)
-const parametersOpen = ref(true)
-const adviceOpen = ref(true)
 const datasetPanel = ref<InstanceType<typeof DatasetFields>>()
 const tuningFields: FieldSpec[] = [
   { key: 'train.steps', label: '训练步数', type: 'number' },
@@ -371,12 +367,11 @@ function closeBrowser() {
 
 <template>
   <SubNav v-model:section="section" :items="[
-    { group: '参数', title: '数据集与底模', icon: 'inspect', target: '[data-layout-id=parameters]', summary: datasetSummary(values['dataset.repo_id']) || '数据来源与底模路径' },
-    { group: '参数', title: '训练调参', icon: 'config', target: '[data-layout-id=tuning]', summary: tuningSummary || '步数、批量与学习率' },
-    { group: '功能', title: '续训', icon: 'refresh', target: '[data-layout-id=resume]', summary: resumePath ? '已选择恢复权重' : '从检查点继续训练' },
-    { group: '功能', title: '蒸馏', icon: 'train', target: '[data-layout-id=distill]', summary: teacher ? '已设置教师权重' : 'BC 教师与学生' },
-    { group: '功能', title: '训练参数建议', icon: 'evaluate', target: '[data-layout-id=config]', summary: '估算并应用建议' },
-    { group: '功能', title: '命令行', icon: 'terminal', target: '[data-layout-id=command]', summary: draftCommand === undefined ? '预览与复制命令' : '已手动编辑' },
+    { group: '参数', title: '数据集与底模', target: '[data-layout-id=parameters]', summary: datasetSummary(values['dataset.repo_id']) || '数据来源与底模路径' },
+    { group: '参数', title: '训练调参', target: '[data-layout-id=tuning]', summary: tuningSummary || '步数、批量与参数建议' },
+    { group: '功能', title: '续训', target: '[data-layout-id=resume]', summary: resumePath ? '已选择恢复权重' : '从检查点继续训练' },
+    { group: '功能', title: '蒸馏', target: '[data-layout-id=distill]', summary: teacher ? '已设置教师权重' : 'BC 教师与学生' },
+    { group: '功能', title: '命令行', target: '[data-layout-id=command]', summary: draftCommand === undefined ? '预览与复制命令' : '已手动编辑' },
   ]" />
   <PageHeader
     title="模型训练"
@@ -399,8 +394,7 @@ function closeBrowser() {
   <p v-else-if="message" class="form-message" role="status">{{ message }}</p>
 
   <div class="wide-layout train-layout" :class="{ standalone: !subCollapsed }">
-    <FoldPanel v-show="visible('数据集与底模')" v-panel-size data-layout-id="parameters" title="数据集与底模" v-model:open="parametersOpen"
-      :summary="datasetSummary(values['dataset.repo_id'])">
+    <PageSection v-show="visible('数据集与底模')" v-panel-size data-layout-id="parameters" title="数据集与底模">
       <div class="panel-body">
         <div class="training-fields">
           <DatasetFields hide-fractions ref="datasetPanel" :values="values" :disabled="locked" :ready="ready" />
@@ -414,13 +408,12 @@ function closeBrowser() {
           </button>
         </div>
       </div>
-    </FoldPanel>
+    </PageSection>
 
-    <div v-show="visible('训练调参', '续训', '蒸馏', '训练参数建议', '命令行')" ref="workspace" class="train-workspace" :class="{ folded: tuningFolded }"
+    <div v-show="subCollapsed || section !== '数据集与底模'" ref="workspace" class="train-workspace" :class="{ 'single-pane': !visible('训练调参') }"
       :style="{ '--tuning-width': tuningWidth ? tuningWidth + 'px' : undefined }">
       <div v-show="visible('训练调参', '续训', '蒸馏')" class="training-options">
-        <FoldPanel v-show="visible('训练调参')" v-panel-size data-layout-id="tuning" title="训练调参" :summary="tuningSummary"
-          :open="!tuningFolded" @update:open="tuningFolded = !$event">
+        <PageSection v-show="visible('训练调参')" v-panel-size data-layout-id="tuning" title="训练调参">
           <div class="panel-body">
             <div class="training-fields">
               <ConfigForm :fields="tuningFields" :values="values" :disabled="locked" />
@@ -444,9 +437,8 @@ function closeBrowser() {
               </label>
             </details>
           </div>
-        </FoldPanel>
-        <FoldPanel v-show="visible('续训')" v-panel-size data-layout-id="resume" title="续训" v-model:open="resumeOpen"
-          :summary="resumePath ? '已选择恢复权重' : '未设置'">
+        </PageSection>
+        <PageSection v-show="visible('续训')" v-panel-size data-layout-id="resume" title="续训">
           <div class="panel-body option-fields">
             <TrainPath :key="studio.policy + '-resume'" id="train.resume" v-model="values['train.resume']" label="恢复权重"
               placeholder="可选，填写或选择检查点" :candidates="checkpoints"
@@ -454,9 +446,8 @@ function closeBrowser() {
             <p class="note">训练总步数须大于已完成步数。原生策略单卡恢复单卡检查点时沿用原批量，涉及多卡时按当前全局批量分配。</p>
             <button class="btn" type="button" :disabled="locked || !resumePath" @click="values['train.resume'] = ''">清空恢复权重</button>
           </div>
-        </FoldPanel>
-        <FoldPanel v-show="visible('蒸馏')" v-panel-size data-layout-id="distill" title="蒸馏" v-model:open="distillOpen"
-          :summary="teacher ? '已设置教师权重' : '未启用'">
+        </PageSection>
+        <PageSection v-show="visible('蒸馏')" v-panel-size data-layout-id="distill" title="蒸馏">
           <div class="panel-body option-fields">
             <p v-if="!ready || studio.policy !== 'bc'" class="note">仅 BC 支持动作蒸馏。请选择 BC 策略后设置教师权重。</p>
             <template v-else>
@@ -478,12 +469,12 @@ function closeBrowser() {
               <button class="btn" type="button" :disabled="locked || !teacher" @click="values['train.distill_teacher'] = ''">关闭蒸馏</button>
             </template>
           </div>
-        </FoldPanel>
+        </PageSection>
       </div>
-      <ColumnGrip v-if="subCollapsed && !tuningFolded" label="调整调参与建议栏宽度" :width="currentWidth"
+      <ColumnGrip v-if="visible('训练调参')" label="调整调参与建议栏宽度" :width="currentWidth"
         :resize="resizeTuning" @reset="resizeTuning()" />
-      <div v-show="visible('训练参数建议', '命令行')" class="wide-aside">
-        <FoldPanel v-show="visible('训练参数建议')" v-panel-size data-layout-id="config" title="训练参数建议" v-model:open="adviceOpen">
+      <div v-show="visible('训练调参', '命令行')" class="wide-aside">
+        <PageSection v-show="visible('训练调参')" v-panel-size data-layout-id="config" title="训练参数建议">
           <template #actions>
             <button class="btn ghost" type="button" :disabled="locked || resuming" @click="adviceVersion++">重新估算</button>
           </template>
@@ -491,7 +482,7 @@ function closeBrowser() {
             <TrainRecommendation v-if="ready" :key="adviceVersion" :inputs="recommendationInputs" :fields="tuningFields"
               :disabled="locked" :resuming="resuming" @apply="applyRecommendation" />
           </div>
-        </FoldPanel>
+        </PageSection>
 
         <section v-show="visible('命令行')" v-panel-size data-layout-id="command" class="panel command-panel">
           <header class="panel-head">
@@ -528,24 +519,28 @@ function closeBrowser() {
 .option-fields { grid-template-columns: minmax(0, 1fr); }
 .option-fields .btn { justify-self: start; }
 .option-fields p { margin: 0; }
-.train-layout.standalone, .standalone .train-workspace { display: block; }
+.train-layout.standalone, .train-workspace.single-pane { display: block; }
 .train-layout.standalone > :deep(.column-grip) { display: none; }
 .train-workspace { position: relative; display: grid; grid-template-columns: clamp(240px, var(--tuning-width, min(44%, 100% - 360px)), 100% - 296px) minmax(0, 1fr); align-items: start; gap: 16px; min-width: 0; }
-.train-workspace.folded { grid-template-columns: minmax(0, 1fr); }
 .train-layout > .panel, .training-options > .panel { min-width: 0; }
 .train-workspace .panel-head { flex-wrap: wrap; }
+.train-layout.standalone :deep([data-layout-id="tuning"] .panel-title) { display: flex; align-items: center; min-height: var(--control-height); }
 .train-workspace > .column-grip { left: -14px; }
 @container main (min-width: 960px) {
-  .wide-layout.train-layout:not(.dual-focus *):not(:has(.folded, .is-collapsed[data-layout-id="parameters"])) {
+  .wide-layout.train-layout:not(.dual-focus *) {
     grid-template-columns: clamp(280px, var(--split-width, 33%), 100% - 630px) minmax(0, 1fr);
   }
 }
 @container main (max-width: 959px) {
-  .train-workspace { grid-template-columns: minmax(0, 1fr); }
+  .train-layout:not(.standalone) .train-workspace { grid-template-columns: minmax(0, 1fr); }
   .train-workspace > .column-grip { display: none; }
+}
+@container main (max-width: 740px) {
+  .standalone .train-workspace { grid-template-columns: minmax(0, 1fr); }
 }
 /* 仅改变网格位置，保留调参草稿及原先的三栏宽度。 */
 @container main (min-width: 741px) {
+  .train-layout.standalone .train-workspace > .column-grip { display: block; }
   .dual-focus .wide-layout.train-layout {
     grid-template-columns: clamp(280px, var(--split-width, 42%), 100% - 320px) minmax(0, 1fr);
     grid-template-rows: max-content 1fr;

@@ -104,12 +104,11 @@ test('实际拖动后跨页保存，从工作台重新打开并恢复各页布�
   const resized = (await panel.boundingBox())!
   expect(resized.height).toBeGreaterThan(box.height + 50)
   await page.getByRole('link', { name: '数据采集' }).click()
-  await page.getByRole('button', { name: '收起采集参数' }).click()
   await page.getByRole('button', { name: '保存当前布局' }).click()
   await expect(page.getByText(/已将侧边栏/)).toBeVisible()
   await page.goto('/')
   await expect(page).toHaveURL(/\/record$/)
-  await expect(page.getByRole('button', { name: '展开采集参数' })).toBeVisible()
+  await expect(page.locator('[data-layout-id=record-parameters]')).toBeVisible()
   await page.getByRole('link', { name: '数据集检查' }).click()
   await expect(panel).toHaveCSS('height', Math.round(resized.height) + 'px')
   await expect(page.locator('.wide-layout')).toHaveClass(/split-adjusted/)

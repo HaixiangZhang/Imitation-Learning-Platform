@@ -1,7 +1,8 @@
 /* 两个导航独立收放。主区宽度由 main 容器查询决定。 */
 @media (min-width: 861px) {
   .app-shell { grid-template-columns: auto auto minmax(0, 1fr); }
-  .dual-focus .content { max-width: none; }
+  .app-shell.no-sub { grid-template-columns: auto minmax(0, 1fr); }
+  .no-sub .content, .dual-focus .content { max-width: none; }
   .dual-focus .sub-sidebar.closed { margin-right: 4px; }
   [data-theme='citrus'] .brand img { filter: grayscale(1) brightness(.72); }
 }
@@ -23,7 +24,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 14px 10px 4px 18px;
-  font-size: 18px;
+  font-size: 16px;
 }
 .sub-heading .icon-btn { transform: rotate(90deg); flex: none; width: 36px; height: 36px; padding: 0; }
 .sub-sidebar.closed { width: 38px; background: transparent; }
@@ -37,14 +38,15 @@
   gap: 8px;
   margin: 12px 4px 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 .sub-label::before, .sub-label::after { content: ''; flex: 1; height: 1px; background: var(--line-strong); }
 .sub-link {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 10px;
+  padding: 10px 14px;
+  font-size: 13px;
   margin-bottom: 6px;
   border-radius: 14px;
   background: var(--paper);
@@ -53,13 +55,6 @@
 }
 .sub-link:hover { box-shadow: inset 0 0 0 1px var(--clay); }
 .sub-link[aria-current] { background: var(--clay-soft); color: var(--clay); }
-.sub-icon, .sub-arrow {
-  flex: none;
-  border-radius: 50%;
-  background: var(--steel-soft);
-  color: var(--steel);
-}
-.sub-icon { width: 32px; height: 32px; display: grid; place-items: center; }
 .sub-text { min-width: 0; }
 .sub-text b { font-weight: 560; }
 .sub-text small {
@@ -69,18 +64,16 @@
   overflow: hidden;
   overflow-wrap: anywhere;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11.5px;
   margin-top: 3px;
 }
-.sub-arrow { margin-left: auto; width: 24px; height: 24px; padding: 5px; }
-.sub-link[aria-current] .sub-arrow { color: var(--on-accent); background: var(--accent); transform: rotate(-45deg); }
-#subnav-body { margin-top: 12px; }
-:is(.content, #subnav-body) [tabindex="-1"]:focus-visible {
+.content [tabindex="-1"]:focus-visible {
   outline: 2px solid var(--clay);
   outline-offset: -2px;
   scroll-margin: 14px;
 }
 @media (max-width: 860px) {
+  .app-shell.no-sub { grid-template-rows: auto 1fr; }
   .app-shell { grid-template-rows: auto auto 1fr; }
   .sub-sidebar, .sub-sidebar.closed {
     width: 100%; position: static; margin: 0; height: auto; max-height: 65dvh; border-radius: 0;
@@ -92,7 +85,8 @@
   .sub-grip { display: none; }
 }
 @container main (min-width: 741px) {
-  .dual-focus .content > :is(.wide-layout, .experiment-layout):not(.train-layout, .evaluation-layout) {
+  .app-shell.no-sub { grid-template-columns: auto minmax(0, 1fr); }
+  .no-sub .content, .dual-focus .content > :is(.wide-layout, .experiment-layout):not(.train-layout, .evaluation-layout) {
     grid-template-columns: clamp(280px, var(--split-width, 42%), 100% - 320px) minmax(0, 1fr);
   }
 }
@@ -139,12 +133,6 @@
 [data-theme='citrus'] .sub-link { background: #ffffffb0; box-shadow: var(--panel-shadow); }
 [data-theme='citrus'] .sub-link:hover { background: white; }
 [data-theme='citrus'] .sub-link[aria-current] { background: linear-gradient(105deg, #f6ffd0, #f0ffa6); color: var(--ink); }
-[data-theme='citrus'] .sub-icon { background: #f9dbc5; }
-[data-theme='citrus'] .sub-group:nth-child(2) .sub-icon { background: #ace2cf; }
-[data-theme='citrus'] .sub-link:nth-of-type(2n) .sub-icon { background: #e1dbfa; }
-[data-theme='citrus'] .sub-link:nth-of-type(3n) .sub-icon { background: #f6e5ab; }
-[data-theme='citrus'] .sub-link:nth-of-type(4n) .sub-icon { background: #c8dff3; }
-[data-theme='citrus'] #subnav-body .panel { background: #ffffffad; border-color: #ffffffd9; }
 [data-theme='citrus'] .btn.primary { border-radius: 24px; }
 
 /* 收起主导航后保留同一组可聚焦的路由链接和当前页标记。 */
@@ -201,8 +189,3 @@
 .sub-open .content .tree-body { max-height: none; }
 .sub-open .content .page-header { margin-bottom: 18px; }
 .sub-open .content .page-header + .panel { padding-inline: 0; }
-
-@container main (min-width: 741px) {
-  .sub-open .record-layout .top-actions .btn { flex: none; }
-  .sub-open .record-layout .top-actions .form-actions { justify-content: flex-end; }
-}

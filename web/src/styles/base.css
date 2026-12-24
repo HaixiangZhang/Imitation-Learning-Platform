@@ -1245,9 +1245,3 @@ summary {
     transition-duration: 0.01ms !important;
   }
 }
-
-@container main (min-width: 741px) {
-  :is(.wide-layout, .experiment-layout):has(> .fold-panel.is-collapsed) {
-    grid-template-columns: max-content minmax(0, 1fr);
-  }
-}

@@ -69,9 +69,9 @@ const section = ref('使用说明')
 
 <template>
   <SubNav v-model:section="section" :items="[
-    { title: '使用说明', summary: '环境准备与实验步骤', group: '功能', icon: 'home', target: '.getting-started' },
-    { title: '最近运行', summary: jobsMeta, group: '功能', icon: 'jobs', target: '[data-layout-id=recent]' },
-    { title: '产物', summary: '数据集、权重与配置', group: '功能', icon: 'inspect', target: '[data-layout-id=outputs]' },
+    { title: '使用说明', summary: '环境准备与实验步骤', group: '功能', target: '.getting-started' },
+    { title: '最近运行', summary: jobsMeta, group: '功能', target: '[data-layout-id=recent]' },
+    { title: '产物', summary: '数据集、权重与配置', group: '功能', target: '[data-layout-id=outputs]' },
   ]" />
   <PageHeader title="工作台" />
 

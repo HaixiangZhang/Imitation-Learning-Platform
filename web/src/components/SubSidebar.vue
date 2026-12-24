@@ -2,11 +2,11 @@
 import { computed, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { dragWidth } from '../composables/usePanelResize'
-import { observeScreen, preferredWidth, saveSubNav, subCollapsed, subWidth } from '../lib/subnav'
+import { observeScreen, saveSubNav, subCollapsed, subWidth } from '../lib/subnav'
 import AppIcon from './AppIcon.vue'
 
 const route = useRoute()
-const width = computed(() => subWidth.value ?? preferredWidth.value)
+const width = computed(() => subWidth.value ?? 252)
 const label = computed(() => subCollapsed.value ? '展开子侧边栏' : '收起子侧边栏')
 onUnmounted(observeScreen())
 function resize(value?: number) {
@@ -30,7 +30,6 @@ function toggle() {
     </div>
     <div id="sub-content" v-show="!subCollapsed">
       <div id="subnav-top"></div>
-      <div id="subnav-body"></div>
     </div>
     <div v-if="!subCollapsed" class="resize-grip sub-grip" role="separator" aria-orientation="vertical"
       aria-label="调整子侧边栏宽度" tabindex="0" :aria-valuenow="width" aria-valuemin="220" aria-valuemax="420"

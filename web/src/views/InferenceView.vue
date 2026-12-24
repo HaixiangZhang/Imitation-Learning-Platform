@@ -6,7 +6,7 @@ import { pingRemoteInference, predictRemote, type ConnectionRole } from '../api/
 import { api } from '../api/client'
 import { scanCheckpoints } from '../api/models'
 import FieldHelp from '../components/FieldHelp.vue'
-import FoldPanel from '../components/FoldPanel.vue'
+import PageSection from '../components/PageSection.vue'
 import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import RecordHistoryInput from '../components/RecordHistoryInput.vue'
 import CameraStream from '../components/CameraStream.vue'
@@ -54,7 +54,6 @@ const server = computed(() => mode.value === 'remote' && role.value === 'server'
 const connecting = ref(false)
 const { studio, busy, message, validate, launch } = useExperiment('inference')
 const config = computed(() => studio.config)
-const parametersOpen = ref(true)
 const dataset = ref<InstanceType<typeof DatasetFields>>()
 const ready = computed(() => !studio.loading && studio.policies.length > 0)
 const tunnel = computed(() => `http://127.0.0.1:${getByPath(config.value, 'remote.server.port') ?? 9000}/predict`)
@@ -182,7 +181,6 @@ function switchRole(next: ConnectionRole) {
   stream.value?.stopAll()
   resetConnection()
   message.value = ''
-  parametersOpen.value = true
   role.value = next
 }
 const visibleLocalFields = computed(() => localFields.filter(f =>
@@ -233,7 +231,6 @@ const defaultCameraFps = computed(() => {
 
 function switchMode(next: Mode) {
   if (locked.value) return
-  parametersOpen.value = true
   mode.value = next
   message.value = ''
   remoteError.value = ''
@@ -408,24 +405,24 @@ async function onCameraUnbound() {
 const inferenceTitle = computed(() => mode.value === 'local' ? '推理参数' : server.value ? '服务器端参数' : '远程推理参数')
 const inferenceItems = computed(() => {
   const items: SubNavItem[] = [
-    { title: inferenceTitle.value, summary: inferenceSummary.value || '策略、权重与设备', group: '参数', icon: 'config', target: '[data-layout-id="parameters"]' },
+    { title: inferenceTitle.value, summary: inferenceSummary.value || '策略、权重与设备', group: '参数', target: '[data-layout-id="parameters"]' },
   ]
   if (server.value) {
-    items.push({ title: '服务器端部署', summary: '启动与部署说明', group: '功能', icon: 'terminal', target: '.server-deployment' })
+    items.push({ title: '服务器端部署', summary: '启动与部署说明', group: '功能', target: '.server-deployment' })
   } else {
     items.push({
       title: deviceMode.value ? '推理确认' : '回放操作',
       summary: deviceMode.value ? '只读与真机安全确认' : '校验配置与离线回放',
-      group: '功能', icon: 'inference',
+      group: '功能',
       target: deviceMode.value ? '.inference-layout .safety-line' : '.inference-layout .local-actions',
     })
     if (deviceMode.value) {
-      items.push({ title: '相机画面', summary: '实时预览与相机测试', group: '功能', icon: 'monitor', target: '[data-layout-id="stream"]' })
+      items.push({ title: '相机画面', summary: '实时预览与相机测试', group: '参数', target: '[data-layout-id="stream"]' })
     }
     if (mode.value === 'remote') {
       items.push(
-        { title: '连接服务器', summary: 'SSH 隧道设置', group: '功能', icon: 'external', target: '[data-layout-id="remote"]' },
-        { title: '使用说明', summary: '远程验证与执行', group: '功能', icon: 'jobs', target: '[data-layout-id="remote-help"]' },
+        { title: '连接服务器', summary: 'SSH 隧道设置', group: '功能', target: '[data-layout-id="remote"]' },
+        { title: '使用说明', summary: '远程验证与执行', group: '功能', target: '[data-layout-id="remote-help"]' },
       )
     }
   }
@@ -484,8 +481,7 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
     </ol>
   </div>
   <div class="wide-layout inference-layout">
-    <FoldPanel v-show="showForm" v-panel-size data-layout-id="parameters" v-model:open="parametersOpen"
-      :summary="inferenceSummary"
+    <PageSection v-show="showForm" v-panel-size data-layout-id="parameters"
       :title="subCollapsed ? inferenceTitle : section">
       <div class="panel-body">
         <div v-show="showInputs && (mode === 'local' || server)" class="paths" :inert="connecting">
@@ -606,10 +602,10 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
         </template>
         </div>
       </div>
-    </FoldPanel>
+    </PageSection>
 
     <div v-show="subCollapsed || !showForm || section === '回放操作'" class="wide-aside">
-      <FoldPanel v-if="server" class="server-deployment" title="服务器端部署">
+      <PageSection v-if="server" class="server-deployment" title="服务器端部署">
         <div class="panel-body deployment">
           <p>选择训练时的策略、可信的本机权重和设备，设置强随机令牌。主机端需使用同一令牌，令牌不会写入历史。</p>
           <p>启动后保持服务运行，由主机端连接本机 SSH。每次只接受一个推理作业，关闭页面不会停止服务。</p>
@@ -619,7 +615,7 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
             <pre>python scripts/serve_remote.py --policy bc --checkpoint models/run/bc.pt --device cpu</pre>
           </details>
         </div>
-      </FoldPanel>
+      </PageSection>
       <section v-else-if="deviceMode" v-show="showCamera" v-panel-size data-layout-id="stream" class="panel">
         <header class="panel-head">
           <span class="panel-title">实时画面</span>
@@ -649,7 +645,7 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
       </section>
 
       <div v-if="mode === 'remote' && !server" v-show="!showCamera || subCollapsed" class="aside-grid">
-        <FoldPanel v-show="subCollapsed || section === '连接服务器'" v-panel-size data-layout-id="remote" title="连接服务器">
+        <PageSection v-show="subCollapsed || section === '连接服务器'" v-panel-size data-layout-id="remote" title="连接服务器">
           <div class="panel-body deployment">
             <p>在服务器上选择「服务器端」并启动服务。本机填写 SSH 目标后点「一键连接」，地址自动填入后再输入令牌。</p>
             <details>
@@ -666,9 +662,9 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
                 @click="remote.values['remote.url'] = tunnel">填入隧道地址</button>
             </details>
           </div>
-        </FoldPanel>
+        </PageSection>
 
-        <FoldPanel v-show="subCollapsed || section === '使用说明'" v-panel-size data-layout-id="remote-help" title="远程推理使用说明">
+        <PageSection v-show="subCollapsed || section === '使用说明'" v-panel-size data-layout-id="remote-help" title="远程推理使用说明">
           <div class="panel-body">
             <ul class="check-list">
               <li>在可信服务器上先加载模型，配置相同的相机键、任务和归一化。填写完整预测地址（如 https://host/predict）。工作台不会上传权重或启动远端服务。</li>
@@ -678,7 +674,7 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
               <li>先只读检查预测。双重确认后才由本机限位、限制单步变化并下发。超时、反馈异常或动作无效时停止。可在运行记录点「停止」。</li>
             </ul>
           </div>
-        </FoldPanel>
+        </PageSection>
       </div>
     </div>
   </div>

@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { errorMessage } from '../lib/format'
 import DeleteButton from './DeleteButton.vue'
-import FoldPanel from './FoldPanel.vue'
+import PageSection from './PageSection.vue'
 import RecordHistoryInput from './RecordHistoryInput.vue'
 
 type Operation = 'repair' | 'delete'
@@ -23,7 +23,6 @@ interface EditReport {
 const props = defineProps<{ paths: string[]; disabled: boolean }>()
 const emit = defineEmits<{ saved: [path: string] }>()
 const editing = defineModel<boolean>('editing', { required: true })
-const open = ref(true)
 const source = ref('')
 const output = ref('')
 const operation = ref<Operation>('repair')
@@ -99,7 +98,7 @@ async function save() {
 </script>
 
 <template>
-  <FoldPanel v-panel-size data-layout-id="dataset-edit" title="修复与删除轨迹" v-model:open="open" :summary="summary">
+  <PageSection v-panel-size data-layout-id="dataset-edit" title="修复与删除轨迹">
     <div class="panel-body">
       <p class="note">只保存新副本，原数据集保持不变。</p>
       <div class="field">
@@ -153,7 +152,7 @@ async function save() {
         </template>
       </div>
     </div>
-  </FoldPanel>
+  </PageSection>
 </template>
 
 <style scoped>

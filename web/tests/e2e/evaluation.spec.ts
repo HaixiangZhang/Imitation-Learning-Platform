@@ -29,8 +29,14 @@ test('训练结果按真实步数定位，日志损失使用采样序号，切�
   const slider = page.getByRole('slider', { name: '查看训练数据点' })
   const trials = page.getByPlaceholder('例如 var/trials/pick_place.json')
   await page.getByRole('link', { name: '定位评估输入', exact: true }).click()
+  const format = page.locator('[data-layout-id=format]')
+  await expect(page.getByRole('link', { name: '定位输入格式' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '收起评估输入' })).toHaveCount(0)
+  await expect(format).toBeVisible()
+  await expect(format).toContainText('此示例的成功率为 50%')
   await trials.fill('trials.json')
   await page.getByRole('link', { name: '定位训练结果', exact: true }).click()
+  await expect(format).toBeHidden()
   await expect(slider).toHaveAttribute('aria-valuetext', '训练步数4000，val_mse 0.01')
   await slider.press('ArrowLeft')
   await expect(slider).toHaveAttribute('aria-valuetext', '训练步数3000，val_mse 0.02')
@@ -45,6 +51,7 @@ test('训练结果按真实步数定位，日志损失使用采样序号，切�
   await expect(slider).toHaveCount(0)
   await page.getByRole('link', { name: '定位评估输入', exact: true }).click()
   await expect(trials).toHaveValue('trials.json')
+  await expect(format).toBeVisible()
 })
 
 test('训练结果支持空列表、错误提示及刷新恢复', async ({ page }) => {

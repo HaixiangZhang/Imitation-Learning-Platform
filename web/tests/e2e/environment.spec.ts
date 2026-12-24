@@ -14,7 +14,7 @@ test('环境页保留离线命令，复制提示只出现一次', async ({ page 
     .toHaveAttribute('title', 'python scripts/check_env.py --policy smolvla')
 })
 
-test('扫描由用户触发，文档以安全阅读模式打开，折叠不丢失草稿', async ({ page }) => {
+test('扫描由用户触发，文档以安全阅读模式打开，切换分区不丢失草稿', async ({ page }) => {
   let scans = 0
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname
@@ -48,8 +48,7 @@ test('扫描由用户触发，文档以安全阅读模式打开，折叠不丢�
   expect(scans).toBe(1)
   await link('文档').click()
   await expect(page.locator('.diagnostics')).toHaveCount(0)
-  await button('收起文件列表').click()
-  await button('展开文件列表').click()
+  await expect(page.getByRole('heading', { name: '文件列表' })).toBeVisible()
   await page.getByRole('button', { name: /ENVIRONMENT.md/ }).click()
   await expect(page.getByRole('heading', { name: '环境手册' })).toBeVisible()
   await expect(page.locator('article img')).toHaveCount(0)

@@ -5,7 +5,11 @@ test('青柠主题和子侧栏独立持久化，窄屏可展开且不覆盖桌�
     const data: Record<string, unknown> = {
       '/api/layout': { width: 205, collapsed: false, pages: {} },
       '/api/policies': ['bc'], '/api/jobs': [], '/api/config': { dataset: {} },
-      '/api/dataset/scan': { datasets: [] },
+      '/api/dataset/scan': { exists: true, datasets: [{ path: 'data/example', name: 'example' }] },
+      '/api/dataset/preview': {
+        path: 'data/example', exists: true, truncated: true,
+        tree: [{ name: 'meta', type: 'dir', children: [{ name: 'info.json', type: 'file', size: 2048 }] }],
+      },
     }
     return route.fulfill({ json: data[new URL(route.request().url()).pathname] ?? {} })
   })
@@ -18,7 +22,19 @@ test('青柠主题和子侧栏独立持久化，窄屏可展开且不覆盖桌�
   await page.reload()
   await expect(theme).toHaveValue('citrus')
   await expect(grip).toHaveAttribute('aria-valuenow', '268')
+  await expect(page.getByLabel('定位数据集参数')).toHaveCount(0)
+  await expect(page.getByLabel('定位目录结构')).toHaveCount(0)
+  const tools = page.locator('.sub-group').filter({ hasText: '工具' })
+  await expect(tools.getByRole('link', { name: '定位合并数据集' })).toBeVisible()
+  await expect(tools.getByRole('link', { name: '定位修复与删除轨迹' })).toBeVisible()
+  await page.getByRole('button', { name: '扫描 data 目录' }).click()
+  await page.locator('.scan-row').click()
+  await expect(page.getByRole('combobox', { name: '本地路径' })).toHaveValue('data/example')
   await page.getByLabel('定位数据预览').click()
+  const tree = page.locator('[data-layout-id=preview] [data-layout-id=tree]')
+  await expect(tree).toContainText('已截断')
+  await expect(tree).toContainText('info.json')
+  await expect(tree).toContainText('2.0 KB')
   await expect(page.locator('[data-layout-id=source]')).toBeHidden()
   await page.getByLabel('收起子侧边栏').click()
   await expect(page.locator('[data-layout-id=source]')).toBeVisible()
@@ -26,7 +42,7 @@ test('青柠主题和子侧栏独立持久化，窄屏可展开且不覆盖桌�
   await expect(page.getByLabel('展开子侧边栏')).toBeVisible()
   await page.setViewportSize({ width: 390, height: 820 })
   await page.getByLabel('展开子侧边栏').click()
-  await expect(page.getByLabel('定位数据集参数')).toBeVisible()
+  await expect(page.getByLabel('定位数据集来源')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   await page.setViewportSize({ width: 1440, height: 900 })
   await expect(page.getByLabel('展开子侧边栏')).toBeVisible()
@@ -51,7 +67,9 @@ test('收起主导航保留图标路由，子栏独立配色，检查工具整�
   await expect(page).toHaveURL(/\/inspect$/)
   const body = page.locator('.content')
   const panel = page.locator('[data-layout-id=parameters]')
-  await expect(body.locator('.panel:visible')).toHaveCount(1)
+  const source = page.locator('[data-layout-id=source]')
+  await expect(source.locator('[data-layout-id=parameters]')).toBeVisible()
+  await expect(body.getByRole('button', { name: /^(收起|展开)数据集参数$/ })).toHaveCount(0)
   await expect(panel).toHaveCSS('box-shadow', 'none')
   expect((await panel.boundingBox())!.width).toBeGreaterThan((await body.boundingBox())!.width * 0.85)
   const repo = page.getByRole('combobox', { name: '数据集 repo_id' })
@@ -59,9 +77,12 @@ test('收起主导航保留图标路由，子栏独立配色，检查工具整�
   await page.getByLabel('定位质量报告').click()
   await expect(panel).toBeHidden()
   await expect(body.locator('.panel:visible')).toHaveCount(1)
-  await page.getByLabel('定位数据集参数').click()
+  await page.getByLabel('定位数据集来源').click()
   await expect(repo).toHaveValue('local/draft')
   await page.getByLabel('收起子侧边栏').click()
+  await expect(source.locator('[data-layout-id=parameters]')).toHaveCount(0)
+  await expect(repo).toHaveValue('local/draft')
+  expect((await panel.boundingBox())!.x).toBeLessThan((await source.boundingBox())!.x)
   await expect(panel).toHaveCSS('border-top-width', '0px')
   await expect(panel).toHaveCSS('resize', 'both')
   for (const theme of ['light', 'dark', 'citrus']) {

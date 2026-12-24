@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
+import { useRoute } from 'vue-router'
 import { api } from './api/client'
 import SideNav from './components/SideNav.vue'
 import SubSidebar from './components/SubSidebar.vue'
@@ -11,6 +12,8 @@ import ColumnGrip from './components/ColumnGrip.vue'
 import { usePanelResize } from './composables/usePanelResize'
 import { useStudio } from './stores/studio'
 
+const route = useRoute()
+const hasSubNav = computed(() => route.name !== 'jobs' && route.name !== 'config')
 const studio = useStudio()
 const { layout, splitWidth, setSplit, resetPanels, saveLayout } = usePanelResize()
 /** 前端构建版本，来自 web/package.json，构建期注入。 */
@@ -84,7 +87,7 @@ onUnmounted(() => studio.stopHealthPolling())
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'sub-open': !subCollapsed, 'dual-focus': sidebarCollapsed && subCollapsed }">
+  <div class="app-shell" :class="{ 'no-sub': !hasSubNav, 'sub-open': hasSubNav && !subCollapsed, 'dual-focus': hasSubNav && sidebarCollapsed && subCollapsed }">
     <SideNav @save="saveLayout" @reset="resetPanels(); resetSubNav()">
       <div class="brand-status">
         <span class="version" :data-mismatch="versionMismatch" :title="versionTitle">
@@ -96,7 +99,7 @@ onUnmounted(() => studio.stopHealthPolling())
         </span>
       </div>
     </SideNav>
-    <SubSidebar />
+    <SubSidebar v-if="hasSubNav" />
     <div class="main">
       <main class="content">
         <div v-if="showBanner" class="app-banner" role="alert">

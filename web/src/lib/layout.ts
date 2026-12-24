@@ -12,8 +12,6 @@ export const sidebarWidth = ref(defaults.width)
 export const sidebarCollapsed = ref(defaults.collapsed)
 export const savingLayout = ref(false)
 export const tuningWidth = ref<number>()
-export const tuningFolded = ref(false)
-export const parametersFolded = ref(false)
 if (import.meta.hot) import.meta.hot.accept('../layout.defaults.json', () => {})
 
 export function pageLayout(path: string) {
@@ -40,11 +38,9 @@ export function resetPage(path: string) {
   delete changes[path]
   const saved = defaults.pages[path]
   if (path === '/train') {
-    tuningFolded.value = Boolean(saved?.folded)
     tuningWidth.value = saved?.tuningWidth ?? undefined
   }
-  if (path === '/record') parametersFolded.value = Boolean(saved?.folded)
-  document.querySelectorAll<HTMLElement>(':is(.content, #subnav-body) .panel[data-layout-id]').forEach(el => {
+  document.querySelectorAll<HTMLElement>('.content .panel[data-layout-id]').forEach(el => {
     applySize(el, saved?.panels[el.dataset.layoutId!])
   })
 }
@@ -59,14 +55,12 @@ export async function loadDefaults() {
   }
   resetSidebar()
   tuningWidth.value = defaults.pages['/train']?.tuningWidth ?? undefined
-  tuningFolded.value = Boolean(defaults.pages['/train']?.folded)
-  parametersFolded.value = Boolean(defaults.pages['/record']?.folded)
   return defaults.start
 }
 
 export function captureLayout(page: string, layout: HTMLElement | null) {
   const sizes = { ...pageLayout(page)?.panels }
-  for (const el of document.querySelectorAll<HTMLElement>(':is(.content, #subnav-body) .panel[data-layout-id]')) {
+  for (const el of document.querySelectorAll<HTMLElement>('.content .panel[data-layout-id]')) {
     const width = Math.round(parseFloat(el.style.width)) || undefined
     const height = Math.round(parseFloat(el.style.height)) || undefined
     const id = el.dataset.layoutId!
@@ -76,7 +70,6 @@ export function captureLayout(page: string, layout: HTMLElement | null) {
   const split = Math.round(parseFloat(layout?.style.getPropertyValue('--split-width') || '')) || undefined
   changes[page] = {
     split, panels: sizes, tuningWidth: page === '/train' ? tuningWidth.value : undefined,
-    folded: page === '/train' ? tuningFolded.value : page === '/record' && parametersFolded.value,
   }
 }
 

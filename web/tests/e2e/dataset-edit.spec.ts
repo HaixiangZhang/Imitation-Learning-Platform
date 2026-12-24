@@ -20,7 +20,7 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/**', r => r.fulfill({ json: data[new URL(r.request().url()).pathname] ?? {} }))
 })
 
-test('诊断与修复另存，折叠保留路径且修改路径使预检失效', async ({ page }) => {
+test('诊断与修复另存，切换工具保留路径且修改路径使预检失效', async ({ page }) => {
   let status = 'clean'
   await page.route('**/api/dataset/edit/check', r => r.fulfill({ json: {
     ...ready, status, issues: status === 'blocked' ? ['无法确认视频边界'] : status === 'clean' ? [] : ready.issues,
@@ -34,8 +34,9 @@ test('诊断与修复另存，折叠保留路径且修改路径使预检失效',
   const field = page.getByRole('combobox', { name: '源数据集路径' })
   await field.click()
   await page.getByRole('option', { name: source, exact: true }).click()
-  await page.getByRole('button', { name: '收起修复与删除轨迹' }).press('Enter')
-  await page.getByRole('button', { name: '展开修复与删除轨迹' }).press('Space')
+  await page.getByRole('link', { name: '定位合并数据集' }).press('Enter')
+  await expect(field).toBeHidden()
+  await page.getByRole('link', { name: '定位修复与删除轨迹' }).press('Enter')
   await expect(field).toHaveValue(source)
   const check = page.getByRole('button', { name: '检查是否可修复' })
   const save = page.getByRole('button', { name: '修复并另存' })
@@ -57,7 +58,7 @@ test('诊断与修复另存，折叠保留路径且修改路径使预检失效',
   await check.click()
   await save.click()
   await expect(page.getByText('已另存为新数据集', { exact: true })).toBeVisible()
-  await page.getByRole('link', { name: '定位数据集参数', exact: true }).click()
+  await page.getByRole('link', { name: '定位数据集来源', exact: true }).click()
   await expect(page.getByRole('combobox', { name: '本地路径' })).toHaveValue(output)
   await expect(page.locator('.scan-row')).toContainText(output)
 })
@@ -103,7 +104,7 @@ test('删除按 1 起始序号预检，取消不执行，确认只另存副本',
   expect(writes).toBe(0)
   page.once('dialog', d => d.accept())
   await button.click()
-  await page.getByRole('link', { name: '定位数据集参数', exact: true }).click()
+  await page.getByRole('link', { name: '定位数据集来源', exact: true }).click()
   await expect(page.getByRole('combobox', { name: '本地路径' })).toHaveValue(report.output)
   expect(writes).toBe(1)
 })

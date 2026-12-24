@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 
-import { parametersFolded } from '../lib/layout'
 import type { JobSummary } from '../api/types'
 import RecordSession from '../components/RecordSession.vue'
 import RecordPreview from '../components/RecordPreview.vue'
@@ -13,10 +12,10 @@ import CameraStream from '../components/CameraStream.vue'
 import CameraTestDialog from '../components/CameraTestDialog.vue'
 import ConfigForm from '../components/ConfigForm.vue'
 import RecordHistoryInput from '../components/RecordHistoryInput.vue'
-import FoldPanel from '../components/FoldPanel.vue'
+import PageSection from '../components/PageSection.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SubNav from '../components/SubNav.vue'
-import { subCollapsed, type SubNavItem } from '../lib/subnav'
+import { subCollapsed, useRecordingSidebar, type SubNavItem } from '../lib/subnav'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage } from '../lib/format'
 import { fieldTag, getByPath, tagText, useConfigForm, type FieldSpec } from '../lib/config'
@@ -115,19 +114,13 @@ const session = ref<JobSummary>()
 const closing = ref(false)
 const recording = computed(() => session.value?.status === 'running')
 const cameras = ref<string[]>([])
-const folded = ref(parametersFolded.value)
-function setParametersOpen(open: boolean) {
-  folded.value = !open
-  parametersFolded.value = folded.value
-}
-watch(parametersFolded, value => { folded.value = value })
+useRecordingSidebar(recording)
 
 function monitor(job: JobSummary) {
   if (session.value?.id === job.id) return
   session.value = job
   closing.value = false
   cameras.value = []
-  folded.value = true
   confirmed.value = false
   cameraTestOpen.value = false
   message.value = ''
@@ -138,8 +131,6 @@ function finish(job: JobSummary) {
   if (job.id !== session.value?.id) return
   session.value = job
   previewVersion.value++
-  if (job.status === 'failed') folded.value = true
-  if (job.status === 'stopped') folded.value = false
   confirmed.value = false
   void studio.loadJobs()
 }
@@ -264,6 +255,7 @@ async function check() {
 }
 
 async function start() {
+  if (locked.value || !showConfirmation.value) return
   if (!confirmed.value) {
     message.value = '请先确认现场安全。'
     return
@@ -297,6 +289,8 @@ async function start() {
     checking.value = false
   }
 
+  // 预检期间若离开确认区或其他采集已启动，原授权不再有效。
+  if (!confirmed.value || !showConfirmation.value || locked.value) return
   stream.value?.stopAll()
   const job = await launch(overrides, { confirm: true })
   if (job) monitor(job)
@@ -328,28 +322,33 @@ async function onCameraChanged() {
 }
 
 const recordItems = computed(() => {
-  const items: SubNavItem[] = [
-    { title: '采集参数', summary: '遥操作、任务与数据集', group: '参数', icon: 'config', target: '.record-layout .primary-grid' },
-    { title: '采集时序', summary: recordSummary.value || '频率、轨迹与时长', group: '参数', icon: 'jobs', target: '.record-timing' },
-    { title: '采集备注', summary: '操作者与场景', group: '参数', icon: 'copy', target: '.record-notes' },
-  ]
-  if (savedDevices.value.length) {
-    items.push({ title: '设备覆盖项', summary: '已保存的设备设置', group: '参数', icon: 'monitor', target: '.record-devices' })
-  }
+  const items: SubNavItem[] = []
   if (!recording.value) {
-    items.push({ title: '开始采集', summary: '前往安全确认与预检', group: '功能', icon: 'record', target: '.record-layout .top-actions' })
+    items.push(
+      { title: '采集参数', summary: '遥操作、任务与数据集', group: '参数', target: '.record-layout .primary-grid' },
+      { title: '采集时序', summary: recordSummary.value || '频率、轨迹与时长', group: '参数', target: '.record-timing' },
+      { title: '采集备注', summary: '操作者与场景', group: '参数', target: '.record-notes' },
+    )
+    if (savedDevices.value.length) {
+      items.push({ title: '设备覆盖项', summary: '已保存的设备设置', group: '参数', target: '.record-devices' })
+    }
+  }
+  items.push({ title: '相机画面', summary: recording.value ? '采集进程预览' : '实时预览与相机测试', group: '参数', target: '.record-layout .wide-aside' })
+  if (!recording.value) {
+    items.push({ title: '开始采集', summary: '安全确认与预检', group: '功能', target: '.record-layout .top-actions' })
   }
   if (session.value && session.value.status !== 'stopped') {
-    items.push({ title: '采集终端', summary: recording.value ? '进度与停止' : '查看日志', group: '功能', icon: 'terminal', target: '[data-layout-id="record-terminal"]' })
+    items.push({ title: '采集终端', summary: recording.value ? '进度与停止' : '查看日志', group: '功能', target: '[data-layout-id="record-terminal"]' })
   }
-  items.push({ title: '相机画面', summary: recording.value ? '采集进程预览' : '实时预览与相机测试', group: '功能', icon: 'monitor', target: '.record-layout .wide-aside' })
   return items
 })
 const section = ref('采集参数')
-watch(section, value => {
-  if (!subCollapsed.value && value !== '开始采集') confirmed.value = false
+const showConfirmation = computed(() => !recording.value && (subCollapsed.value || section.value === '开始采集'))
+const showParameters = computed(() => !recording.value && (subCollapsed.value || !['相机画面', '采集终端'].includes(section.value)))
+const showPreview = computed(() => recording.value || showConfirmation.value || section.value === '相机画面')
+watch(showConfirmation, visible => {
+  if (!visible) confirmed.value = false
 })
-const showPreview = computed(() => subCollapsed.value || section.value === '相机画面' || recording.value)
 watch(() => session.value?.status, status => {
   if (status === 'running' || status === 'failed' || status === 'completed') section.value = '采集终端'
   else if (status === 'stopped') section.value = '采集参数'
@@ -363,25 +362,33 @@ watch(() => session.value?.status, status => {
     description="连接真实机械臂和遥操作设备，采集带任务指令的演示数据。"
   >
     <template #actions>
-      <RouterLink to="/inspect" class="btn ghost">导入已有数据集</RouterLink>
+      <template v-if="!recording">
+        <span v-if="loading || dirty" class="tag" data-kind="shared">{{ loading ? '正在读取…' : '有未保存的修改' }}</span>
+        <button class="btn" type="button" :disabled="locked || !settings" @click="save">
+          {{ saving ? '保存中…' : '保存参数' }}
+        </button>
+        <button class="btn" type="button" :disabled="locked" @click="check">校验配置</button>
+        <button v-if="showConfirmation" class="btn primary" type="button"
+          :disabled="locked || !confirmed" @click="start">
+          {{ checking ? '正在预检…' : busy ? '正在提交…' : '开始采集' }}
+        </button>
+      </template>
     </template>
   </PageHeader>
+  <p v-if="message" class="form-message" role="status">{{ message }}</p>
 
-  <div class="wide-layout record-layout">
-    <div class="record-main" :class="{ failed: session?.status === 'failed' }">
-    <FoldPanel v-show="subCollapsed || !['相机画面', '采集终端'].includes(section)" v-panel-size data-layout-id="record-parameters" class="parameters" :title="subCollapsed ? '采集参数' : section === '开始采集' ? '采集确认' : section"
-      :summary="recording || loading ? '' : recordSummary" :open="!folded" @update:open="setParametersOpen">
-      <template #actions>
-        <span v-if="!recording && (loading || dirty)" class="tag" data-kind="shared">{{ loading ? '正在读取…' : '有未保存的修改' }}</span>
-      </template>
+  <div class="wide-layout record-layout" :class="{ 'record-live': recording }">
+    <div v-show="showParameters || recording || section === '采集终端'" class="record-main" :class="{ failed: session?.status === 'failed' }">
+    <PageSection v-show="showParameters" v-panel-size data-layout-id="record-parameters" class="parameters"
+      :title="subCollapsed ? '采集参数' : section === '开始采集' ? '采集确认' : section">
       <div class="panel-body">
         <div v-if="!recording" class="top-actions">
-          <p v-if="!subCollapsed && section === '开始采集'" class="note">{{ recordSummary }} · {{ values['task.instruction'] }}</p>
+          <p v-if="!subCollapsed && showConfirmation" class="note">{{ recordSummary }} · {{ values['task.instruction'] }}</p>
           <p v-if="session?.status === 'stopped'" class="note" role="status">
             采集已停止，请现场确认从臂失能状态。
             <RouterLink :to="{ path: '/jobs', query: { id: session.id } }">查看运行记录</RouterLink>
           </p>
-          <div v-show="subCollapsed || section === '开始采集'" class="safety-line">
+          <div v-show="showConfirmation" class="safety-line">
             <label class="check-row">
               <input v-model="confirmed" type="checkbox" :disabled="locked" />
               <span>我已确认急停可用、工作区无人，并准备好随时停止采集。</span>
@@ -394,22 +401,6 @@ watch(() => session.value?.status, status => {
               <span>{{ item.message }}</span>
             </li>
           </ul>
-
-          <div class="form-actions">
-            <span class="form-message" role="status">{{ message }}</span>
-            <button class="btn" type="button" :disabled="locked || !settings" @click="save">
-              {{ saving ? '保存中…' : '保存参数' }}
-            </button>
-            <button class="btn" type="button" :disabled="locked" @click="check">校验配置</button>
-            <button
-              v-show="subCollapsed || section === '开始采集'" class="btn primary"
-              type="button"
-              :disabled="locked || !confirmed"
-              @click="start"
-            >
-              {{ checking ? '正在预检…' : busy ? '正在提交…' : '开始采集' }}
-            </button>
-          </div>
         </div>
 
         <p v-if="!getByPath(studio.config, 'robot.type')" class="error-text robot-warning">
@@ -474,17 +465,26 @@ watch(() => session.value?.status, status => {
         </div>
 
         <ConfigForm v-show="subCollapsed || section === '采集时序'" class="record-timing" :fields="timingFields" :values="values" :disabled="locked" />
-        <details v-show="subCollapsed || section === '采集备注'" class="optional-fields record-notes">
-          <summary>采集备注（选填）</summary>
+        <section v-show="subCollapsed || section === '采集备注'" class="optional-fields record-notes">
+          <h3 v-if="subCollapsed" class="panel-title">采集备注（选填）</h3>
           <ConfigForm :fields="metadataFields" :values="values" :disabled="locked" />
-        </details>
-        <details v-if="savedDevices.length" v-show="subCollapsed || section === '设备覆盖项'" class="optional-fields record-devices" open>
-          <summary>已保存的设备覆盖项</summary>
+        </section>
+        <section v-if="savedDevices.length" v-show="subCollapsed || section === '设备覆盖项'" class="optional-fields record-devices">
+          <h3 v-if="subCollapsed" class="panel-title">已保存的设备覆盖项</h3>
           <ConfigForm :fields="savedDevices" :values="values" :disabled="locked" />
-        </details>
+        </section>
       </div>
-    </FoldPanel>
+    </PageSection>
 
+    <section v-if="showConfirmation && !subCollapsed" class="panel">
+      <header class="panel-head">
+        <span class="panel-title">采集终端</span>
+        <span class="tag" data-kind="shared">{{ checking ? '正在预检' : '待启动' }}</span>
+      </header>
+      <div class="panel-body">
+        <p class="note">开始采集后，这里会显示轨迹进度、控制按钮和运行日志。</p>
+      </div>
+    </section>
     <RecordSession v-show="subCollapsed || recording || section === '采集终端'"
       v-if="session && session.status !== 'stopped'" :key="session.id" :job="session"
       @closing="closing = true" @end="finish" @cameras="cameras = $event"
@@ -532,47 +532,31 @@ watch(() => session.value?.status, status => {
 <style scoped>
 .record-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .record-main.failed > .parameters { order: 1; }
-.parameters:not(.is-collapsed) { container: parameters / inline-size; }
+.record-live :deep([data-layout-id="record-terminal"]) {
+  min-height: fit-content;
+  height: auto !important;
+}
+.parameters { container: parameters / inline-size; }
 .parameters :deep(.field) { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .parameters :deep(.field-label) { flex-wrap: wrap; }
 .parameters :deep(input), .parameters :deep(select), .parameters :deep(textarea) { min-width: 0; }
 .parameters :deep(.check-row input) { min-height: 0; flex: none; }
-.form-message { flex: 1 0 100%; overflow-wrap: anywhere; }
-.form-message:empty { display: none; }
-.form-actions .btn { flex: 1 1 auto; padding-inline: 10px; }
+.form-message { margin-bottom: 12px; overflow-wrap: anywhere; }
 .wide-aside { overflow-wrap: anywhere; }
 @container parameters (max-width: 540px) {
   .parameters :deep(.form-grid) { grid-template-columns: minmax(0, 1fr); }
   .panel-body { padding: 15px; }
 }
-@container parameters (max-width: 315px) {
-  .form-actions .primary { flex-basis: 100%; }
-}
-@media (min-width: 1081px) {
-  .record-layout:has(.parameters.is-collapsed):not(:has(.record-main > :nth-child(2))) { grid-template-columns: max-content minmax(0, 1fr); }
+@container main (min-width: 741px) {
   .record-layout { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1fr); }
+  /* 运行中重新打开子栏也要同时保留停止操作和录制画面。 */
+  .sub-open .content > .record-layout.record-live {
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1fr) !important;
+  }
 }
-
-.top-actions {
-  margin-bottom: 18px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--line);
-}
-
-.top-actions .safety-line {
-  margin-top: 0;
-}
-
-.top-actions .form-actions {
-  flex-wrap: wrap;
-  margin-top: 14px;
-  padding-top: 0;
-  border-top: 0;
-}
-
-.optional-fields { margin-top: 16px; border-top: 1px solid var(--line); }
-.optional-fields summary { cursor: pointer; padding-top: 14px; font-size: 13px; color: var(--ink-soft); }
-.optional-fields[open] summary { margin-bottom: 14px; }
+.top-actions { overflow-wrap: anywhere; }
+.top-actions .safety-line { margin-top: 8px; }
+.optional-fields .panel-title { margin: 18px 0 12px; }
 .primary-grid {
   margin-bottom: 22px;
   padding-bottom: 20px;

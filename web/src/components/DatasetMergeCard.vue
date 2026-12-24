@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { errorMessage } from '../lib/format'
-import FoldPanel from './FoldPanel.vue'
+import PageSection from './PageSection.vue'
 import RecordHistoryInput from './RecordHistoryInput.vue'
 
 interface MergeReport {
@@ -18,7 +18,6 @@ interface MergeReport {
 const props = defineProps<{ paths: string[]; disabled: boolean }>()
 const emit = defineEmits<{ merged: [path: string] }>()
 const merging = defineModel<boolean>('merging', { required: true })
-const open = ref(true)
 const first = ref('')
 const second = ref('')
 const output = ref('')
@@ -78,8 +77,7 @@ async function merge() {
 </script>
 
 <template>
-  <FoldPanel v-panel-size data-layout-id="dataset-merge" title="合并数据集" v-model:open="open"
-    :summary="merging ? '合并中…' : saved ? '已保存' : report ? '检查通过' : ''">
+  <PageSection v-panel-size data-layout-id="dataset-merge" title="合并数据集">
     <div class="panel-body">
       <p class="note">按 A、B 顺序合并轨迹，另存为新数据集。两份原数据保持不变。</p>
       <div class="sources">
@@ -115,7 +113,7 @@ async function merge() {
         </button>
       </div>
     </div>
-  </FoldPanel>
+  </PageSection>
 </template>
 
 <style scoped>

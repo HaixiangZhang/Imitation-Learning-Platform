@@ -11,8 +11,6 @@ import AppIcon from '../components/AppIcon.vue'
 import DeleteButton from '../components/DeleteButton.vue'
 import JobDetail from '../components/JobDetail.vue'
 import JobList from '../components/JobList.vue'
-import SubNav from '../components/SubNav.vue'
-import { subCollapsed } from '../lib/subnav'
 import PageHeader from '../components/PageHeader.vue'
 import { useToast } from '../composables/useToast'
 import { errorMessage } from '../lib/format'
@@ -265,10 +263,6 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <SubNav :width="360" :items="[
-    { title: '任务筛选', summary: '类型、状态与策略', group: '参数', icon: 'config', target: '.jobs-side' },
-    { title: '运行详情', summary: '日志、结果与输出文件', group: '功能', icon: 'terminal', target: '.jobs-main, .jobs-empty' },
-  ]" />
   <PageHeader
     title="运行记录"
     description="查看真实进程状态、控制台输出、训练指标和产物路径。"
@@ -281,41 +275,39 @@ onUnmounted(() => {
     </template>
   </PageHeader>
 
-  <div class="jobs-layout" :class="{ docked: !subCollapsed }">
-    <Teleport defer to="#subnav-body" :disabled="subCollapsed">
-      <section v-panel-size data-layout-id="side" class="panel jobs-side">
-        <header class="panel-head">
-          <span class="panel-title">任务</span>
-          <span class="mono muted">{{ page.total }}</span>
-        </header>
-        <div class="panel-body tight">
-          <JobList
-            :jobs="jobs"
-            :selected-id="selectedId"
-            :total="page.total"
-            :page="pageNumber"
-            :pages="pageCount"
-            :filters="filters"
-            :policies="studio.policies"
-            :checked="checkedIds"
-            @select="selectJob"
-            @update:filters="applyFilters"
-            @update:page="goPage"
-            @toggle="toggleChecked"
-            @toggle-all="toggleAll"
-          >
-            <template #toolbar>
-              <DeleteButton
-                class="delete-jobs"
-                :label="`删除选中的 ${checkedIds.length} 条运行记录`"
-                :message="`永久删除选中的 ${checkedIds.length} 条运行记录及其作业目录？此操作无法撤销。`"
-                :disabled="!checkedIds.length || deleting" @confirm="confirmDelete"
-              />
-            </template>
-          </JobList>
-        </div>
-      </section>
-    </Teleport>
+  <div class="jobs-layout">
+    <section v-panel-size data-layout-id="side" class="panel jobs-side">
+      <header class="panel-head">
+        <span class="panel-title">任务</span>
+        <span class="mono muted">{{ page.total }}</span>
+      </header>
+      <div class="panel-body tight">
+        <JobList
+          :jobs="jobs"
+          :selected-id="selectedId"
+          :total="page.total"
+          :page="pageNumber"
+          :pages="pageCount"
+          :filters="filters"
+          :policies="studio.policies"
+          :checked="checkedIds"
+          @select="selectJob"
+          @update:filters="applyFilters"
+          @update:page="goPage"
+          @toggle="toggleChecked"
+          @toggle-all="toggleAll"
+        >
+          <template #toolbar>
+            <DeleteButton
+              class="delete-jobs"
+              :label="`删除选中的 ${checkedIds.length} 条运行记录`"
+              :message="`永久删除选中的 ${checkedIds.length} 条运行记录及其作业目录？此操作无法撤销。`"
+              :disabled="!checkedIds.length || deleting" @confirm="confirmDelete"
+            />
+          </template>
+        </JobList>
+      </div>
+    </section>
 
     <section v-if="detail" class="jobs-main">
       <JobDetail
@@ -339,17 +331,17 @@ onUnmounted(() => {
 <style scoped>
 .jobs-layout {
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-columns: clamp(320px, 32%, 460px) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
 
 .jobs-side {
   position: sticky;
-  top: 88px;
+  top: 16px;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 112px);
+  max-height: calc(100dvh - 32px);
 }
 
 .jobs-side .panel-body {
@@ -371,7 +363,7 @@ onUnmounted(() => {
   place-items: center;
 }
 
-@media (max-width: 820px) {
+@container main (max-width: 740px) {
   .jobs-layout {
     grid-template-columns: 1fr;
   }
@@ -380,20 +372,5 @@ onUnmounted(() => {
     position: static;
     max-height: none;
   }
-}
-
-.jobs-layout.docked {
-  grid-template-columns: minmax(0, 1fr) !important;
-}
-
-.jobs-layout.docked > :deep(.column-grip) {
-  display: none;
-}
-
-#subnav-body .jobs-side {
-  position: static;
-  max-width: 100%;
-  max-height: none;
-  resize: none;
 }
 </style>

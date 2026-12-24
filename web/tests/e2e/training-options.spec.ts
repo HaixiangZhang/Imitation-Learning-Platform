@@ -25,7 +25,7 @@ test.beforeEach(async ({ page }) => {
 
 async function openSection(page: Page, title: string) {
   await page.getByRole('link', { name: '定位' + title, exact: true }).click()
-  await expect(page.locator('.train-layout .panel:visible')).toHaveCount(1)
+  await expect(page.locator('.train-layout .panel:visible')).toHaveCount(title === '训练调参' ? 2 : 1)
   await expect(page.getByRole('button', { name: '校验配置' })).toBeVisible()
   await expect(page.getByRole('button', { name: '开始训练' })).toBeVisible()
 }

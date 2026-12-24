@@ -24,14 +24,15 @@ async function collapseBoth(page: Page) {
   await expect(page.locator('.dual-focus')).toBeVisible()
 }
 
-test('检查页子栏重新展开合并卡并保留草稿', async ({ page }) => {
+test('检查页切换合并工具后保留草稿', async ({ page }) => {
   await page.goto('/inspect')
   const merge = page.getByRole('link', { name: '定位合并数据集' })
   await merge.press('Enter')
   const input = page.locator('#merge-first')
   await input.fill('data/a')
-  await page.getByRole('button', { name: '收起合并数据集' }).click()
+  await expect(page.getByRole('button', { name: '收起合并数据集' })).toHaveCount(0)
   await page.getByRole('link', { name: '定位质量报告' }).click()
+  await expect(input).toBeHidden()
   await expect(page.locator('[data-layout-id=quality]')).toBeInViewport()
   await merge.click()
   await expect(input).toBeVisible()
@@ -41,10 +42,19 @@ test('检查页子栏重新展开合并卡并保留草稿', async ({ page }) => 
 test('训练页双栏将调参置于数据集下方，恢复后仍可调宽', async ({ page }) => {
   await page.goto('/train')
   await page.getByRole('link', { name: '定位训练调参' }).click()
-  await page.getByRole('button', { name: '收起训练调参' }).click()
-  await page.getByRole('link', { name: '定位训练调参' }).click()
+  await expect(page.getByRole('button', { name: '收起训练调参' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '定位训练参数建议' })).toHaveCount(0)
   const tuning = page.locator('[data-layout-id=tuning]')
-  await expect(tuning.locator('.fold-content')).toBeVisible()
+  const advice = page.locator('[data-layout-id=config]')
+  await expect(tuning.locator('.panel-body')).toBeVisible()
+  await expect(advice).toBeVisible()
+  const before = (await tuning.boundingBox())!
+  const alongside = (await advice.boundingBox())!
+  expect(alongside.y).toBeCloseTo(before.y)
+  expect(alongside.x).toBeGreaterThan(before.x)
+  const divider = page.getByRole('separator', { name: '调整调参与建议栏宽度' })
+  await divider.press('ArrowRight')
+  expect((await tuning.boundingBox())!.width).toBe(Math.round(before.width + 16))
   await collapseBoth(page)
   const left = (await page.locator('[data-layout-id=parameters]').boundingBox())!
   const below = (await tuning.boundingBox())!
@@ -52,14 +62,14 @@ test('训练页双栏将调参置于数据集下方，恢复后仍可调宽', as
   expect(below.x).toBeCloseTo(left.x)
   expect(below.y).toBeGreaterThan(left.y)
   expect(right.x).toBeGreaterThan(left.x)
-  const grip = page.getByRole('separator', { name: '调整调参与建议栏宽度' })
-  await expect(grip).toBeHidden()
+  await expect(divider).toBeHidden()
   await page.getByRole('button', { name: '展开侧边栏' }).click()
-  await expect(grip).toBeVisible()
+  await expect(divider).toBeVisible()
   await page.getByRole('button', { name: '展开子侧边栏' }).click()
   await expect(tuning).toBeVisible()
-  await expect(page.locator('[data-layout-id=config]')).toBeHidden()
-  await expect(grip).toBeHidden()
+  await expect(advice).toBeVisible()
+  await expect(divider).toBeVisible()
+  expect((await tuning.boundingBox())!.width).toBe(Math.round(before.width + 16))
 })
 
 test('实验评估双栏左侧输入右侧曲线，切换后保留草稿', async ({ page }) => {

@@ -56,6 +56,10 @@ test('预览关闭时降低探测频率，隐藏时暂停，重新可见时读�
   await page.getByRole('link', { name: '定位相机画面', exact: true }).click()
   const stream = page.locator('.stream-footer')
   await expect(stream).toContainText('1 帧')
+  await page.getByLabel('定位开始采集').click()
+  await expect(page.locator('.stream')).toHaveCount(1)
+  await expect(stream).toBeVisible()
+  expect(count).toBe(1)
   await page.clock.fastForward(8000)
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })

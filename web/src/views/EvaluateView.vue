@@ -2,13 +2,12 @@
 import { subCollapsed } from '../lib/subnav'
 import { ref } from 'vue'
 
-import FoldPanel from '../components/FoldPanel.vue'
+import PageSection from '../components/PageSection.vue'
 import SubNav from '../components/SubNav.vue'
 import PageHeader from '../components/PageHeader.vue'
 import TrainingCurve from '../components/TrainingCurve.vue'
 import { useExperiment } from '../composables/useExperiment'
 
-const parametersOpen = ref(true)
 const trials = ref('')
 const { busy, message, launch } = useExperiment('evaluate')
 
@@ -24,9 +23,8 @@ const section = ref('训练结果')
 
 <template>
   <SubNav v-model:section="section" :items="[
-    { group: '参数', title: '评估输入', icon: 'config', target: '[data-layout-id=input]', summary: busy ? '正在提交' : '试验结果 JSON' },
-    { group: '参数', title: '输入格式', icon: 'terminal', target: '[data-layout-id=format]', summary: '查看数据示例' },
-    { group: '功能', title: '训练结果', icon: 'evaluate', target: '[data-layout-id=training-curve]', summary: '任务指标与训练曲线' },
+    { group: '参数', title: '评估输入', target: '[data-layout-id=input]', summary: busy ? '正在提交' : '试验结果 JSON 与格式示例' },
+    { group: '功能', title: '训练结果', target: '[data-layout-id=training-curve]', summary: '任务指标与训练曲线' },
   ]" />
   <PageHeader
     title="实验评估"
@@ -39,7 +37,7 @@ const section = ref('训练结果')
 
   <div class="experiment-layout evaluation-layout">
     <TrainingCurve v-show="subCollapsed || section === '训练结果'" />
-    <FoldPanel v-show="subCollapsed || section === '评估输入'" v-panel-size data-layout-id="input" title="评估输入" v-model:open="parametersOpen">
+    <PageSection v-show="subCollapsed || section === '评估输入'" v-panel-size data-layout-id="input" title="评估输入">
       <div class="panel-body">
         <label class="field wide">
           <span class="field-label">试验结果 JSON 路径</span>
@@ -61,9 +59,9 @@ const section = ref('训练结果')
           </button>
         </div>
       </div>
-    </FoldPanel>
+    </PageSection>
 
-    <aside v-show="subCollapsed || section === '输入格式'" class="experiment-aside">
+    <aside v-show="subCollapsed || section === '评估输入'" class="experiment-aside">
       <section v-panel-size data-layout-id="format" class="panel">
         <header class="panel-head"><span class="panel-title">输入格式</span></header>
         <div class="panel-body">

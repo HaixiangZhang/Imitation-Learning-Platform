@@ -29,8 +29,9 @@ test.beforeEach(async ({ page }) => {
   })
 })
 
-async function collapseBoth(page: Page, layout: string) {
-  await page.getByRole('button', { name: '收起子侧边栏' }).click()
+async function collapseMain(page: Page, layout: string) {
+  if (layout === '.dashboard-grid') await page.getByRole('button', { name: '收起子侧边栏' }).click()
+  else await expect(page.locator('.sub-sidebar')).toHaveCount(0)
   await page.getByRole('button', { name: '收起侧边栏', exact: true }).click()
   await expect.poll(() => page.locator(layout).evaluate(el =>
     getComputedStyle(el).gridTemplateColumns.split(' ').length,
@@ -42,34 +43,49 @@ test('工作台定位产物后收起双栏，最近运行与产物并列', async
   await page.getByRole('link', { name: '定位产物' }).click()
   await expect(page.locator('[data-layout-id="outputs"]')).toBeFocused()
   await expect(page.locator('[data-layout-id="outputs"]')).toBeInViewport()
-  await collapseBoth(page, '.dashboard-grid')
+  await collapseMain(page, '.dashboard-grid')
 })
 
-test('运行记录收放子栏时保留勾选、任务详情和深链接', async ({ page }) => {
+test('运行记录收放主栏时保留勾选、任务详情和深链接', async ({ page }) => {
   await page.goto('/jobs?id=run-a')
   await expect(page.locator('.detail-meta')).toContainText('run-a')
-  await page.locator('#subnav-body').getByTitle('选择 run-a').check()
-  await collapseBoth(page, '.jobs-layout')
+  await page.locator('.content').getByTitle('选择 run-a').check()
+  await collapseMain(page, '.jobs-layout')
   await expect(page.locator('.jobs-layout').getByTitle('选择 run-a')).toBeChecked()
-  await page.getByRole('button', { name: '展开子侧边栏' }).click()
-  await expect(page.locator('#subnav-body').getByTitle('选择 run-a')).toBeChecked()
+  await page.getByRole('button', { name: '展开侧边栏' }).click()
+  await expect(page.locator('.content').getByTitle('选择 run-a')).toBeChecked()
   await expect(page.locator('.detail-meta')).toContainText('run-a')
   await expect(page).toHaveURL(/\/jobs\?id=run-a$/)
 })
 
-test('配置中心移动参数树时保留筛选和编辑草稿', async ({ page }) => {
+test('配置中心收放主栏时保留筛选和编辑草稿', async ({ page }) => {
   await page.goto('/config')
   const placeholder = '搜索参数路径、文件名或值'
-  await page.locator('#subnav-body').getByPlaceholder(placeholder).fill('steps')
+  await page.locator('.content').getByPlaceholder(placeholder).fill('steps')
   const editor = page.locator('.cm-content')
   await editor.click()
   await page.keyboard.press('Control+End')
   await page.keyboard.type('# draft')
   await expect(page.locator('.status-dirty')).toContainText('1 个文件未保存')
-  await collapseBoth(page, '.config-layout')
+  await collapseMain(page, '.config-layout')
   await expect(page.locator('.config-layout').getByPlaceholder(placeholder)).toHaveValue('steps')
-  await page.getByRole('button', { name: '展开子侧边栏' }).click()
-  await expect(page.locator('#subnav-body').getByPlaceholder(placeholder)).toHaveValue('steps')
+  await page.getByRole('button', { name: '展开侧边栏' }).click()
+  await expect(page.locator('.content').getByPlaceholder(placeholder)).toHaveValue('steps')
   await expect(editor).toContainText('# draft')
   await expect(page.locator('.status-dirty')).toContainText('1 个文件未保存')
+})
+
+test('从管理页返回实验页时恢复子导航，小屏管理页单列显示', async ({ page }) => {
+  await page.goto('/jobs?id=run-a')
+  await expect(page.locator('.detail-meta')).toContainText('run-a')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(() => page.locator('.jobs-layout').evaluate(el =>
+    getComputedStyle(el).gridTemplateColumns.split(' ').length,
+  )).toBe(1)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.getByRole('link', { name: '工作台', exact: true }).click()
+  await expect(page.getByLabel('定位最近运行')).toBeVisible()
+  await page.getByRole('link', { name: '配置中心', exact: true }).click()
+  await expect(page.locator('.config-layout')).toBeVisible()
+  await expect(page.locator('.sub-sidebar')).toHaveCount(0)
 })
