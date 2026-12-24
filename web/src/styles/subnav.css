@@ -164,7 +164,7 @@
   grid-template-columns: minmax(0, 1fr) !important;
 }
 .sub-open .content .column-grip { display: none; }
-.app-shell .content .panel:not(.setup-link) {
+.app-shell .content .panel {
   box-shadow: none;
   border: none;
   border-radius: 0;

@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import type { SubNavItem } from '../lib/subnav'
 
 const props = defineProps<{ items: SubNavItem[] }>()
 const route = useRoute()
+const router = useRouter()
 const selected = defineModel<string>('section', { default: '' })
 const groups = ['参数', '功能', '工具'] as const
 const active = computed(() => props.items.find(item => item.active)
   ?? props.items.find(item => item.title === selected.value) ?? props.items[0])
 
 async function locate(item: SubNavItem) {
-  await item.action?.()
+  // 离开子路由可能被未保存文档或遥操作安全检查阻止。
+  if (item.to && item.to !== route.path && await router.push(item.to)) return
   selected.value = item.title
   await nextTick()
   const target = item.target ? document.querySelector<HTMLElement>(item.target) : null
@@ -34,7 +36,7 @@ async function locate(item: SubNavItem) {
         <div v-if="items.some(item => item.group === group)" class="sub-group">
           <div class="sub-label">{{ group }}</div>
           <a v-for="item in items.filter(entry => entry.group === group)" :key="item.title"
-            class="sub-link" :href="route.fullPath" :aria-label="'定位' + item.title"
+            class="sub-link" :href="item.to || route.fullPath" :aria-label="'定位' + item.title"
             :aria-current="item === active ? 'location' : undefined" @click.prevent="locate(item)">
             <span class="sub-text"><b>{{ item.title }}</b><small>{{ item.summary }}</small></span>
           </a>

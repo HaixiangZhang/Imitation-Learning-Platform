@@ -150,7 +150,7 @@ test('纯白工作区与灰色侧栏分离，桌面与窄屏都能收起文字�
     await page.setViewportSize({ width, height: 800 })
     await page.getByRole('button', { name: '收起侧边栏' }).click()
     await expect(nav).toBeVisible()
-    await expect(nav.getByRole('link')).toHaveCount(9)
+    await expect(nav.getByRole('link')).toHaveCount(8)
     await expect(nav.locator('.nav-item span').first()).toBeHidden()
     await expect(nav.locator('.nav-icon').first()).toBeVisible()
     await page.getByRole('button', { name: '展开侧边栏' }).click()

@@ -22,7 +22,7 @@ function toggle() {
 <template>
   <aside class="sub-sidebar" :class="{ closed: subCollapsed }" :style="{ '--sub-width': width + 'px' }" aria-label="子侧边栏">
     <div class="sub-heading">
-      <strong v-if="!subCollapsed">{{ route.meta.title }}</strong>
+      <strong v-if="!subCollapsed">{{ route.matched[0]?.meta.title }}</strong>
       <button type="button" class="icon-btn" :title="label" :aria-label="label"
         :aria-expanded="!subCollapsed" aria-controls="sub-content" @click="toggle">
         <AppIcon name="chevron" :size="18" />

@@ -34,6 +34,7 @@ async function mockTraining(page: Page) {
       '/models/recommend': { summary: policy + ' 硬件估算', values: { 'train.batch_size': 2, 'train.lr': 0.00005 },
         reasons: ['显存余量'], warnings: ['建议先试跑'] },
       '/models/dependency': { path: body?.dependency, backup: 'var/backups' },
+      '/terminal': { terminal: 'mock' },
       '/command': { display: JSON.stringify(body?.overrides) }, '/validate': config,
     }
     return route.fulfill({ json: data[path] ?? {} })
@@ -257,19 +258,22 @@ test('切换训练子页后保留草稿，显存清理须确认', async ({ page 
   expect(sent).toBe(1)
 })
 
-test('命令行右上角复制编辑稿，恢复后显示最新表单参数', async ({ page }) => {
-  await mockTraining(page)
+test('调参页保留命令草稿，复制使用编辑稿，终端使用表单参数', async ({ page }) => {
+  const calls = await mockTraining(page)
   await page.context().grantPermissions(['clipboard-write', 'clipboard-read'])
   await page.goto('/train')
   await page.locator('.policy-select select').selectOption('bc')
-  await page.getByRole('link', { name: '定位命令行' }).click()
+  await page.getByRole('link', { name: '定位训练调参' }).click()
   const editor = page.getByRole('textbox', { name: '训练命令' })
   await expect(editor).toHaveValue(/50000/)
   const text = 'ilbench train policy=bc train.steps=22\n# 临时实验'
   await editor.fill(text)
-  await page.getByRole('link', { name: '定位训练调参' }).click()
   await page.getByLabel(/训练步数/).fill('4321')
-  await page.getByRole('link', { name: '定位命令行' }).click()
+  await page.getByRole('link', { name: '定位数据集与底模' }).click()
+  await expect(editor).toBeHidden()
+  await page.getByRole('combobox', { name: '数据集 repo_id' }).fill('local/demo')
+  await page.getByRole('link', { name: '定位训练调参' }).click()
+  await expect(editor).toHaveValue(text)
   const card = page.locator('[data-layout-id="command"]')
   for (const name of ['复制', '打开终端', '关闭浏览器', '关闭高显存进程', '恢复表单命令']) {
     await expect(card.locator('header').getByRole('button', { name, exact: true })).toBeVisible()
@@ -286,6 +290,11 @@ test('命令行右上角复制编辑稿，恢复后显示最新表单参数', as
   await expect(editor).toHaveValue(text)
   await card.locator('header').getByRole('button', { name: '复制' }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text)
+  await card.getByRole('button', { name: '打开终端' }).click()
+  await expect.poll(() => calls.find(c => c.path === '/terminal')?.body).toMatchObject({
+    action: 'train', policy: 'bc', overrides: { 'train.steps': 4321, 'dataset.repo_id': 'local/demo' },
+  })
+  expect(JSON.stringify(calls.find(c => c.path === '/terminal')?.body)).not.toContain('临时实验')
   await reset.click()
   await expect(editor).toHaveValue(/4321/)
 })
@@ -305,13 +314,13 @@ test('切换训练数据集时只采用当前路径对应的划分', async ({ pa
   await page.getByRole('option', { name: 'data/old' }).click()
   await expect(command).toHaveValue(/0\.61/)
   await page.getByRole('button', { name: '展开子侧边栏' }).click()
-  await page.getByRole('link', { name: '定位命令行' }).click()
+  await page.getByRole('link', { name: '定位训练调参' }).click()
   await expect(root).toBeHidden()
   await page.getByRole('link', { name: '定位数据集与底模' }).click()
   await expect(root).toHaveValue('data/old')
   await root.click()
   await page.getByRole('option', { name: 'data/new' }).click()
-  await page.getByRole('link', { name: '定位命令行' }).click()
+  await page.getByRole('link', { name: '定位训练调参' }).click()
   await expect(command).toHaveValue(/data\/new/)
   await expect(command).not.toHaveValue(/0\.61|0\.19/)
 })

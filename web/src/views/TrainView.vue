@@ -368,10 +368,9 @@ function closeBrowser() {
 <template>
   <SubNav v-model:section="section" :items="[
     { group: '参数', title: '数据集与底模', target: '[data-layout-id=parameters]', summary: datasetSummary(values['dataset.repo_id']) || '数据来源与底模路径' },
-    { group: '参数', title: '训练调参', target: '[data-layout-id=tuning]', summary: tuningSummary || '步数、批量与参数建议' },
+    { group: '参数', title: '训练调参', target: '[data-layout-id=tuning]', summary: draftCommand !== undefined ? '命令已手动编辑' : tuningSummary || '参数建议与命令行' },
     { group: '功能', title: '续训', target: '[data-layout-id=resume]', summary: resumePath ? '已选择恢复权重' : '从检查点继续训练' },
     { group: '功能', title: '蒸馏', target: '[data-layout-id=distill]', summary: teacher ? '已设置教师权重' : 'BC 教师与学生' },
-    { group: '功能', title: '命令行', target: '[data-layout-id=command]', summary: draftCommand === undefined ? '预览与复制命令' : '已手动编辑' },
   ]" />
   <PageHeader
     title="模型训练"
@@ -412,7 +411,7 @@ function closeBrowser() {
 
     <div v-show="subCollapsed || section !== '数据集与底模'" ref="workspace" class="train-workspace" :class="{ 'single-pane': !visible('训练调参') }"
       :style="{ '--tuning-width': tuningWidth ? tuningWidth + 'px' : undefined }">
-      <div v-show="visible('训练调参', '续训', '蒸馏')" class="training-options">
+      <div class="training-options">
         <PageSection v-show="visible('训练调参')" v-panel-size data-layout-id="tuning" title="训练调参">
           <div class="panel-body">
             <div class="training-fields">
@@ -473,8 +472,8 @@ function closeBrowser() {
       </div>
       <ColumnGrip v-if="visible('训练调参')" label="调整调参与建议栏宽度" :width="currentWidth"
         :resize="resizeTuning" @reset="resizeTuning()" />
-      <div v-show="visible('训练调参', '命令行')" class="wide-aside">
-        <PageSection v-show="visible('训练调参')" v-panel-size data-layout-id="config" title="训练参数建议">
+      <div v-show="visible('训练调参')" class="wide-aside">
+        <PageSection v-panel-size data-layout-id="config" title="训练参数建议">
           <template #actions>
             <button class="btn ghost" type="button" :disabled="locked || resuming" @click="adviceVersion++">重新估算</button>
           </template>
@@ -484,7 +483,7 @@ function closeBrowser() {
           </div>
         </PageSection>
 
-        <section v-show="visible('命令行')" v-panel-size data-layout-id="command" class="panel command-panel">
+        <section v-panel-size data-layout-id="command" class="panel command-panel">
           <header class="panel-head">
             <span class="panel-title">命令行</span>
             <div class="command-tools">

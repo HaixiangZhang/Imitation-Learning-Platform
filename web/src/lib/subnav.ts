@@ -5,7 +5,7 @@ export interface SubNavItem {
   summary: string
   group: '参数' | '功能' | '工具'
   target?: string
-  action?: () => void | Promise<unknown>
+  to?: string
   active?: boolean
 }
 

@@ -1,15 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
-import AppIcon from '../components/AppIcon.vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import ArmReturnControls from '../components/ArmReturnControls.vue'
 import DocReader from '../components/DocReader.vue'
 import PageSection from '../components/PageSection.vue'
 import TeleopSettings from '../components/TeleopSettings.vue'
 import PageHeader from '../components/PageHeader.vue'
-import SubNav from '../components/SubNav.vue'
-import { subCollapsed, type SubNavItem } from '../lib/subnav'
 import { listDocs, readDoc, saveDoc } from '../api/docs'
 import { checkTeleop, startTeleop, stepTeleop } from '../api/teleop'
 import type { DocFile } from '../api/types/docs'
@@ -26,20 +23,15 @@ const studio = useStudio()
 /* ---------- 运行时 / 硬件信息 ---------- */
 
 const route = useRoute()
-const router = useRouter()
 const sections = [
-  { key: 'runtime', label: '环境与硬件', icon: 'monitor', detail: '检查运行环境、绑定解释器和扫描设备。' },
-  { key: 'docs', label: '文档', icon: 'jobs', detail: '阅读与编辑项目文档。' },
-  { key: 'teleop', label: '遥操作', icon: 'config', detail: '先演练再执行。真机会话请先安全停止，再离开此页。' },
-  { key: 'commands', label: '快捷命令', icon: 'terminal', detail: '复制安装、启动与检查命令到终端。' },
+  { key: 'runtime', label: '环境与硬件', detail: '检查运行环境、绑定解释器和扫描设备。' },
+  { key: 'docs', label: '文档', detail: '阅读与编辑项目文档。' },
+  { key: 'teleop', label: '遥操作', detail: '先演练再执行。真机会话请先安全停止，再离开此页。' },
+  { key: 'commands', label: '快捷命令', detail: '复制安装、启动与检查命令到终端。' },
 ]
 const current = computed(() => sections.find(item => item.key === route.query.section))
-const section = computed(() => current.value?.key)
-const showRuntime = computed(() => section.value === 'runtime' || (!section.value && !subCollapsed.value))
-
-function sectionRoute(key: string) {
-  return { path: '/setup', query: section.value === key ? {} : { section: key } }
-}
+const section = computed(() => current.value?.key ?? 'runtime')
+const showRuntime = computed(() => section.value === 'runtime')
 const editing = ref(false)
 
 const runtime = computed(() => studio.runtime)
@@ -518,25 +510,15 @@ onBeforeUnmount(() => {
   detachKeyboard()
 })
 
-const setupItems = computed<SubNavItem[]>(() => {
-  const summaries: Record<string, string> = {
-    runtime: bindingSummary.value,
-    docs: docDirty.value ? '草稿未保存' : docsStatus.value === 'ready' ? docFiles.value.length + ' 份文档' : '阅读与编辑',
-    teleop: teleopActive.value ? '会话中' : '演练与控制',
-    commands: commandCount + ' 条命令',
-  }
-  return sections.map<SubNavItem>(item => ({
-    title: item.label,
-    summary: summaries[item.key],
-    group: item.key === 'runtime' ? '参数' : '功能',
-    active: item.key === (section.value ?? 'runtime'),
-    action: () => router.push({ path: '/setup', query: { section: item.key } }),
-  }))
-})
+const summaries = computed<Record<string, string>>(() => ({
+  runtime: bindingSummary.value,
+  docs: docDirty.value ? '草稿未保存' : docsStatus.value === 'ready' ? docFiles.value.length + ' 份文档' : '阅读与编辑',
+  teleop: teleopActive.value ? '会话中' : '演练与控制',
+  commands: commandCount + ' 条命令',
+}))
 </script>
 
 <template>
-  <SubNav :items="setupItems" />
   <PageHeader title="环境准备" :description="current?.detail || '检查运行环境与硬件，按需阅读文档或进行遥操作。'">
     <template #actions>
       <RouterLink to="/record" class="btn ghost">下一步：数据采集</RouterLink>
@@ -547,17 +529,13 @@ const setupItems = computed<SubNavItem[]>(() => {
     </template>
   </PageHeader>
 
-  <nav v-if="subCollapsed" aria-label="环境准备项目" class="setup-index">
-    <RouterLink v-for="(item, index) in sections" :key="item.key"
-      :to="sectionRoute(item.key)"
-      :aria-expanded="section === item.key" aria-controls="setup-content" :title="item.detail"
-      class="panel setup-link" :aria-label="item.label">
-      <AppIcon :name="item.icon" :size="20" />
-      <span class="setup-label">
-        <span class="panel-title">{{ item.label }}</span>
-        <small>{{ setupItems[index].summary }}</small>
-      </span>
-      <AppIcon name="chevron" class="next" />
+  <nav aria-label="环境准备项目" class="setup-index">
+    <RouterLink v-for="item in sections" :key="item.key"
+      :to="{ path: '/setup', query: { section: item.key } }"
+      :aria-current="section === item.key ? 'location' : undefined"
+      :title="item.detail" class="setup-link" :aria-label="item.label">
+      <span class="panel-title">{{ item.label }}</span>
+      <small>{{ summaries[item.key] }}</small>
     </RouterLink>
   </nav>
 
@@ -977,22 +955,26 @@ const setupItems = computed<SubNavItem[]>(() => {
 .follow-metrics summary { cursor: pointer; }
 .follow-metrics table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
 .follow-metrics th { text-align: right; }
-.setup-index { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
-.dual-focus .setup-index { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.setup-link { resize: none; display: flex; align-items: center; gap: 9px; padding: 14px; min-width: 0; color: var(--ink); text-decoration: none; }
-.setup-label { display: grid; gap: 4px; min-width: 0; }
-.setup-link .icon { color: var(--clay); flex: none; }
-.setup-link small { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
-.setup-link .next { margin-left: auto; transition: transform 160ms ease; }
-.setup-link[aria-expanded="true"] { background: var(--clay-soft); color: var(--clay); }
-.setup-link[aria-expanded="true"] .next { transform: rotate(180deg); }
-.setup-link:hover, .setup-link[aria-expanded="true"] { border-color: var(--accent); }
-@container main (max-width: 830px) {
-  .setup-index { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .setup-link { padding: 10px; gap: 5px; flex-wrap: wrap; }
+.setup-index {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--line);
 }
-@container main (max-width: 380px) {
-  .setup-link > .icon:first-child { display: none; }
+.setup-link {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  color: var(--ink);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  overflow-wrap: anywhere;
+}
+.setup-link small { font-size: 12px; color: var(--muted); }
+.setup-link:hover { background: var(--clay-soft); }
+.setup-link[aria-current] { border-color: var(--clay); color: var(--clay); }
+@container main (max-width: 600px) {
+  .setup-index { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: no-preference) {
   #setup-content > * { animation: reveal 160ms ease-out; }
@@ -1002,14 +984,24 @@ const setupItems = computed<SubNavItem[]>(() => {
 .diagnostics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .diagnostics h2 { margin: 0 0 14px; }
 .diagnostics > .panel-body { min-width: 0; overflow-wrap: anywhere; }
-.diagnostics > .runtime-body { align-content: start; border-left: 1px solid var(--line); }
+.diagnostics > .runtime-body { align-content: start; }
+@container main (min-width: 801px) {
+  .diagnostics { column-gap: 48px; position: relative; }
+  .diagnostics::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 50%;
+    width: 1px;
+    background: var(--line);
+  }
+}
 .diagnostics > .runtime-body h2 { margin: 0; }
 .docs-page { display: grid; grid-template-columns: 230px minmax(0, 1fr); align-items: start; gap: 14px; }
 @container main (max-width: 800px) {
   .diagnostics, .docs-page { grid-template-columns: minmax(0, 1fr); }
-  .diagnostics > .runtime-body { border-left: 0; border-top: 1px solid var(--line); }
+  .diagnostics > .runtime-body { border-top: 1px solid var(--line); }
 }
-.check-log { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-mono); }
+.check-log { margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-mono); }
 .runtime-group, .runtime-body { min-width: 0; }
 .runtime-group .btn { justify-self: start; }
 .doc-toolbar, .doc-toolbar-actions { flex-wrap: wrap; }

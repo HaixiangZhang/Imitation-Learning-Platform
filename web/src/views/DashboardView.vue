@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { subCollapsed } from '../lib/subnav'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
+import { useRoute } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import ExperimentRibbon from '../components/ExperimentRibbon.vue'
 import JobList from '../components/JobList.vue'
@@ -11,6 +12,9 @@ import type { Artifacts } from '../api/types'
 import { actionLabels } from '../lib/format'
 import { useStudio } from '../stores/studio'
 
+const route = useRoute()
+const inSetup = computed(() => route.name === 'setup')
+const section = ref('使用说明')
 const studio = useStudio()
 const artifacts = ref<Artifacts | null>(null)
 const recent = computed(() => studio.jobs.slice(0, 5))
@@ -21,7 +25,7 @@ const activeAction = computed(() => {
 })
 
 watch(() => studio.healthCheckedAt, () => {
-  if (studio.health === 'online' && runningJob.value) void studio.loadJobs()
+  if (!inSetup.value && studio.health === 'online' && runningJob.value) void studio.loadJobs()
 })
 
 const datasetPath = computed(
@@ -60,107 +64,112 @@ async function loadArtifacts() {
   }
 }
 
-onMounted(() => {
+watch(inSetup, active => {
+  if (active) return
+  section.value = '使用说明'
   loadArtifacts()
   studio.loadJobs()
-})
-const section = ref('使用说明')
+}, { immediate: true })
 </script>
 
 <template>
   <SubNav v-model:section="section" :items="[
-    { title: '使用说明', summary: '环境准备与实验步骤', group: '功能', target: '.getting-started' },
-    { title: '最近运行', summary: jobsMeta, group: '功能', target: '[data-layout-id=recent]' },
-    { title: '产物', summary: '数据集、权重与配置', group: '功能', target: '[data-layout-id=outputs]' },
+    { title: '使用说明', summary: '实验步骤与流程', group: '功能', to: '/', target: '.getting-started' },
+    { title: '环境准备', summary: '环境与硬件、文档、遥操作和命令', group: '功能', to: '/setup', active: inSetup },
+    { title: '最近运行', summary: inSetup ? '查看任务与状态' : jobsMeta, group: '功能', to: '/', target: '[data-layout-id=recent]' },
+    { title: '产物', summary: '数据集、权重与配置', group: '功能', to: '/', target: '[data-layout-id=outputs]' },
   ]" />
-  <PageHeader title="工作台" />
+  <RouterView v-if="inSetup" />
+  <template v-else>
+    <PageHeader title="工作台" />
 
-  <section v-show="subCollapsed || section === '使用说明'" class="panel getting-started" aria-labelledby="guide-title">
-    <h2 id="guide-title" class="panel-title">使用说明</h2>
-    <p>
-      首次使用请先前往<RouterLink to="/setup">环境准备</RouterLink>，检查并绑定 Python 环境。
-      如需采集数据或连接真机，再手动扫描并核对设备。
-    </p>
-    <p>点击下方步骤进入对应页面。已有数据集可从检查开始，已有模型可直接进入推理。</p>
-    <ExperimentRibbon :active-action="activeAction" />
-  </section>
-
-  <div v-if="runningJob" class="running-banner">
-    <span class="running-mark"><i class="dot"></i>正在运行</span>
-    <span>{{ actionLabels[runningJob.action] || runningJob.action }} · {{ runningJob.policy }}</span>
-    <RouterLink class="banner-link" :to="{ path: '/jobs', query: { id: runningJob.id } }">
-      查看日志
-      <AppIcon name="arrow" class="icon" />
-    </RouterLink>
-  </div>
-
-  <div v-show="subCollapsed || section !== '使用说明'" class="dashboard-grid">
-    <section v-panel-size v-show="subCollapsed || section === '最近运行'" data-layout-id="recent" class="panel">
-      <header class="panel-head">
-        <span class="panel-title">最近运行</span>
-        <RouterLink to="/jobs" class="quiet-link">全部记录</RouterLink>
-      </header>
-      <div class="panel-body tight panel-scroll">
-        <JobList :jobs="recent" />
-      </div>
+    <section v-show="subCollapsed || section === '使用说明'" class="panel getting-started" aria-labelledby="guide-title">
+      <h2 id="guide-title" class="panel-title">使用说明</h2>
+      <p>
+        首次使用请先前往<RouterLink to="/setup">环境准备</RouterLink>，检查并绑定 Python 环境。
+        如需采集数据或连接真机，再手动扫描并核对设备。
+      </p>
+      <p>点击下方步骤进入对应页面。已有数据集可从检查开始，已有模型可直接进入推理。</p>
+      <ExperimentRibbon :active-action="activeAction" />
     </section>
 
-    <section v-panel-size v-show="subCollapsed || section === '产物'" data-layout-id="outputs" class="panel">
-      <header class="panel-head">
-        <span class="panel-title">产物</span>
-        <span class="muted">本地文件</span>
-      </header>
-      <div class="panel-body tight panel-scroll">
-        <RouterLink to="/inspect" class="artifact-row">
-          <AppIcon name="inspect" class="artifact-icon" />
-          <span class="artifact-main">
-            <span class="artifact-line">
-              <span class="artifact-title">数据集目录</span>
-              <span class="artifact-meta">{{ datasetMeta }}</span>
-            </span>
-            <b class="artifact-path mono">{{ datasetPath }}</b>
-          </span>
-          <AppIcon name="arrow" class="artifact-arrow" />
-        </RouterLink>
+    <div v-if="runningJob" class="running-banner">
+      <span class="running-mark"><i class="dot"></i>正在运行</span>
+      <span>{{ actionLabels[runningJob.action] || runningJob.action }} · {{ runningJob.policy }}</span>
+      <RouterLink class="banner-link" :to="{ path: '/jobs', query: { id: runningJob.id } }">
+        查看日志
+        <AppIcon name="arrow" class="icon" />
+      </RouterLink>
+    </div>
 
-        <RouterLink to="/jobs" class="artifact-row">
-          <AppIcon name="train" class="artifact-icon" />
-          <span class="artifact-main">
-            <span class="artifact-line">
-              <span class="artifact-title">权重目录</span>
-              <span class="artifact-meta">{{ weightsMeta }}</span>
-            </span>
-            <b class="artifact-path mono">{{ weightsPath }}</b>
-          </span>
-          <AppIcon name="arrow" class="artifact-arrow" />
-        </RouterLink>
+    <div v-show="subCollapsed || section !== '使用说明'" class="dashboard-grid">
+      <section v-panel-size v-show="subCollapsed || section === '最近运行'" data-layout-id="recent" class="panel">
+        <header class="panel-head">
+          <span class="panel-title">最近运行</span>
+          <RouterLink to="/jobs" class="quiet-link">全部记录</RouterLink>
+        </header>
+        <div class="panel-body tight panel-scroll">
+          <JobList :jobs="recent" />
+        </div>
+      </section>
 
-        <RouterLink to="/jobs" class="artifact-row">
-          <AppIcon name="jobs" class="artifact-icon" />
-          <span class="artifact-main">
-            <span class="artifact-line">
-              <span class="artifact-title">运行输出</span>
-              <span class="artifact-meta">{{ jobsMeta }}</span>
+      <section v-panel-size v-show="subCollapsed || section === '产物'" data-layout-id="outputs" class="panel">
+        <header class="panel-head">
+          <span class="panel-title">产物</span>
+          <span class="muted">本地文件</span>
+        </header>
+        <div class="panel-body tight panel-scroll">
+          <RouterLink to="/inspect" class="artifact-row">
+            <AppIcon name="inspect" class="artifact-icon" />
+            <span class="artifact-main">
+              <span class="artifact-line">
+                <span class="artifact-title">数据集目录</span>
+                <span class="artifact-meta">{{ datasetMeta }}</span>
+              </span>
+              <b class="artifact-path mono">{{ datasetPath }}</b>
             </span>
-            <b class="artifact-path mono">{{ artifacts?.jobs.path ?? 'var/jobs' }}</b>
-          </span>
-          <AppIcon name="arrow" class="artifact-arrow" />
-        </RouterLink>
+            <AppIcon name="arrow" class="artifact-arrow" />
+          </RouterLink>
 
-        <RouterLink to="/config" class="artifact-row">
-          <AppIcon name="config" class="artifact-icon" />
-          <span class="artifact-main">
-            <span class="artifact-line">
-              <span class="artifact-title">配置目录</span>
-              <span class="artifact-meta">{{ configMeta }}</span>
+          <RouterLink to="/jobs" class="artifact-row">
+            <AppIcon name="train" class="artifact-icon" />
+            <span class="artifact-main">
+              <span class="artifact-line">
+                <span class="artifact-title">权重目录</span>
+                <span class="artifact-meta">{{ weightsMeta }}</span>
+              </span>
+              <b class="artifact-path mono">{{ weightsPath }}</b>
             </span>
-            <b class="artifact-path mono">{{ artifacts?.configs.path ?? 'configs' }}</b>
-          </span>
-          <AppIcon name="arrow" class="artifact-arrow" />
-        </RouterLink>
-      </div>
-    </section>
-  </div>
+            <AppIcon name="arrow" class="artifact-arrow" />
+          </RouterLink>
+
+          <RouterLink to="/jobs" class="artifact-row">
+            <AppIcon name="jobs" class="artifact-icon" />
+            <span class="artifact-main">
+              <span class="artifact-line">
+                <span class="artifact-title">运行输出</span>
+                <span class="artifact-meta">{{ jobsMeta }}</span>
+              </span>
+              <b class="artifact-path mono">{{ artifacts?.jobs.path ?? 'var/jobs' }}</b>
+            </span>
+            <AppIcon name="arrow" class="artifact-arrow" />
+          </RouterLink>
+
+          <RouterLink to="/config" class="artifact-row">
+            <AppIcon name="config" class="artifact-icon" />
+            <span class="artifact-main">
+              <span class="artifact-line">
+                <span class="artifact-title">配置目录</span>
+                <span class="artifact-meta">{{ configMeta }}</span>
+              </span>
+              <b class="artifact-path mono">{{ artifacts?.configs.path ?? 'configs' }}</b>
+            </span>
+            <AppIcon name="arrow" class="artifact-arrow" />
+          </RouterLink>
+        </div>
+      </section>
+    </div>
+  </template>
 </template>
 
 <style scoped>
