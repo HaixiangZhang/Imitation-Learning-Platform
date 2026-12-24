@@ -27,6 +27,7 @@ test('保存侧栏、分栏和卡片后刷新恢复，允许重置', async ({ pa
     return route.fulfill({ json: stored })
   })
   await page.goto('/inspect')
+  await page.getByRole('button', { name: '收起子侧边栏' }).click()
   const side = page.getByRole('separator', { name: '调整侧边栏宽度' })
   const panel = page.locator('[data-layout-id="source"]')
   await page.getByRole('separator', { name: '调整左右栏宽度' }).press('ArrowRight')
@@ -41,6 +42,7 @@ test('保存侧栏、分栏和卡片后刷新恢复，允许重置', async ({ pa
   await side.press('ArrowRight')
   await panel.evaluate(el => { el.style.height = '344px' })
   await page.getByRole('button', { name: '恢复默认布局' }).click()
+  await page.getByRole('button', { name: '收起子侧边栏' }).click()
   await expect(side).toHaveAttribute('aria-valuenow', '248')
   await expect(panel).toHaveCSS('height', '274px')
   await expect(page.locator('.wide-layout')).toHaveClass(/split-adjusted/)
@@ -60,6 +62,7 @@ test('清理前确认候选目录，取消不提交，清理后刷新', async ({
     return r.fulfill({ json: { deleted: [root], quarantined: { 'data/recordings/partial': 'data/recordings/.incomplete/abc/partial' } } })
   })
   await page.goto('/inspect')
+  await page.getByRole('link', { name: '定位数据集来源', exact: true }).click()
   const clean = page.getByRole('button', { name: '一键清理不完整数据集' })
   await expect(clean).toBeDisabled()
   await page.getByRole('button', { name: '检查完整性' }).click()
@@ -89,6 +92,7 @@ test('实际拖动后跨页保存，从工作台重新打开并恢复各页布�
     await route.fulfill({ json: saved })
   })
   await page.goto('/inspect')
+  await page.getByRole('button', { name: '收起子侧边栏' }).click()
   const panel = page.locator('[data-layout-id="source"]')
   const grip = page.getByRole('separator', { name: '调整左右栏宽度' })
   await grip.press('ArrowRight')
@@ -135,7 +139,7 @@ test('外观独立于布局，跟随系统并在刷新后保留用户选择', as
   await expect(html).toHaveAttribute('data-theme', 'light')
 })
 
-test('纯白工作区与灰色侧栏分离，桌面与窄屏都能隐藏和恢复导航', async ({ page }) => {
+test('纯白工作区与灰色侧栏分离，桌面与窄屏都能收起文字并保留图标', async ({ page }) => {
   await page.goto('/inspect')
   const sidebar = page.locator('.sidebar')
   const nav = page.getByRole('navigation', { name: '主导航' })
@@ -146,7 +150,10 @@ test('纯白工作区与灰色侧栏分离，桌面与窄屏都能隐藏和恢�
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 800 })
     await page.getByRole('button', { name: '收起侧边栏' }).click()
-    await expect(nav).toBeHidden()
+    await expect(nav).toBeVisible()
+    await expect(nav.getByRole('link')).toHaveCount(9)
+    await expect(nav.locator('.nav-item span').first()).toBeHidden()
+    await expect(nav.locator('.nav-icon').first()).toBeVisible()
     await page.getByRole('button', { name: '展开侧边栏' }).click()
     await expect(nav).toBeVisible()
     await expect(page.getByRole('heading', { name: '数据集检查' })).toBeVisible()

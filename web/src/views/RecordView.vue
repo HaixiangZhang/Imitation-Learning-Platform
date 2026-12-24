@@ -16,7 +16,7 @@ import RecordHistoryInput from '../components/RecordHistoryInput.vue'
 import FoldPanel from '../components/FoldPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SubNav from '../components/SubNav.vue'
-import type { SubNavItem } from '../lib/subnav'
+import { subCollapsed, type SubNavItem } from '../lib/subnav'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage } from '../lib/format'
 import { fieldTag, getByPath, tagText, useConfigForm, type FieldSpec } from '../lib/config'
@@ -345,10 +345,19 @@ const recordItems = computed(() => {
   items.push({ title: '相机画面', summary: recording.value ? '采集进程预览' : '实时预览与相机测试', group: '功能', icon: 'monitor', target: '.record-layout .wide-aside' })
   return items
 })
+const section = ref('采集参数')
+watch(section, value => {
+  if (!subCollapsed.value && value !== '开始采集') confirmed.value = false
+})
+const showPreview = computed(() => subCollapsed.value || section.value === '相机画面' || recording.value)
+watch(() => session.value?.status, status => {
+  if (status === 'running' || status === 'failed' || status === 'completed') section.value = '采集终端'
+  else if (status === 'stopped') section.value = '采集参数'
+}, { immediate: true })
 </script>
 
 <template>
-  <SubNav :items="recordItems" />
+  <SubNav v-model:section="section" :items="recordItems" />
   <PageHeader
     title="数据采集"
     description="连接真实机械臂和遥操作设备，采集带任务指令的演示数据。"
@@ -360,18 +369,19 @@ const recordItems = computed(() => {
 
   <div class="wide-layout record-layout">
     <div class="record-main" :class="{ failed: session?.status === 'failed' }">
-    <FoldPanel v-panel-size data-layout-id="record-parameters" class="parameters" title="采集参数"
+    <FoldPanel v-show="subCollapsed || !['相机画面', '采集终端'].includes(section)" v-panel-size data-layout-id="record-parameters" class="parameters" :title="subCollapsed ? '采集参数' : section === '开始采集' ? '采集确认' : section"
       :summary="recording || loading ? '' : recordSummary" :open="!folded" @update:open="setParametersOpen">
       <template #actions>
         <span v-if="!recording && (loading || dirty)" class="tag" data-kind="shared">{{ loading ? '正在读取…' : '有未保存的修改' }}</span>
       </template>
       <div class="panel-body">
         <div v-if="!recording" class="top-actions">
+          <p v-if="!subCollapsed && section === '开始采集'" class="note">{{ recordSummary }} · {{ values['task.instruction'] }}</p>
           <p v-if="session?.status === 'stopped'" class="note" role="status">
             采集已停止，请现场确认从臂失能状态。
             <RouterLink :to="{ path: '/jobs', query: { id: session.id } }">查看运行记录</RouterLink>
           </p>
-          <div class="safety-line">
+          <div v-show="subCollapsed || section === '开始采集'" class="safety-line">
             <label class="check-row">
               <input v-model="confirmed" type="checkbox" :disabled="locked" />
               <span>我已确认急停可用、工作区无人，并准备好随时停止采集。</span>
@@ -392,7 +402,7 @@ const recordItems = computed(() => {
             </button>
             <button class="btn" type="button" :disabled="locked" @click="check">校验配置</button>
             <button
-              class="btn primary"
+              v-show="subCollapsed || section === '开始采集'" class="btn primary"
               type="button"
               :disabled="locked || !confirmed"
               @click="start"
@@ -406,7 +416,7 @@ const recordItems = computed(() => {
           请先在配置中心设置已注册的 LeRobot 机器人类型。
         </p>
 
-        <div class="form-grid primary-grid">
+        <div v-show="subCollapsed || section === '采集参数'" class="form-grid primary-grid">
           <div
             v-for="field in primaryFields"
             :key="field.key"
@@ -463,25 +473,25 @@ const recordItems = computed(() => {
           </div>
         </div>
 
-        <ConfigForm class="record-timing" :fields="timingFields" :values="values" :disabled="locked" />
-        <details class="optional-fields record-notes">
+        <ConfigForm v-show="subCollapsed || section === '采集时序'" class="record-timing" :fields="timingFields" :values="values" :disabled="locked" />
+        <details v-show="subCollapsed || section === '采集备注'" class="optional-fields record-notes">
           <summary>采集备注（选填）</summary>
           <ConfigForm :fields="metadataFields" :values="values" :disabled="locked" />
         </details>
-        <details v-if="savedDevices.length" class="optional-fields record-devices" open>
+        <details v-if="savedDevices.length" v-show="subCollapsed || section === '设备覆盖项'" class="optional-fields record-devices" open>
           <summary>已保存的设备覆盖项</summary>
           <ConfigForm :fields="savedDevices" :values="values" :disabled="locked" />
         </details>
       </div>
     </FoldPanel>
 
-    <RecordSession
+    <RecordSession v-show="subCollapsed || recording || section === '采集终端'"
       v-if="session && session.status !== 'stopped'" :key="session.id" :job="session"
       @closing="closing = true" @end="finish" @cameras="cameras = $event"
     />
     </div>
 
-    <div class="wide-aside">
+    <div v-show="showPreview" class="wide-aside">
       <p v-if="recording && closing" class="note">等待采集进程释放相机后恢复预览。</p>
       <RecordPreview v-else-if="session && recording" :id="session.id" :cameras="cameras" />
       <section v-else v-panel-size data-layout-id="record-preview" class="panel">
@@ -497,7 +507,7 @@ const recordItems = computed(() => {
         <div class="panel-body">
           <CameraStream
             :key="previewVersion" ref="stream" :resume="previewVersion > 0"
-            :excluded="stoppedCameras" :paused="busy || checking || cameraTestOpen"
+            :excluded="stoppedCameras" :paused="!showPreview || busy || checking || cameraTestOpen"
             @preview="rememberPreview"
           />
           <p v-if="!cameraDevices.length" class="note stream-note">

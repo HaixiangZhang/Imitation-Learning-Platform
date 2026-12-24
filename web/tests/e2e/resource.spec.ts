@@ -53,6 +53,7 @@ test('预览关闭时降低探测频率，隐藏时暂停，重新可见时读�
     enabled: true, remote: {}, cameras: [{ name: 'front', frames: ++count }],
   } }))
   await page.goto('/record')
+  await page.getByRole('link', { name: '定位相机画面', exact: true }).click()
   const stream = page.locator('.stream-footer')
   await expect(stream).toContainText('1 帧')
   await page.clock.fastForward(8000)

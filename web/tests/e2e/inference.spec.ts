@@ -20,6 +20,7 @@ async function mockInference(page: Page, available: object) {
     return route.fulfill({ json: data[url.pathname] ?? {} })
   })
   await page.goto('/inference')
+  await page.getByRole('button', { name: '收起子侧边栏' }).click()
   return writes
 }
 

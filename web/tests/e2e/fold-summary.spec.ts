@@ -17,6 +17,7 @@ test.beforeEach(async ({ page }) => {
 
 test('采集参数收起后描述当前草稿，键盘展开保留输入', async ({ page }) => {
   await page.goto('/record')
+  await page.getByRole('button', { name: '收起子侧边栏' }).click()
   const count = page.getByRole('spinbutton', { name: /轨迹数量/ })
   await count.fill('37')
   await page.getByRole('button', { name: '收起采集参数' }).press('Enter')

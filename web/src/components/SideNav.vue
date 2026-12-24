@@ -58,7 +58,7 @@ function active(to: string) {
         :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
         :aria-label="collapsed ? '展开侧边栏' : '收起侧边栏'"
         aria-controls="main-nav"
-        :aria-expanded="!collapsed"
+        :aria-pressed="collapsed"
         @click="collapsed = !collapsed"
       >
         <AppIcon :name="collapsed ? 'sidebarOpen' : 'sidebar'" />

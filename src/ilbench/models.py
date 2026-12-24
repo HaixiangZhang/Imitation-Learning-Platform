@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .config import load
 from .hub import local_path
-from .model_scan import WEIGHTS as WEIGHT_FILES, dependency_warning, is_smolvlm, model_size, resume_size
+from .model_scan import WEIGHTS as WEIGHT_FILES, dependency_warning, is_smolvlm, model_size, resume_size, teacher_size
 from .paths import PROJECT_ROOT, VAR_DIR
 
 HUB_ID = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
@@ -56,7 +56,7 @@ def _checked(name, path, check):
         return {**item, 'status': 'missing', 'detail': str(exc)}
     except (ValueError, OSError, RuntimeError, OverflowError) as exc:
         return {**item, 'status': 'incomplete', 'detail': str(exc)}
-    message = '检查点结构通过快检' if name == 'train.resume' else '本地模型目录包含 config.json 与权重'
+    message = '检查点结构通过快检' if name in ('train.resume', 'train.distill_teacher') else '本地模型目录包含 config.json 与权重'
     return {**item, 'status': 'ok', 'detail': message}
 
 
@@ -98,6 +98,7 @@ FIELDS = {
     'train': {
         'policy.pretrained': lambda c: c.policy.pretrained,
         'train.resume': lambda c: c.train.resume,
+        'train.distill_teacher': lambda c: getattr(c.train, 'distill_teacher', None),
     },
     'infer': {
         'inference.checkpoint': lambda c: c.inference.checkpoint,
@@ -263,6 +264,9 @@ def check(c, mode=None):
             if name == 'policy.pretrained':
                 if not c.train.resume:
                     checks.append(inspect_pretrained(c.policy.name, value))
+            elif name == 'train.distill_teacher':
+                path = _resolve(value, PROJECT_ROOT)
+                checks.append(_checked(name, path, lambda: teacher_size(path)))
             elif name == 'train.resume':
                 checks.append(inspect_resume(c.policy.name, value))
             else:

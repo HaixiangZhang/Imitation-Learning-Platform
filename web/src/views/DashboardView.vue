@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { subCollapsed } from '../lib/subnav'
 import { computed, onMounted, ref, watch } from 'vue'
 
 import AppIcon from '../components/AppIcon.vue'
@@ -63,17 +64,18 @@ onMounted(() => {
   loadArtifacts()
   studio.loadJobs()
 })
+const section = ref('使用说明')
 </script>
 
 <template>
-  <SubNav :items="[
+  <SubNav v-model:section="section" :items="[
     { title: '使用说明', summary: '环境准备与实验步骤', group: '功能', icon: 'home', target: '.getting-started' },
     { title: '最近运行', summary: jobsMeta, group: '功能', icon: 'jobs', target: '[data-layout-id=recent]' },
     { title: '产物', summary: '数据集、权重与配置', group: '功能', icon: 'inspect', target: '[data-layout-id=outputs]' },
   ]" />
   <PageHeader title="工作台" />
 
-  <section class="panel getting-started" aria-labelledby="guide-title">
+  <section v-show="subCollapsed || section === '使用说明'" class="panel getting-started" aria-labelledby="guide-title">
     <h2 id="guide-title" class="panel-title">使用说明</h2>
     <p>
       首次使用请先前往<RouterLink to="/setup">环境准备</RouterLink>，检查并绑定 Python 环境。
@@ -92,8 +94,8 @@ onMounted(() => {
     </RouterLink>
   </div>
 
-  <div class="dashboard-grid">
-    <section v-panel-size data-layout-id="recent" class="panel">
+  <div v-show="subCollapsed || section !== '使用说明'" class="dashboard-grid">
+    <section v-panel-size v-show="subCollapsed || section === '最近运行'" data-layout-id="recent" class="panel">
       <header class="panel-head">
         <span class="panel-title">最近运行</span>
         <RouterLink to="/jobs" class="quiet-link">全部记录</RouterLink>
@@ -103,7 +105,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section v-panel-size data-layout-id="outputs" class="panel">
+    <section v-panel-size v-show="subCollapsed || section === '产物'" data-layout-id="outputs" class="panel">
       <header class="panel-head">
         <span class="panel-title">产物</span>
         <span class="muted">本地文件</span>

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { preferredWidth, type SubNavItem } from '../lib/subnav'
 import AppIcon from './AppIcon.vue'
 
 const props = withDefaults(defineProps<{ items: SubNavItem[]; width?: number }>(), { width: 252 })
 const route = useRoute()
-const selected = ref('')
+const selected = defineModel<string>('section', { default: '' })
 const groups = ['参数', '功能'] as const
 const active = computed(() => props.items.find(item => item.active)
   ?? props.items.find(item => item.title === selected.value) ?? props.items[0])
@@ -14,10 +14,9 @@ watch(() => props.width, value => { preferredWidth.value = value }, { immediate:
 
 async function locate(item: SubNavItem) {
   await item.action?.()
+  selected.value = item.title
   await nextTick()
   const target = item.target ? document.querySelector<HTMLElement>(item.target) : null
-  if (item.target && !target) return
-  selected.value = item.title
   if (!target) return
   // 仅展开目标区域，不触发区域中的提交、预检或设备操作。
   const panel = target.closest('.fold-panel.is-collapsed')
@@ -28,7 +27,7 @@ async function locate(item: SubNavItem) {
   if (!target.isConnected) return
   if (!target.hasAttribute('tabindex') && target.tabIndex < 0) target.tabIndex = -1
   target.focus({ preventScroll: true })
-  target.scrollIntoView({ block: 'start', inline: 'nearest' })
+  target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 </script>
 

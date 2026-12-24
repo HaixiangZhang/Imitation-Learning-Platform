@@ -40,6 +40,7 @@ test('检查页子栏重新展开合并卡并保留草稿', async ({ page }) => 
 
 test('训练页双栏将调参置于数据集下方，恢复后仍可调宽', async ({ page }) => {
   await page.goto('/train')
+  await page.getByRole('link', { name: '定位训练调参' }).click()
   await page.getByRole('button', { name: '收起训练调参' }).click()
   await page.getByRole('link', { name: '定位训练调参' }).click()
   const tuning = page.locator('[data-layout-id=tuning]')
@@ -53,12 +54,17 @@ test('训练页双栏将调参置于数据集下方，恢复后仍可调宽', as
   expect(right.x).toBeGreaterThan(left.x)
   const grip = page.getByRole('separator', { name: '调整调参与建议栏宽度' })
   await expect(grip).toBeHidden()
-  await page.getByRole('button', { name: '展开子侧边栏' }).click()
+  await page.getByRole('button', { name: '展开侧边栏' }).click()
   await expect(grip).toBeVisible()
+  await page.getByRole('button', { name: '展开子侧边栏' }).click()
+  await expect(tuning).toBeVisible()
+  await expect(page.locator('[data-layout-id=config]')).toBeHidden()
+  await expect(grip).toBeHidden()
 })
 
 test('实验评估双栏左侧输入右侧曲线，切换后保留草稿', async ({ page }) => {
   await page.goto('/evaluate')
+  await page.getByRole('link', { name: '定位评估输入', exact: true }).click()
   const input = page.getByPlaceholder('例如 var/trials/pick_place.json')
   await input.fill('trials.json')
   await page.getByRole('link', { name: '定位训练结果' }).click()

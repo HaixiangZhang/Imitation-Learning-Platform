@@ -260,7 +260,7 @@ p {
     padding-inline: 6px;
   }
 
-  .sidebar.collapsed :is(.brand, .brand-status, .nav) {
+  .sidebar.collapsed :is(.brand, .brand-status) {
     display: none;
   }
 
@@ -1186,8 +1186,7 @@ summary {
   }
 
   .nav-group-label,
-  .sidebar-grip,
-  .sidebar.collapsed .nav {
+  .sidebar-grip {
     display: none;
   }
 

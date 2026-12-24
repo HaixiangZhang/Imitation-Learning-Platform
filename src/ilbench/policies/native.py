@@ -3,6 +3,7 @@ import subprocess
 import sys
 
 from .base import PolicyPlugin
+from .gpu_plan import plan_gpus, visible_devices
 from .training_output import new_model_directory
 from .. import hub
 from ..config import snapshot
@@ -26,21 +27,51 @@ def _resume_args(c, parts, keys):
     expected = {key for key, spec in inputs.items() if spec.get('type') == 'VISUAL'}
     if expected and not expected.issubset(keys):
         raise ValueError('恢复权重的相机与当前数据集不一致，请检查原始训练配置')
-    return [f'--config_path={path}', '--resume=true']
+    args = [f'--config_path={path}', '--resume=true']
+    # LeRobot 保存的是每进程批量。单卡恢复多卡检查点时，不能直接继承该值。
+    state = path.parent.parent / 'training_state' / 'training_step.json'
+    if state.is_file():
+        progress = json.loads(state.read_text(encoding='utf-8'))
+        step, processes = progress.get('step'), progress.get('num_processes', 1)
+        if type(step) is not int or not 0 <= step < c.train.steps:
+            raise ValueError('续训要求有效的已完成步数，且 train.steps 必须大于该步数')
+        if type(processes) is not int or processes < 1:
+            raise ValueError('检查点中的训练进程数无效')
+        if c.train.get('gpu_count', 1) == 1 and processes > 1:
+            args.append(f'--batch_size={c.train.batch_size}')
+    # 不从导入的检查点继承远程作业或上传设置。
+    if (saved.get('job') or {}).get('target'):
+        args.append('--job.target=local')
+    if saved.get('save_checkpoint_to_hub'):
+        args.append('--save_checkpoint_to_hub=false')
+    return args
 
 
 def train_args(c, output, parts, keys):
     # 子进程使用当前 Python，避免启动服务时 PATH 中缺少 conda 的脚本目录。
     command = c.backend.train_command
-    args = [sys.executable, '-m', 'lerobot.scripts.lerobot_train'] if command == 'lerobot-train' else [command]
+    count = c.train.get('gpu_count', 1)
+    if count > 1:
+        if command != 'lerobot-train':
+            raise ValueError('多卡训练只支持内置 lerobot-train 入口')
+        # 子进程已限制 CUDA_VISIBLE_DEVICES，避免本机 Accelerate 配置重新选卡。
+        args = [sys.executable, '-m', 'accelerate.commands.launch', '--multi_gpu',
+                f'--num_processes={count}', '--num_machines=1', '--machine_rank=0',
+                '--main_process_port=0', '--gpu_ids=all', '--module', 'lerobot.scripts.lerobot_train']
+    else:
+        args = [sys.executable, '-m', 'lerobot.scripts.lerobot_train'] if command == 'lerobot-train' else [command]
     args += [f'--dataset.video_backend={video_backend()}', f'--steps={c.train.steps}',
              f'--output_dir={output}', f'--save_freq={c.train.checkpoint_every}',
              '--policy.push_to_hub=false', f'--policy.device={c.train.device}']
+    if count > 1:
+        args.append(f'--batch_size={c.train.batch_size // count}')
+    elif not c.train.resume:
+        args.append(f'--batch_size={c.train.batch_size}')
     if c.train.resume:
         args.extend(_resume_args(c, parts, keys))
     else:
         args += [f'--dataset.repo_id={c.dataset.repo_id}', f'--dataset.episodes={json.dumps(parts["train"])}',
-                 f'--batch_size={c.train.batch_size}', f'--policy.optimizer_lr={c.train.lr}', f'--seed={c.seed}']
+                 f'--policy.optimizer_lr={c.train.lr}', f'--seed={c.seed}']
         if c.dataset.root:
             args.append(f'--dataset.root={hub.local_path(c.dataset.root)}')
         if c.policy.pretrained:
@@ -49,8 +80,10 @@ def train_args(c, output, parts, keys):
         else:
             args.append(f'--policy.type={c.policy.native_type}')
     reserved = {a[2:].split('=')[0] for a in args if a.startswith('--')}
+    reserved.update({'policy', 'policy.path', 'policy.type', 'config_path', 'resume', 'batch_size',
+                     'save_checkpoint_to_hub', 'job', 'job.target'})
     for key, value in c.train.extra.items():
-        if key in reserved or key in {'policy.path', 'policy.type', 'config_path', 'resume'}:
+        if not isinstance(key, str) or '=' in key or key in reserved:
             raise ValueError(f'duplicate override {key}')
         args.append(f'--{key}={value}')
     return args
@@ -59,6 +92,15 @@ def train_args(c, output, parts, keys):
 class Native(PolicyPlugin):
     def train(self, c):
         require(c, 'train')
+        devices = plan_gpus(c)
+        env = hub.env(c)
+        if devices:
+            env['CUDA_VISIBLE_DEVICES'] = visible_devices(devices, env)
+            # 不继承会强制所有 rank 跑在 CPU 或同一张卡上的环境覆盖。
+            env.pop('ACCELERATE_TORCH_DEVICE', None)
+            env['ACCELERATE_USE_CPU'] = 'false'
+            print(f'多卡训练：逻辑 GPU {devices}，每卡批量 {c.train.batch_size // len(devices)}，'
+                  f'全局批量 {c.train.batch_size}', flush=True)
         output = snapshot(c)
         ds = dataset(c)
         parts = split(ds, c)
@@ -69,7 +111,7 @@ class Native(PolicyPlugin):
         args = train_args(c, model_dir, parts, keys)
         print(f'训练相机 {keys}，视频解码 {video_backend()}', flush=True)
         (output / 'split.json').write_text(json.dumps(parts))
-        subprocess.run(args, check=True, env=hub.env(c))
+        subprocess.run(args, check=True, env=env)
 
     def runtime(self,c):
         require(c,'infer'); hub.disable(c)

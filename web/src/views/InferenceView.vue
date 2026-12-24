@@ -15,7 +15,7 @@ import ConfigForm from '../components/ConfigForm.vue'
 import PolicySelect from '../components/PolicySelect.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SubNav from '../components/SubNav.vue'
-import type { SubNavItem } from '../lib/subnav'
+import { subCollapsed, type SubNavItem } from '../lib/subnav'
 import { useExperiment } from '../composables/useExperiment'
 import { errorMessage } from '../lib/format'
 import { getByPath, useConfigForm, type FieldSpec } from '../lib/config'
@@ -431,10 +431,16 @@ const inferenceItems = computed(() => {
   }
   return items
 })
+const section = ref(inferenceTitle.value)
+watch([inferenceTitle, deviceMode], () => { section.value = inferenceTitle.value })
+const showInputs = computed(() => subCollapsed.value || section.value === inferenceTitle.value)
+const showActions = computed(() => subCollapsed.value || ['推理确认', '回放操作'].includes(section.value))
+const showForm = computed(() => showInputs.value || showActions.value)
+const showCamera = computed(() => subCollapsed.value || section.value === '相机画面')
 </script>
 
 <template>
-  <SubNav :items="inferenceItems" />
+  <SubNav v-model:section="section" :items="inferenceItems" />
   <PageHeader title="模型推理" :description="description">
     <template #actions>
       <PolicySelect v-if="mode === 'local' || server" :inert="connecting" />
@@ -478,11 +484,11 @@ const inferenceItems = computed(() => {
     </ol>
   </div>
   <div class="wide-layout inference-layout">
-    <FoldPanel v-panel-size data-layout-id="parameters" v-model:open="parametersOpen"
+    <FoldPanel v-show="showForm" v-panel-size data-layout-id="parameters" v-model:open="parametersOpen"
       :summary="inferenceSummary"
-      :title="inferenceTitle">
+      :title="subCollapsed ? inferenceTitle : section">
       <div class="panel-body">
-        <div v-show="mode === 'local' || server" class="paths" :inert="connecting">
+        <div v-show="showInputs && (mode === 'local' || server)" class="paths" :inert="connecting">
           <label v-if="!server" class="check-row local-source">
             <input v-model="liveLocal" type="checkbox" :disabled="busy" />
             <span>接入从臂和相机（默认只读）</span>
@@ -512,6 +518,7 @@ const inferenceItems = computed(() => {
             <code>python -c "import torch; print(torch.cuda.is_available())"</code>
           </FieldHelp>
         </div>
+        <div v-show="showInputs">
         <RemoteConnection v-if="mode === 'remote'" :key="role" v-model:pending="connecting"
           :role="role" :disabled="busy || saving || predicting || pinging || studio.loading"
           :policy="studio.selectedPolicy" :checkpoint="local.values['inference.checkpoint'] || ''"
@@ -541,6 +548,9 @@ const inferenceItems = computed(() => {
         </div>
         <button v-if="!server" type="button" class="btn save" :disabled="connecting || saving || busy || !loaded || (mode === 'local' && !studio.selectedPolicy)"
           @click="savePaths">{{ mode === 'local' ? '保存路径' : '保存地址' }}</button>
+        </div>
+        <div v-show="showActions || server">
+          <p v-if="!subCollapsed && !server" class="note">{{ inferenceSummary }}</p>
           <div v-if="deviceMode" class="safety-line" :inert="connecting">
             <label class="check-row">
               <input v-model="executeArm" type="checkbox" :disabled="busy" />
@@ -594,10 +604,11 @@ const inferenceItems = computed(() => {
             </button>
           </div>
         </template>
+        </div>
       </div>
     </FoldPanel>
 
-    <div class="wide-aside">
+    <div v-show="subCollapsed || !showForm || section === '回放操作'" class="wide-aside">
       <FoldPanel v-if="server" class="server-deployment" title="服务器端部署">
         <div class="panel-body deployment">
           <p>选择训练时的策略、可信的本机权重和设备，设置强随机令牌。主机端需使用同一令牌，令牌不会写入历史。</p>
@@ -609,7 +620,7 @@ const inferenceItems = computed(() => {
           </details>
         </div>
       </FoldPanel>
-      <section v-else-if="deviceMode" v-panel-size data-layout-id="stream" class="panel">
+      <section v-else-if="deviceMode" v-show="showCamera" v-panel-size data-layout-id="stream" class="panel">
         <header class="panel-head">
           <span class="panel-title">实时画面</span>
           <div class="panel-tools">
@@ -620,7 +631,7 @@ const inferenceItems = computed(() => {
           </div>
         </header>
         <div class="panel-body">
-          <CameraStream ref="stream" :paused="busy || predicting || cameraTestOpen" />
+          <CameraStream ref="stream" :paused="!showCamera || busy || predicting || cameraTestOpen" />
           <p v-if="!cameraDevices.length" class="note stream-note">
             尚未配置相机。点击「测试相机」扫描设备并在弹窗中绑定，绑定结果会写入
             configs/camera 组。
@@ -637,8 +648,8 @@ const inferenceItems = computed(() => {
         </div>
       </section>
 
-      <div v-if="mode === 'remote' && !server" class="aside-grid">
-        <FoldPanel v-panel-size data-layout-id="remote" title="连接服务器">
+      <div v-if="mode === 'remote' && !server" v-show="!showCamera || subCollapsed" class="aside-grid">
+        <FoldPanel v-show="subCollapsed || section === '连接服务器'" v-panel-size data-layout-id="remote" title="连接服务器">
           <div class="panel-body deployment">
             <p>在服务器上选择「服务器端」并启动服务。本机填写 SSH 目标后点「一键连接」，地址自动填入后再输入令牌。</p>
             <details>
@@ -657,7 +668,7 @@ const inferenceItems = computed(() => {
           </div>
         </FoldPanel>
 
-        <FoldPanel v-panel-size data-layout-id="remote-help" title="远程推理使用说明">
+        <FoldPanel v-show="subCollapsed || section === '使用说明'" v-panel-size data-layout-id="remote-help" title="远程推理使用说明">
           <div class="panel-body">
             <ul class="check-list">
               <li>在可信服务器上先加载模型，配置相同的相机键、任务和归一化。填写完整预测地址（如 https://host/predict）。工作台不会上传权重或启动远端服务。</li>

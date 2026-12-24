@@ -75,7 +75,7 @@
 .sub-arrow { margin-left: auto; width: 24px; height: 24px; padding: 5px; }
 .sub-link[aria-current] .sub-arrow { color: var(--on-accent); background: var(--accent); transform: rotate(-45deg); }
 #subnav-body { margin-top: 12px; }
-:is(.content, #subnav-body) [tabindex="-1"]:focus {
+:is(.content, #subnav-body) [tabindex="-1"]:focus-visible {
   outline: 2px solid var(--clay);
   outline-offset: -2px;
   scroll-margin: 14px;
@@ -144,5 +144,65 @@
 [data-theme='citrus'] .sub-link:nth-of-type(2n) .sub-icon { background: #e1dbfa; }
 [data-theme='citrus'] .sub-link:nth-of-type(3n) .sub-icon { background: #f6e5ab; }
 [data-theme='citrus'] .sub-link:nth-of-type(4n) .sub-icon { background: #c8dff3; }
-[data-theme='citrus'] .panel { background: #ffffffad; border-color: #ffffffd9; }
+[data-theme='citrus'] #subnav-body .panel { background: #ffffffad; border-color: #ffffffd9; }
 [data-theme='citrus'] .btn.primary { border-radius: 24px; }
+
+/* 收起主导航后保留同一组可聚焦的路由链接和当前页标记。 */
+.sidebar.collapsed .nav-item span,
+.sidebar.collapsed .nav-group-label { display: none; }
+.sidebar.collapsed .nav-item { flex: none; justify-content: center; padding: 11px; }
+.sidebar.collapsed .nav-icon { width: 18px; height: 18px; }
+.sidebar.collapsed .nav { gap: 4px; }
+.sub-sidebar.closed {
+  background: color-mix(in srgb, var(--clay-soft) 55%, var(--paper));
+  border: 1px solid var(--line);
+  color: var(--clay);
+}
+.sub-sidebar.closed .icon-btn { color: inherit; }
+@media (min-width: 861px) {
+  .sub-sidebar.closed { margin-inline: 4px 8px; }
+  .sidebar.collapsed .nav-group { display: grid; gap: 4px; }
+  .sidebar.collapsed .nav-group + .nav-group { border-top: 1px solid var(--line); padding-top: 10px; }
+}
+@media (max-width: 860px) {
+  .sidebar.collapsed .nav { margin-top: 6px; }
+  .sidebar.collapsed .nav-item { padding: 9px; }
+}
+
+/* 单页视图沿用原组件实例。隐藏尺寸约束但不写回已保存的双列尺寸。 */
+.sub-open .content { max-width: none; }
+.sub-open .content > :is(.dashboard-grid, .experiment-layout, .wide-layout),
+.sub-open .content .inference-layout .aside-grid {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+.sub-open .content .column-grip { display: none; }
+.app-shell .content .panel:not(.setup-link) {
+  box-shadow: none;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+.app-shell .content .panel-head { background: transparent; }
+.sub-open .content .panel {
+  resize: none;
+  width: 100% !important;
+}
+.sub-open .content .panel[data-layout-id]:not(.editor-panel),
+.sub-open .content .getting-started {
+  height: auto !important;
+  max-height: none;
+  overflow: visible;
+}
+.sub-open .content .panel-head,
+.sub-open .content .panel-body { padding-inline: 0; }
+.sub-open .content .panel-title { font-size: 16px; }
+.sub-open .content .experiment-aside { position: static; }
+.sub-open .content .command-text { min-height: 42vh; }
+.sub-open .content .tree-body { max-height: none; }
+.sub-open .content .page-header { margin-bottom: 18px; }
+.sub-open .content .page-header + .panel { padding-inline: 0; }
+
+@container main (min-width: 741px) {
+  .sub-open .record-layout .top-actions .btn { flex: none; }
+  .sub-open .record-layout .top-actions .form-actions { justify-content: flex-end; }
+}

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { subCollapsed } from '../lib/subnav'
 import { ref } from 'vue'
 
 import FoldPanel from '../components/FoldPanel.vue'
@@ -18,10 +19,11 @@ async function start() {
   }
   await launch({}, { trials: trials.value.trim() })
 }
+const section = ref('训练结果')
 </script>
 
 <template>
-  <SubNav :items="[
+  <SubNav v-model:section="section" :items="[
     { group: '参数', title: '评估输入', icon: 'config', target: '[data-layout-id=input]', summary: busy ? '正在提交' : '试验结果 JSON' },
     { group: '参数', title: '输入格式', icon: 'terminal', target: '[data-layout-id=format]', summary: '查看数据示例' },
     { group: '功能', title: '训练结果', icon: 'evaluate', target: '[data-layout-id=training-curve]', summary: '任务指标与训练曲线' },
@@ -36,8 +38,8 @@ async function start() {
   </PageHeader>
 
   <div class="experiment-layout evaluation-layout">
-    <TrainingCurve />
-    <FoldPanel v-panel-size data-layout-id="input" title="评估输入" v-model:open="parametersOpen">
+    <TrainingCurve v-show="subCollapsed || section === '训练结果'" />
+    <FoldPanel v-show="subCollapsed || section === '评估输入'" v-panel-size data-layout-id="input" title="评估输入" v-model:open="parametersOpen">
       <div class="panel-body">
         <label class="field wide">
           <span class="field-label">试验结果 JSON 路径</span>
@@ -61,7 +63,7 @@ async function start() {
       </div>
     </FoldPanel>
 
-    <aside class="experiment-aside">
+    <aside v-show="subCollapsed || section === '输入格式'" class="experiment-aside">
       <section v-panel-size data-layout-id="format" class="panel">
         <header class="panel-head"><span class="panel-title">输入格式</span></header>
         <div class="panel-body">

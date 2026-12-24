@@ -84,7 +84,7 @@ onUnmounted(() => studio.stopHealthPolling())
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'dual-focus': sidebarCollapsed && subCollapsed }">
+  <div class="app-shell" :class="{ 'sub-open': !subCollapsed, 'dual-focus': sidebarCollapsed && subCollapsed }">
     <SideNav @save="saveLayout" @reset="resetPanels(); resetSubNav()">
       <div class="brand-status">
         <span class="version" :data-mismatch="versionMismatch" :title="versionTitle">

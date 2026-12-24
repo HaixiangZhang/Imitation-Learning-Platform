@@ -35,3 +35,61 @@ test('青柠主题和子侧栏独立持久化，窄屏可展开且不覆盖桌�
   await theme.selectOption('light')
   await expect(page.locator('.main')).toHaveCSS('background-image', 'none')
 })
+
+test('收起主导航保留图标路由，子栏独立配色，检查工具整页切换', async ({ page }) => {
+  await page.route('**/api/**', route => {
+    const data: Record<string, unknown> = {
+      '/api/layout': { width: 168, collapsed: false, pages: {} },
+      '/api/policies': ['bc'], '/api/jobs': [], '/api/config': { dataset: {} },
+      '/api/artifacts': { dataset: {}, weights: {}, jobs: {}, configs: {} },
+    }
+    return route.fulfill({ json: data[new URL(route.request().url()).pathname] ?? {} })
+  })
+  await page.goto('/')
+  await page.getByLabel('收起侧边栏', { exact: true }).click()
+  await page.getByRole('navigation', { name: '主导航' }).getByLabel('数据集检查').press('Enter')
+  await expect(page).toHaveURL(/\/inspect$/)
+  const body = page.locator('.content')
+  const panel = page.locator('[data-layout-id=parameters]')
+  await expect(body.locator('.panel:visible')).toHaveCount(1)
+  await expect(panel).toHaveCSS('box-shadow', 'none')
+  expect((await panel.boundingBox())!.width).toBeGreaterThan((await body.boundingBox())!.width * 0.85)
+  const repo = page.getByRole('combobox', { name: '数据集 repo_id' })
+  await repo.fill('local/draft')
+  await page.getByLabel('定位质量报告').click()
+  await expect(panel).toBeHidden()
+  await expect(body.locator('.panel:visible')).toHaveCount(1)
+  await page.getByLabel('定位数据集参数').click()
+  await expect(repo).toHaveValue('local/draft')
+  await page.getByLabel('收起子侧边栏').click()
+  await expect(panel).toHaveCSS('border-top-width', '0px')
+  await expect(panel).toHaveCSS('resize', 'both')
+  for (const theme of ['light', 'dark', 'citrus']) {
+    await page.getByLabel('外观主题').selectOption(theme)
+    const bg = await page.locator('.sidebar').evaluate(el => getComputedStyle(el).backgroundColor)
+    await expect(page.locator('.sub-sidebar')).not.toHaveCSS('background-color', bg)
+  }
+})
+
+test('推理页选择功能时隐藏参数，离线不提供相机入口', async ({ page }) => {
+  await page.route('**/api/**', route => {
+    const data: Record<string, unknown> = {
+      '/api/layout': { width: 205, collapsed: false, pages: {} },
+      '/api/policies': ['bc'], '/api/jobs': [], '/api/config': { dataset: {}, inference: {} },
+    }
+    return route.fulfill({ json: data[new URL(route.request().url()).pathname] ?? {} })
+  })
+  await page.goto('/inference')
+  await expect(page.getByLabel('定位相机画面')).toHaveCount(0)
+  await page.getByLabel('定位回放操作').click()
+  await expect(page.getByText('开始离线回放')).toBeVisible()
+  const hardware = page.getByLabel(/接入从臂和相机/)
+  await expect(hardware).toBeHidden()
+  await page.getByLabel('定位推理参数').click()
+  await hardware.check()
+  await page.getByLabel('定位相机画面').click()
+  await expect(page.getByRole('button', { name: '测试相机' })).toBeVisible()
+  await expect(hardware).toBeHidden()
+  await page.getByLabel('定位推理确认').click()
+  await expect(page.getByLabel('真机推理（把动作下发给从臂）')).not.toBeChecked()
+})

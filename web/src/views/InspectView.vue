@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { subCollapsed } from '../lib/subnav'
 import { computed, onMounted, ref, watch } from 'vue'
 
 import { useRouter } from 'vue-router'
@@ -12,7 +13,6 @@ import DatasetFields, { datasetFields } from '../components/DatasetFields.vue'
 import DatasetMergeCard from '../components/DatasetMergeCard.vue'
 import DatasetEditCard from '../components/DatasetEditCard.vue'
 import FoldPanel from '../components/FoldPanel.vue'
-import { subCollapsed } from '../lib/subnav'
 import SubNav from '../components/SubNav.vue'
 import PageHeader from '../components/PageHeader.vue'
 import QualityPanel from '../components/QualityPanel.vue'
@@ -262,27 +262,23 @@ async function start() {
   }
 }
 
-// 独立工具按需展示，保留表单实例与互锁；收起子栏恢复完整双列。
-const tool = ref('')
-function visible(id: string) {
-  return subCollapsed.value || !tool.value || tool.value === id
-}
+const section = ref('数据集参数')
 </script>
 
 <template>
-  <SubNav :items="[
-    { group: '参数', title: '数据集参数', icon: 'config', target: '[data-layout-id=parameters]', action: () => { tool = '' }, summary: datasetSummary(values['dataset.repo_id']) || '路径与划分比例' },
-    { group: '功能', title: '数据集来源', icon: 'inspect', target: '[data-layout-id=source]', action: () => { tool = 'source' }, summary: scanBusy ? '扫描中' : '选择与完整性检查' },
-    { group: '功能', title: '合并数据集', icon: 'copy', target: '[data-layout-id=dataset-merge]', action: () => { tool = 'dataset-merge' }, summary: merging ? '正在合并' : '检查兼容性并另存' },
-    { group: '功能', title: '修复与删除轨迹', icon: 'alert', target: '[data-layout-id=dataset-edit]', action: () => { tool = 'dataset-edit' }, summary: editing ? '正在另存' : '检查尾帧或删除单条' },
-    { group: '功能', title: '数据预览', icon: 'monitor', target: '[data-layout-id=preview]', action: () => { tool = 'preview' }, summary: previewBusy ? '读取中' : '统计、特征与任务' },
-    { group: '功能', title: '质量报告', icon: 'evaluate', target: '[data-layout-id=quality]', action: () => { tool = 'quality' }, summary: qualityBusy ? '分析中' : '查看质量指标' },
-    { group: '功能', title: '目录结构', icon: 'inspect', target: '[data-layout-id=tree]', action: () => { tool = 'tree' }, summary: '文件与目录大小' },
+  <SubNav v-model:section="section" :items="[
+    { group: '参数', title: '数据集参数', icon: 'config', target: '[data-layout-id=parameters]', summary: datasetSummary(values['dataset.repo_id']) || '路径与划分比例' },
+    { group: '功能', title: '数据集来源', icon: 'inspect', target: '[data-layout-id=source]', summary: scanBusy ? '扫描中' : '选择与完整性检查' },
+    { group: '功能', title: '合并数据集', icon: 'copy', target: '[data-layout-id=dataset-merge]', summary: merging ? '正在合并' : '检查兼容性并另存' },
+    { group: '功能', title: '修复与删除轨迹', icon: 'alert', target: '[data-layout-id=dataset-edit]', summary: editing ? '正在另存' : '检查尾帧或删除单条' },
+    { group: '功能', title: '数据预览', icon: 'monitor', target: '[data-layout-id=preview]', summary: previewBusy ? '读取中' : '统计、特征与任务' },
+    { group: '功能', title: '质量报告', icon: 'evaluate', target: '[data-layout-id=quality]', summary: qualityBusy ? '分析中' : '查看质量指标' },
+    { group: '功能', title: '目录结构', icon: 'inspect', target: '[data-layout-id=tree]', summary: '文件与目录大小' },
   ]" />
   <PageHeader title="数据集检查" description="选择本地数据集，检查数据质量并按 episode 划分训练、验证和测试集。" />
 
   <div class="wide-layout">
-    <FoldPanel v-panel-size data-layout-id="parameters" title="数据集参数" v-model:open="parametersOpen"
+    <FoldPanel v-show="subCollapsed || section === '数据集参数'" v-panel-size data-layout-id="parameters" title="数据集参数" v-model:open="parametersOpen"
       :summary="datasetSummary(values['dataset.repo_id'])">
       <div class="panel-body">
         <DatasetFields ref="datasetPanel" :values="values" :disabled="locked" :ready="!!studio.config.dataset"
@@ -298,8 +294,8 @@ function visible(id: string) {
       </div>
     </FoldPanel>
 
-    <div class="wide-aside">
-      <section v-panel-size data-layout-id="source" v-show="visible('source')" class="panel">
+    <div v-show="subCollapsed || section !== '数据集参数'" class="wide-aside">
+      <section v-panel-size data-layout-id="source" v-show="subCollapsed || section === '数据集来源'" class="panel">
         <header class="panel-head">
           <span class="panel-title">数据集来源</span>
           <div class="source-actions">
@@ -368,10 +364,10 @@ function visible(id: string) {
         </div>
       </section>
 
-      <DatasetMergeCard v-show="visible('dataset-merge')" v-model:merging="merging" :paths="sourcePaths" :disabled="locked" @merged="selectSaved" />
-      <DatasetEditCard v-show="visible('dataset-edit')" v-model:editing="editing" :paths="sourcePaths" :disabled="locked" @saved="selectSaved" />
+      <DatasetMergeCard v-show="subCollapsed || section === '合并数据集'" v-model:merging="merging" :paths="sourcePaths" :disabled="locked" @merged="selectSaved" />
+      <DatasetEditCard v-show="subCollapsed || section === '修复与删除轨迹'" v-model:editing="editing" :paths="sourcePaths" :disabled="locked" @saved="selectSaved" />
 
-      <section v-panel-size data-layout-id="preview" v-show="visible('preview')" class="panel">
+      <section v-panel-size data-layout-id="preview" v-show="subCollapsed || section === '数据预览'" class="panel">
         <header class="panel-head">
           <span class="panel-title">数据预览</span>
           <button class="btn ghost preview-refresh" type="button" :disabled="previewBusy" @click="loadPreview">
@@ -418,14 +414,14 @@ function visible(id: string) {
         </div>
       </section>
 
-      <QualityPanel v-show="visible('quality')"
+      <QualityPanel v-show="subCollapsed || section === '质量报告'"
         :data="quality"
         :busy="qualityBusy"
         :message="qualityMessage"
         @refresh="loadQuality()"
       />
 
-      <section v-panel-size data-layout-id="tree" v-show="visible('tree')" class="panel">
+      <section v-panel-size data-layout-id="tree" v-show="subCollapsed || section === '目录结构'" class="panel">
         <header class="panel-head">
           <span class="panel-title">目录结构</span>
           <span v-if="preview?.truncated" class="tag" data-kind="shared">已截断</span>

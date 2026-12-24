@@ -36,6 +36,7 @@ async function mockRecord(page: Page) {
     return route.fulfill({ json: data[path] ?? {} })
   })
   await page.goto('/record')
+  await page.getByRole('button', { name: '收起子侧边栏' }).click()
   return posts
 }
 
@@ -270,6 +271,8 @@ test('数据集叉号先确认，成功后重新扫描并清除预览', async ({
     return r.fulfill({ json: { ok: true, path } })
   })
   await page.goto('/inspect')
+  await page.getByRole('button', { name: '展开子侧边栏' }).click()
+  await page.getByRole('link', { name: '定位数据集来源', exact: true }).click()
   await page.getByRole('button', { name: '扫描 data 目录' }).click()
   const cross = page.getByRole('button', { name: '删除数据集 tomato_01' })
   await page.locator('.scan-row').click()
@@ -278,8 +281,9 @@ test('数据集叉号先确认，成功后重新扫描并清除预览', async ({
   expect(removed).toBe(false)
   page.once('dialog', d => d.accept())
   await cross.click()
-  await expect(page.getByText('请选择其他数据集')).toBeVisible()
   await expect(cross).toHaveCount(0)
+  await page.getByRole('link', { name: '定位数据预览' }).click()
+  await expect(page.getByText('请选择其他数据集')).toBeVisible()
   expect(removed).toBe(true)
 })
 

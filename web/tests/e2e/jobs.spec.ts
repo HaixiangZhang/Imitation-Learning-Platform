@@ -139,6 +139,7 @@ test('setup diagnoses hardware separately and defaults to a dry run', async ({ p
 test('remote motion requires both confirmations and uses dedicated fields', async ({ page }) => {
   await mockStudio(page)
   await page.goto('/inference')
+  await page.getByRole('button', { name: '收起子侧边栏' }).click()
   await page.getByRole('button', { name: '远程推理', exact: true }).click()
   await page.getByText('2 · 从工作站连接').click()
   await page.getByRole('button', { name: '填入隧道地址' }).click()
@@ -386,6 +387,7 @@ test('recording hides policy and only accepts focused keyboard steps', async ({ 
 test('本地设备推理默认只读，切换模式或更换模型清除确认', async ({ page }) => {
   await mockStudio(page)
   await page.goto('/inference')
+  await page.getByRole('button', { name: '收起子侧边栏' }).click()
   await expect(page.getByText('开始离线回放')).toBeVisible()
   await page.locator('.policy-select select').selectOption('bc')
   await page.getByLabel(/接入从臂和相机/).check()
