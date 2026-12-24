@@ -7,6 +7,7 @@ const props = defineProps<{
   id: string
   label: string
   options: string[]
+  optionLabels?: ReadonlyMap<string, string>
   readOnlyList?: boolean
   emptyText?: string
   placeholder?: string
@@ -27,6 +28,13 @@ function show() {
   active.value = -1
   open.value = true
 }
+
+defineExpose({
+  openOptions() {
+    input.value?.focus()
+    show()
+  },
+})
 
 function choose(option: string) {
   value.value = option
@@ -100,7 +108,7 @@ function toggle() {
         <span
           :id="listId + '-' + index" role="option" :aria-selected="index === active"
           @mousedown.prevent @click="choose(option)"
-        >{{ option }}</span>
+        ><strong v-if="optionLabels?.has(option)">{{ optionLabels.get(option) }}</strong>{{ option }}</span>
         <DeleteButton v-if="!readOnlyList"
           :label="'删除' + listLabel() + '项 ' + option"
           :message="`从${label}历史中永久移除「${option}」？若当前选中该项，会同时清空该字段。不会删除数据集文件夹。`"
@@ -143,6 +151,7 @@ ul {
 }
 li { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 li [role="option"] { flex: 1; min-width: 0; padding: 8px; overflow-wrap: anywhere; cursor: pointer; }
+li strong { display: block; color: var(--clay); }
 li:has([aria-selected="true"]), li:hover { background: var(--bone); }
 .empty { color: var(--muted); cursor: default; }
 </style>

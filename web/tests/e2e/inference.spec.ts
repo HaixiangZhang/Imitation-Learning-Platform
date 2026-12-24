@@ -273,3 +273,21 @@ test('服务器端从历史和粘贴的续训配置自动定位推理目录，�
   await expect(setup.getByRole('alert')).toContainText('重启后端')
   await expect(setup).not.toContainText('未能列出网卡')
 })
+
+test('服务器扫描后直接显示 last 的数字步数回退，选择只填入有效路径', async ({ page }) => {
+  const root = 'outputs/train/act_run/checkpoints/'
+  const path = root + '021336/pretrained_model'
+  await mockInference(page, { paths: [], inference: { checkpoints: { act: root + 'last/pretrained_model' } } })
+  await page.route('**/api/models/checkpoints?*', route => route.fulfill({ json: {
+    policy: 'act', candidates: [{ path, status: 'ok', latest: 'last 不可用 · 最新可用步数 021336' }],
+  } }))
+  await page.locator('.policy-select select').selectOption('act')
+  await page.getByRole('button', { name: '远程推理', exact: true }).click()
+  await page.getByRole('button', { name: '服务器端', exact: true }).click()
+  await page.getByRole('button', { name: '扫描权重' }).click()
+  const fallback = page.getByRole('option', { name: /last 不可用/ })
+  await expect(fallback).toBeVisible()
+  await expect(page.getByRole('option', { name: /checkpoints\/last\// })).toHaveCount(0)
+  await fallback.click()
+  await expect(page.getByRole('combobox', { name: 'Checkpoint 路径' })).toHaveValue(path)
+})

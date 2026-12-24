@@ -596,7 +596,7 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 返回 `{policy, candidates}`，优先扫描 `logging.train_root` 下的 `<模型运行名>/checkpoints/<步数>/`，再扫描兼容目录，各组按修改时间从新到旧排列。候选项含 name、path、status、detail 和 size_bytes。BC 使用 .pt，原生策略使用 pretrained_model/train_config.json。未通过快检的候选保留原因，不能直接选择。
 
-推理页传入 `inference=true`，原生策略返回 `pretrained_model` 目录，无需续训状态。若 `checkpoints/last` 直接链接到同级有效数字步数，同时返回别名与原路径。默认续训扫描不跟随链接。
+推理页传入 `inference=true`，原生策略返回 `pretrained_model` 目录，无需续训状态。推理和续训均识别 `checkpoints/last` 实体目录或直接指向同级有效数字步数的链接。链接通过对应模式快检后同时返回别名与原路径。候选中的 `latest` 是界面显示标签。如果 last 缺失或无效，以同一次运行中通过快检的最大数字步数作为备选，仍返回实际数字路径。`unavailable_last` 列出存在 last 但没有可用候选的路径。
 
 ### GET /api/models/scan?policy=smolvla
 

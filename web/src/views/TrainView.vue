@@ -185,7 +185,12 @@ async function loadCheckpoints() {
   checkpoints.value = []
   try {
     const result = await scanCheckpoints(policy)
-    if (version === checkpointVersion && studio.policy === policy) checkpoints.value = result.candidates ?? []
+    if (version !== checkpointVersion || studio.policy !== policy) return
+    checkpoints.value = result.candidates ?? []
+    const missing = result.unavailable_last?.[0]
+    if (missing && !checkpoints.value.some(item => item.status === 'ok')) {
+      checkpointError.value = `${missing} 无法续训，请核对策略、链接目标和训练状态文件。`
+    }
   } catch (cause) {
     if (version === checkpointVersion) checkpointError.value = '扫描权重失败。' + errorMessage(cause)
   } finally {

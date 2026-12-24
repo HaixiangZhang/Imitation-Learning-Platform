@@ -196,6 +196,10 @@ def checkpoints(policy: str, root=None, var_dir=None, train_root=None, *, infere
     if not var.is_symlink():
         folders.extend(var / name for name in ('jobs', 'outputs', 'weights', 'checkpoints'))
     found = []
+    # Track each run independently. Do not follow, repair or create filesystem links.
+    last_present = set()
+    valid_last = set()
+    newest = {}
     visited = set()
     for folder in folders:
         if any(p.is_symlink() for p in (folder, *folder.parents)) or not folder.is_dir():
@@ -206,6 +210,8 @@ def checkpoints(policy: str, root=None, var_dir=None, train_root=None, *, infere
                 dirs.clear()
                 continue
             visited.add(here)
+            if here.name == 'checkpoints' and ('last' in dirs or 'last' in files):
+                last_present.add(here)
             dirs[:] = [name for name in dirs if not _skip(name) and not (here / name).is_symlink()]
             # 自定义训练根目录只遍历 <模型>/checkpoints/<步数>/pretrained_model，
             # 不递归扫描同目录的任意文件、优化器状态或日志。
@@ -239,18 +245,35 @@ def checkpoints(policy: str, root=None, var_dir=None, train_root=None, *, infere
                     modified = 0
                 step = here if policy == 'bc' else here.parent
                 choices = [step]
-                if inference and item['status'] == 'ok' and _last_alias(step):
+                if item['status'] == 'ok' and _last_alias(step):
                     choices.insert(0, step.parent / 'last')
                 for choice in choices:
                     candidate = choice / path.relative_to(step)
                     label = choice.name if policy != 'bc' or choice.name == 'last' else path.name
                     if primary_run:
                         label = f'{choice.parent.parent.name} · {choice.name}'
-                    found.append((not primary_run, -modified, {
-                        **item, 'name': label, 'path': _relative(candidate, base),
-                    }))
-    found.sort(key=lambda row: (row[0], row[1], row[2]['path']))
-    return {'policy': policy, 'candidates': [item for _, _, item in found]}
+                    entry = {**item, 'name': label, 'path': _relative(candidate, base)}
+                    found.append((not primary_run, -modified, entry))
+                    group = choice.parent
+                    if group.name != 'checkpoints' or item['status'] != 'ok':
+                        continue
+                    if choice.name == 'last':
+                        valid_last.add(group)
+                        entry['latest'] = 'last · 实体目录' if choice == step else f'last → {step.name}'
+                    elif choice.name.isdecimal():
+                        number = int(choice.name)
+                        if group not in newest or number > newest[group][0]:
+                            newest[group] = number, choice.name, entry
+
+    for group, (_, step_name, entry) in newest.items():
+        if group not in valid_last:
+            reason = '不可用' if group in last_present else '缺失'
+            entry['latest'] = f'last {reason} · 最新可用步数 {step_name}'
+    # Prefer a checked last path or its explicit fallback, even after copying changes mtimes.
+    found.sort(key=lambda row: (row[0], 'latest' not in row[2], row[1], row[2]['path']))
+    unavailable = sorted(_relative(group / 'last', base) for group in last_present - valid_last
+                         if group not in newest)
+    return {'policy': policy, 'candidates': [item for _, _, item in found], 'unavailable_last': unavailable}
 
 
 def check(c, mode=None):

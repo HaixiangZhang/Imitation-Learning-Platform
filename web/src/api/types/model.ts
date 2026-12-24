@@ -16,6 +16,7 @@ export interface ModelCheck {
 }
 
 export interface ModelCandidate {
+  latest?: string
   name: string
   path: string
   status: 'ok' | 'incomplete'
