@@ -101,7 +101,11 @@ const trainingStatus = computed(() => {
   return [datasetSummary(values['dataset.repo_id']) || '待填写数据集', cuda.value ? `GPU × ${gpuCount.value || '—'}` : 'CPU', tuningSummary.value,
     sharding.value && '模型分片', resumePath.value ? '续训' : '新训练', teacher.value && '蒸馏'].filter(Boolean).join(' · ')
 })
+const allowSharding = computed(() => !advanced.value.error && !Object.keys(advanced.value.changes).length &&
+  !Object.keys(studio.config.train?.extra ?? {}).length)
 const recommendationInputs = computed(() => ({
+  sharding: sharding.value || undefined,
+  allow_sharding: studio.policy === 'smolvla' && !allowSharding.value ? false : undefined,
   policy: studio.policy,
   pretrained: String(values['policy.pretrained'] || '').trim() || null,
   root: String(values['dataset.root'] || '').trim() || null,
@@ -137,7 +141,7 @@ watch(() => studio.config, () => {
 }, { immediate: true })
 
 function applyRecommendation(changes: TrainingRecommendation['values']) {
-  if (locked.value || resuming.value || sharding.value) return
+  if (locked.value || resumePath.value || advanced.value.error) return
   Object.assign(values, changes)
   toast.push('ok', '建议已填入训练参数，可继续调整。')
 }
@@ -485,15 +489,14 @@ async function copyCommand() {
         :resize="resizeTuning" @reset="resizeTuning()" />
       <div v-show="visible('训练调参')" class="wide-aside">
         <PageSection v-panel-size data-layout-id="config" title="训练参数建议">
-          <template v-if="!sharding" #actions>
-            <button v-if="advice?.hasSuggestions" class="btn" type="button" :disabled="locked || resuming"
+          <template #actions>
+            <button v-if="advice?.hasSuggestions" class="btn" type="button" :disabled="locked || !!resumePath || !!advanced.error"
               @click="advice.apply()">应用建议</button>
-            <button class="btn ghost" type="button" :disabled="locked || resuming" @click="adviceVersion++">重新估算</button>
+            <button class="btn ghost" type="button" :disabled="locked || !!resumePath || !!advanced.error" @click="adviceVersion++">重新估算</button>
           </template>
           <div class="panel-body">
-            <p v-if="sharding" class="note">模型分片仅支持新训练，不支持续训和高级覆盖。普通数据并行的显存估算不适用，建议从批量 1 开始。</p>
-            <TrainRecommendation v-else-if="ready" ref="advice" :key="adviceVersion" :inputs="recommendationInputs" :fields="tuningFields"
-              :disabled="locked" :resuming="resuming" @apply="applyRecommendation" />
+            <TrainRecommendation v-if="ready" ref="advice" :key="adviceVersion" :inputs="recommendationInputs" :fields="tuningFields"
+              :disabled="locked || !!advanced.error" :resuming="!!resumePath" @apply="applyRecommendation" />
           </div>
         </PageSection>
 

@@ -11,6 +11,8 @@ class RecommendRequest(BaseModel):
     policy: str
     pretrained: str | None = None
     root: str | None = None
+    sharding: bool = Field(default=False, strict=True)
+    allow_sharding: bool = Field(default=True, strict=True)
     train_fraction: float | None = Field(default=None, gt=0, lt=1)
 
 

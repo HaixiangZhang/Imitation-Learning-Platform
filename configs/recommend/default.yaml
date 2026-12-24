@@ -1,6 +1,8 @@
 # 训练起点估算，容量单位 MiB。保留系统和分配器余量，不替代实测。
 usable_fraction: 0.80
 cpu_batch_cap: 2
+# 分片预留分层不均的余量。两张卡各按完整模型状态的 60% 和一份完整激活估算。
+shard_weight_fraction: 0.60
 checkpoint_count: 10
 # 基准为单路 640×480。fixed 包含框架开销，weight_factor 估算权重、梯度与优化器。
 reference_pixels: 307200

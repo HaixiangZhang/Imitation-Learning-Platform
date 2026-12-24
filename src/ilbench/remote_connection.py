@@ -32,10 +32,19 @@ def tunnel(target: str, port: int, *, interactive: bool = True, local_port: int 
 def server_args(policy: str, checkpoint: str, device: str, port: int):
     if not re.fullmatch('[a-zA-Z0-9_-]+', policy) or device not in ('cpu', 'cuda'):
         raise ValueError('请检查策略和设备')
+    if not checkpoint.strip() or '\x00' in checkpoint:
+        raise ValueError('请填写服务器上的推理权重路径')
     path = resolve_path(checkpoint)
-    if (not checkpoint.strip() or '\x00' in checkpoint or
-            not (path.is_file() if policy == 'bc' else (path / 'config.json').is_file())):
-        raise ValueError('请选择可用的本地 BC 权重或 pretrained_model 目录')
+    if policy == 'bc':
+        if not path.is_file() or path.suffix != '.pt':
+            raise ValueError('BC 需选择服务器上的 .pt 文件，其他模型请切换到对应策略')
+    else:
+        if path.name == 'train_config.json' and path.parent.name == 'pretrained_model':
+            path = path.parent
+        if not path.is_dir():
+            raise ValueError('找不到服务器上的推理目录，请选择对应步数下的 pretrained_model 文件夹')
+        if not (path / 'config.json').is_file():
+            raise ValueError('推理目录缺少 config.json，请将完整的 pretrained_model 文件夹复制到服务器')
     return [f'policy={policy}', 'inference.checkpoint=' + json.dumps(str(path), ensure_ascii=False),
             f'inference.device={device}', 'remote.server.host=127.0.0.1',
             f'remote.server.port={port_number(port)}']

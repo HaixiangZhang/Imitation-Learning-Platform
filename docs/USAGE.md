@@ -167,6 +167,10 @@ python -m ilbench.data.inspect logging.output=var/outputs/splits
 
 ## 4. 训练
 
+「训练参数建议」列出本机进程可见且能读取显存的 GPU。点击「重新估算」刷新空闲显存，点击「应用建议」才会写入表单。默认比较逻辑卡 0 和多卡数据并行，按最小可用显存计算每卡批量，优先选择全局批量较大、相同批量用卡较少的方案。卡号只代表估算时的选择，启动前会重新读取显存。
+
+如果常规方案无法容纳一个样本，且已选可用的 SmolVLA 底模，系统会进一步评估双卡分片。手动勾选「模型分片」也可以单独估算。默认每卡按完整模型状态的 60%、一份完整样本激活及框架开销预留，再以空闲显存的 80% 为预算。该比例是估算余量，实际按层切分。若没有可用方案，请查看提示再调整。
+
 - 在「训练调参」中选择 cuda 并填写 GPU 数量。默认单卡。多卡数据并行时，全局 Batch size 必须能被卡数整除。例如设置 `train.device=cuda train.gpu_count=2 train.batch_size=16`，每张卡每个完整批次分到 8 个样本。启动时在当前进程可见的卡中按空闲显存降序选取，数量不足会报错。可用显存随其他作业变化，选卡不保证模型能装入显存。
 - **单个样本放不下时**，选择 SmolVLA 和 cuda，勾选「模型分片」，将 Batch size 设为 1。等效参数为 `policy=smolvla train.device=cuda train.model_sharding=true train.gpu_count=2 train.batch_size=1`。系统按空闲显存选两张卡，先在 CPU 加载模型，再按参数、梯度和 Adam 状态的估计占用切分视觉语言层与动作专家层。一个样本依次通过两张卡，保留全局批量。请预留 CPU 内存。视觉编码、激活和临时张量仍可能导致单卡显存不足。
 - 分片为实验功能，适配 LeRobot 0.6.0 的内置 SmolVLA 本地新训练。需要两张可见 CUDA 卡，关闭续训、高级覆盖、PEFT 和模型编译。建议先用一个训练步验证前向、反向和保存。双卡机器可设置 `ILBENCH_TEST_DUAL_CUDA=1` 并运行 `pytest tests/test_smolvla_sharded.py` 验证小模型。
@@ -247,6 +251,8 @@ python -m ilbench.inference policy=bc inference.checkpoint="$BC_WEIGHT" inferenc
 3. 先停止远程推理作业，再断开隧道、停止策略服务。关闭网页不会自动关闭进程，退出 Studio 后端会清理其启动的进程。终端手动启动的进程用 Ctrl+C 停止。
 
 ### 首次配置 SSH
+
+若看到 HTTP 405，请先确认两台机器的 Studio 后端均已升级至 v1.8.9 或以上并重启，再刷新浏览器。若经过反向代理，检查其是否转发配对接口的 POST 请求。此状态与模型权重路径无关。SmolVLA 推理使用服务器本地的 `pretrained_model` 目录，若粘贴目录内的 `train_config.json`，新版推理界面会自动改用上级目录。
 
 两台机器用普通账号打开各自本机的 Studio，在「模型推理 → 远程推理」中选择对应角色。服务器需已启动支持公钥登录及转发的 OpenSSH 服务，使用标准 Ed25519 主机公钥和 OpenSSL。工作站需安装 OpenSSH 客户端及 ssh-keygen。两端的 `remote.server.port` 必须一致。配对不会安装服务或改动防火墙。
 

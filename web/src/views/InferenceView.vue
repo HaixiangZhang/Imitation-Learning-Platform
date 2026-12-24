@@ -80,9 +80,20 @@ const history = ref<History>({})
 const saving = ref(false)
 const loaded = ref(false)
 const candidates = ref<string[]>([])
+// Older Studio scans and saved paths may contain a resume file instead of its inference directory.
+function inferencePath(path: string) {
+  return studio.selectedPolicy && studio.selectedPolicy !== 'bc'
+    ? path.replace(/((?:^|\/)pretrained_model)\/train_config\.json\s*$/, '$1')
+    : path
+}
+
+watch(() => local.values['inference.checkpoint'], path => {
+  if (typeof path === 'string') local.values['inference.checkpoint'] = inferencePath(path)
+})
+
 const checkpoints = computed(() => {
   const saved = history.value.checkpoints?.[studio.selectedPolicy]
-  return [...new Set(saved ? [saved, ...candidates.value] : candidates.value)]
+  return [...new Set(saved ? [inferencePath(saved), ...candidates.value] : candidates.value)]
 })
 const scanning = ref(false)
 let scanId = 0
@@ -125,7 +136,7 @@ async function scan() {
     const result = await scanCheckpoints(studio.selectedPolicy, 'inference')
     if (id !== scanId) return
     candidates.value = (result.candidates ?? []).filter(item => item.status === 'ok')
-      .map(item => item.path)
+      .map(item => inferencePath(item.path))
     if (!candidates.value.length) message.value = '未找到可用权重，可手动填写路径。'
   } catch (cause) {
     if (id === scanId) message.value = errorMessage(cause)
@@ -527,7 +538,7 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
           </div>
           <FieldHelp v-if="server" title="如何选择策略和权重路径？">
             <p>从训练记录查看策略名称，在右上角选中相同策略，点「扫描权重」，再从路径下拉列表选择对应训练步数。</p>
-            <p>权重默认位于 <code>{{ studio.config.logging?.train_root || 'outputs/train' }}/模型运行名/checkpoints/步数/</code>。BC 选择 <code>bc.pt</code>，其他策略选择完整的 <code>pretrained_model</code> 目录。</p>
+            <p>权重默认位于 <code>{{ studio.config.logging?.train_root || 'outputs/train' }}/模型运行名/checkpoints/步数/</code>。BC 选择 <code>bc.pt</code>，其他策略选择完整的 <code>pretrained_model</code> 目录。若粘贴其中的续训配置 train_config.json，界面会自动改用所属目录。</p>
             <p>在其他机器训练时，先将可信权重和配套文件复制到服务器，再填写服务器本地路径。</p>
           </FieldHelp>
           <ConfigForm :fields="server ? visibleLocalFields.filter(f => f.key === 'inference.device') : visibleLocalFields" :values="local.values" :disabled="busy" />

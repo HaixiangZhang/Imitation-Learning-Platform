@@ -58,10 +58,15 @@ export interface TrainingInputs {
   pretrained: string | null
   root: string | null
   train_fraction?: number
+  sharding?: boolean
+  allow_sharding?: boolean
 }
 
 export interface TrainingRecommendation {
-  values: Record<string, number | string>
+  values: Record<string, number | string | boolean>
+  mode?: 'cpu' | 'single' | 'parallel' | 'sharded' | 'unavailable'
+  gpus?: Array<{ index: number; name: string; free_mib: number; total_mib: number }>
+  selected_gpus?: number[]
   summary: string
   reasons: string[]
   warnings: string[]

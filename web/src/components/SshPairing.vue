@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { pairing, type PairingResult, type PairingStatus } from '../api/inference'
+import { ApiError } from '../api/client'
 import { errorMessage } from '../lib/format'
 
 const props = defineProps<{ server: boolean; target: string; disabled: boolean }>()
@@ -43,6 +44,13 @@ function schedule() {
   if (!disposed && opened.value && status.value?.active) timer = window.setTimeout(refresh, 2000)
 }
 
+function pairingError(cause: unknown) {
+  if (cause instanceof ApiError && [404, 405].includes(cause.status)) {
+    return `SSH 配对接口不可用（HTTP ${cause.status}）。请确认两端 Studio 后端已更新至 v1.8.9 或以上，重启后端并刷新网页。使用反向代理时请检查 POST 转发。`
+  }
+  return errorMessage(cause)
+}
+
 async function refresh() {
   const current = ++version
   try {
@@ -55,7 +63,7 @@ async function refresh() {
     status.value = undefined
     verified.value = false
     code.value = ''
-    error.value = errorMessage(cause)
+    error.value = pairingError(cause)
   } finally {
     if (current === version) schedule()
   }
@@ -73,7 +81,7 @@ async function toggle(event: Event) {
   if (!props.server || writing.value) return
   status.value = undefined
   await refresh()
-  if (disposed || !opened.value || addresses.value.length) return
+  if (disposed || !opened.value || !status.value || addresses.value.length) return
   try {
     const data = await pairing.interfaces()
     if (disposed || !data.addresses?.length) return
@@ -116,7 +124,7 @@ async function run(action: 'invite' | 'approve' | 'cancel' | 'join') {
       notice.value = '已取消配对。'
     }
   } catch (cause) {
-    error.value = errorMessage(cause)
+    error.value = pairingError(cause)
     if (props.server) status.value = undefined
     notice.value = ''
     code.value = ''
