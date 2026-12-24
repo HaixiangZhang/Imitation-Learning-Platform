@@ -13,12 +13,14 @@ from ilbench.remote_connection import tunnel
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', help='user@host 或 SSH 别名')
+    parser.add_argument('target', help='SSH 别名或 user@host，可附加 :SSH端口')
+    parser.add_argument('--local-port', type=int, help='本机回环监听端口，默认与远端推理端口相同')
     args = parser.parse_args()
     port = load([]).remote.server.port
     try:
-        command = tunnel(args.target, port)
-        print(f'连接后在 ILBench 使用 http://127.0.0.1:{port}/predict ，Ctrl+C 断开', flush=True)
+        local = port if args.local_port is None else args.local_port
+        command = tunnel(args.target, port, local_port=local)
+        print(f'连接后在 ILBench 使用 http://127.0.0.1:{local}/predict ，Ctrl+C 断开', flush=True)
         os.execvp(command[0], command)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

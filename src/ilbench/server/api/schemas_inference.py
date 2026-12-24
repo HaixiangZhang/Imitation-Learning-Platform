@@ -13,6 +13,7 @@ class RemotePredictRequest(RemoteSettingsRequest):
 class HostConnection(BaseModel, extra='forbid'):
     role: Literal['host']
     target: str = Field(min_length=1, max_length=255)
+    local_port: int | None = Field(default=None, strict=True, ge=1, le=65535)
 
 
 class ServerConnection(BaseModel, extra='forbid'):

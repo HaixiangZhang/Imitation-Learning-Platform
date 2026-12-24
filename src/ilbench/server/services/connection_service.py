@@ -40,7 +40,10 @@ class Connection:
             env.pop('ILBENCH_REMOTE_TOKEN', None)
             env.pop('STUDIO_TOKEN', None)
             if body.role == 'host':
-                command = tunnel(body.target, port, interactive=False)
+                local_port = getattr(body, 'local_port', None)
+                command = tunnel(body.target, port, interactive=False, local_port=local_port)
+                if local_port is not None:
+                    port = local_port
             else:
                 token = body.token.get_secret_value()
                 if not token or not token.isascii() or not token.isprintable() or ' ' in token:

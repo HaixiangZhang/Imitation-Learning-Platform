@@ -7,6 +7,7 @@ export interface SubNavItem {
   target?: string
   to?: string
   active?: boolean
+  disabled?: boolean
 }
 
 // 小屏偏好与桌面隔离，临时打开不会修改桌面布局。

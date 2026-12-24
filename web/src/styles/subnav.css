@@ -53,6 +53,7 @@
   color: var(--ink);
   text-decoration: none;
 }
+.sub-link[aria-disabled] { opacity: .55; cursor: not-allowed; }
 .sub-link:hover { box-shadow: inset 0 0 0 1px var(--clay); }
 .sub-link[aria-current] { background: var(--clay-soft); color: var(--clay); }
 .sub-text { min-width: 0; }

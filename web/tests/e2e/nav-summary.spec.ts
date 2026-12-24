@@ -42,10 +42,10 @@ test('窄屏数据集摘要限制宽度且不回显 URL', async ({ page }) => {
 
 test('远程推理摘要只显示执行模式与角色', async ({ page }) => {
   await page.goto('/inference')
-  await page.getByRole('button', { name: '远程推理', exact: true }).click()
+  await page.getByRole('link', { name: '定位远程推理', exact: true }).click()
   await page.getByRole('combobox', { name: '远端推理地址' }).fill('https://example.invalid/predict')
   await page.locator('input[type=password]').fill('fake')
-  const summary = page.getByLabel('定位远程推理参数')
+  const summary = page.getByLabel('定位远程推理')
   await expect(summary).toContainText('只读 · 主机端')
   await expect(summary).not.toContainText(/example|fake/)
 })

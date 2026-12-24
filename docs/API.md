@@ -410,7 +410,7 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 ### 本机连接管理
 
 - `GET /api/inference/connection` 返回 `{running, role, url, error}`，仅指当前 Studio 管理的进程，不保证远程服务已就绪。
-- `POST /api/inference/connection/start` 接受 `{role:"host", target:"user@gpu"}` 或 `{role:"server", policy, checkpoint, device, token}`。令牌仅传入服务子进程环境，不保存或回显。服务器只监听回环地址。主机以非交互 SSH 连接，必须已信任目标指纹。
+- `POST /api/inference/connection/start` 主机端接受 `{role:"host", target:"user@gpu:2222", local_port:9100}`。可省略 SSH 端口（沿用 SSH 配置），可省略本地端口（沿用 `remote.server.port`），端口范围 1–65535。目标也可用 SSH 别名。转发两端仅限回环地址，返回的 URL 使用本地端口。服务器端接受 `{role:"server", policy, checkpoint, device, token}`。令牌仅传入服务子进程环境，不保存或回显。服务器只监听回环地址。主机以非交互 SSH 连接，必须已信任目标指纹。
 - `POST /api/inference/connection/stop` 接受 `{role}`。角色不一致、重复启动、远程作业期间断开隧道都会被拒绝。管理接口限本机，POST 使用 JSON。
 
 ### POST /api/inference/remote/ping

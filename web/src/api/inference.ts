@@ -38,7 +38,7 @@ export interface ConnectionStatus {
 }
 
 type ConnectionStart =
-  | { role: 'host'; target: string }
+  | { role: 'host'; target: string; local_port?: number }
   | { role: 'server'; policy: string; checkpoint: string; device: 'cpu' | 'cuda'; token: string }
 
 const connectionPath = '/inference/connection'

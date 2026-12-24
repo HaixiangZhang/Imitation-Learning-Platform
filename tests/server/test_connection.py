@@ -70,3 +70,34 @@ def test_server_secret_only_in_child_environment(process, tmp_path):
         assert 'remote.server.host=127.0.0.1' in command
         assert not api.post(URL + '/stop', json={'role': 'server'}).json()['running']
         assert proc.returncode == -15
+
+
+def test_host_forward_preserves_configured_remote_port(process, monkeypatch):
+    server = SimpleNamespace(port=9245)
+    monkeypatch.setattr(connection_service, 'load', lambda _: SimpleNamespace(remote=SimpleNamespace(server=server)))
+    with client() as api:
+        body = dict(role='host', target='alice@gpu:2222', local_port=9321)
+        started = api.post(URL + '/start', json=body).json()
+        assert started['running'] and started['url'] == 'http://127.0.0.1:9321/predict'
+        assert api.get(URL).json()['url'] == started['url']
+        command, kwargs, _ = process[0]
+        assert command[-5:] == ['-p', '2222', '-L', '127.0.0.1:9321:127.0.0.1:9245', 'alice@gpu']
+        assert 'StrictHostKeyChecking=yes' in command and 'BatchMode=yes' in command
+        assert not kwargs.get('shell')
+        assert not api.post(URL + '/stop', json={'role': 'host'}).json()['running']
+        default = api.post(URL + '/start', json={'role': 'host', 'target': 'gpu-alias'}).json()
+        assert default['url'] == 'http://127.0.0.1:9245/predict'
+        assert '-p' not in process[1][0]
+        assert process[1][0][-2:] == ['127.0.0.1:9245:127.0.0.1:9245', 'gpu-alias']
+
+
+def test_invalid_connection_ports_do_not_start_any_process(process):
+    with client() as api:
+        for value in [True, 1.5, '9010', -1, 0, 65536]:
+            response = api.post(URL + '/start', json=dict(role='host', target='gpu', local_port=value))
+            assert response.status_code == 422
+        for target in ['gpu:0', 'gpu:65536', 'alice@gpu:1234:9876', 'gpu:2222 -N']:
+            assert api.post(URL + '/start', json=dict(role='host', target=target)).status_code == 400
+        server = dict(role='server', policy='bc', checkpoint='local.pt', device='cpu', token='fake')
+        assert api.post(URL + '/start', json={**server, 'local_port': 9321}).status_code == 422
+        assert not process

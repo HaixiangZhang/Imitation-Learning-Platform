@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
-async function mockInference(page: Page, available: object) {
+async function mockInference(page: Page, available: object, collapse = true) {
   const writes: unknown[] = []
   await page.route('**/api/**', route => {
     const request = route.request()
@@ -20,7 +20,7 @@ async function mockInference(page: Page, available: object) {
     return route.fulfill({ json: data[url.pathname] ?? {} })
   })
   await page.goto('/inference')
-  await page.getByRole('button', { name: '收起子侧边栏' }).click()
+  if (collapse) await page.getByRole('button', { name: '收起子侧边栏' }).click()
   return writes
 }
 
@@ -180,4 +180,72 @@ test('推理扫描保留 last 和数字步数，可选择 last 目录', async ({
   await expect(page.getByRole('option', { name: paths[0] })).toBeVisible()
   await page.getByRole('option', { name: paths[1] }).click()
   await expect(field).toHaveValue(paths[1])
+})
+
+test('连接服务器复用 SSH 输入，连接中禁止通过子栏或页头切换模式', async ({ page }) => {
+  await mockInference(page, { paths: [] }, false)
+  const local = page.getByRole('link', { name: '定位本地推理' })
+  const remote = page.getByRole('link', { name: '定位远程推理' })
+  const connect = page.getByRole('link', { name: '定位连接服务器' })
+  await expect(local).toHaveAttribute('aria-current', 'location')
+  await remote.press('Enter')
+  const ssh = page.getByLabel('SSH 目标', { exact: true })
+  await ssh.fill('user@gpu')
+  await connect.click()
+  await expect(ssh).toHaveValue('user@gpu')
+  await expect(page.getByRole('combobox', { name: '远端推理地址' })).toBeHidden()
+  await expect(page.getByRole('button', { name: '保存地址' })).toBeHidden()
+  await page.getByText('2 · 从工作站连接').click()
+  await expect(page.locator('[data-layout-id=remote]')).toContainText('python scripts/bind_remote.py user@GPU_HOST')
+  await expect(page.locator('[data-layout-id=remote]')).toContainText('127.0.0.1:9500/predict')
+  await ssh.fill('user@other')
+  await remote.click()
+  await expect(ssh).toHaveValue('user@other')
+  await connect.click()
+
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  const url = 'http://127.0.0.1:9600/predict'
+  await page.route('**/api/inference/connection/start', async route => {
+    await blocked
+    await route.fulfill({ json: { running: true, role: 'host', url } })
+  })
+  try {
+    await page.getByRole('button', { name: '一键连接', exact: true }).click()
+    await expect(local).toHaveAttribute('aria-disabled', 'true')
+    await local.press('Enter')
+    await expect(connect).toHaveAttribute('aria-current', 'location')
+    await expect(ssh).toBeVisible()
+    await page.getByRole('button', { name: '收起子侧边栏' }).click()
+    await expect(page.getByRole('button', { name: '本地推理', exact: true })).toBeDisabled()
+  } finally {
+    release()
+  }
+  await expect(page.getByRole('combobox', { name: '远端推理地址' })).toHaveValue(url)
+  await page.getByRole('button', { name: '展开子侧边栏' }).click()
+  await expect(local).toBeEnabled()
+})
+
+test('子栏切换推理模式会撤销真机授权并清除令牌，保留远端地址', async ({ page }) => {
+  await mockInference(page, { paths: [] }, false)
+  const remote = page.getByRole('link', { name: '定位远程推理' })
+  await remote.click()
+  const address = page.getByRole('combobox', { name: '远端推理地址' })
+  const token = page.locator('input[type=password]')
+  await address.fill('https://example.invalid/predict')
+  await token.fill('fake')
+  const safety = page.getByLabel('我确认现场安全，允许驱动真实机械臂')
+  const execute = page.getByLabel('真机推理（把动作下发给从臂）')
+  await page.getByLabel('定位推理确认').click()
+  await execute.check()
+  await safety.check()
+  await page.getByLabel('定位本地推理').click()
+  await expect(page.getByLabel(/接入从臂和相机/)).toBeVisible()
+  await remote.click()
+  await expect(address).toHaveValue('https://example.invalid/predict')
+  await expect(token).toHaveValue('')
+  await page.getByLabel('定位推理确认').click()
+  await expect(execute).not.toBeChecked()
+  await expect(safety).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '开始远程推理（只读）' })).toBeVisible()
 })
