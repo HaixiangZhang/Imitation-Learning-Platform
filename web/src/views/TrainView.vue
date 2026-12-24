@@ -15,7 +15,6 @@ import TrainRecommendation from '../components/TrainRecommendation.vue'
 import { applyModel, scanModels, scanCheckpoints } from '../api/models'
 import ColumnGrip from '../components/ColumnGrip.vue'
 import { tuningWidth } from '../lib/layout'
-import GpuCleanup from '../components/GpuCleanup.vue'
 import type { ModelApplyRequest, ModelScanResult, ModelCandidate, TrainingRecommendation } from '../api/types/model'
 import { useExperiment } from '../composables/useExperiment'
 import { useToast } from '../composables/useToast'
@@ -118,6 +117,7 @@ function applyRecommendation(changes: TrainingRecommendation['values']) {
   toast.push('ok', '建议已填入训练参数，可继续调整。')
 }
 const extra = ref('{}')
+const advice = ref<InstanceType<typeof TrainRecommendation>>()
 const adviceVersion = ref(0)
 const generatedCommand = ref('')
 const draftCommand = ref<string>()
@@ -139,7 +139,6 @@ function resizeTuning(width?: number) {
 
 const commandBusy = ref(false)
 const commandError = ref('')
-const terminalBusy = ref(false)
 
 const modelScan = ref<ModelScanResult | null>(null)
 const modelScanning = ref(false)
@@ -336,33 +335,6 @@ async function copyCommand() {
     message.value = '复制失败，请手动选择命令。'
   }
 }
-
-async function openTerminal() {
-  terminalBusy.value = true
-  try {
-    checkInputs()
-    const result = await studio.terminal({
-      action: 'train',
-      policy: studio.policy,
-      overrides: overrides(),
-    })
-    message.value = `已在 ${result.terminal} 中打开训练命令。`
-  } catch (cause) {
-    message.value = errorMessage(cause)
-  } finally {
-    terminalBusy.value = false
-  }
-}
-
-function closeBrowser() {
-  window.close()
-  window.setTimeout(() => {
-    if (!window.closed) {
-      message.value = '浏览器不允许脚本关闭此页面，请手动关闭标签页。'
-      toast.push('error', message.value)
-    }
-  }, 200)
-}
 </script>
 
 <template>
@@ -475,34 +447,26 @@ function closeBrowser() {
       <div v-show="visible('训练调参')" class="wide-aside">
         <PageSection v-panel-size data-layout-id="config" title="训练参数建议">
           <template #actions>
+            <button v-if="advice?.hasSuggestions" class="btn" type="button" :disabled="locked || resuming"
+              @click="advice.apply()">应用建议</button>
             <button class="btn ghost" type="button" :disabled="locked || resuming" @click="adviceVersion++">重新估算</button>
           </template>
           <div class="panel-body">
-            <TrainRecommendation v-if="ready" :key="adviceVersion" :inputs="recommendationInputs" :fields="tuningFields"
+            <TrainRecommendation v-if="ready" ref="advice" :key="adviceVersion" :inputs="recommendationInputs" :fields="tuningFields"
               :disabled="locked" :resuming="resuming" @apply="applyRecommendation" />
           </div>
         </PageSection>
 
-        <section v-panel-size data-layout-id="command" class="panel command-panel">
-          <header class="panel-head">
-            <span class="panel-title">命令行</span>
-            <div class="command-tools">
-              <button v-if="draftCommand !== undefined" class="btn ghost" type="button"
-                :disabled="!generatedCommand" @click="draftCommand = undefined">恢复表单命令</button>
-              <button class="btn" type="button" :disabled="!commandText.trim()" @click="copyCommand">复制</button>
-            </div>
-            <div class="command-actions">
-              <button class="btn" type="button" :disabled="locked || terminalBusy || commandBusy || !!optionsError" @click="openTerminal">
-                {{ terminalBusy ? '正在打开…' : '打开终端' }}
-              </button>
-              <button class="btn" type="button" @click="closeBrowser">关闭浏览器</button>
-              <GpuCleanup @refresh="adviceVersion++" />
-            </div>
-            <p v-if="commandError" class="error-text">{{ commandError }}</p>
-            <p v-if="draftCommand !== undefined" class="note">已编辑，复制会使用下方文本。打开终端和开始训练仍使用表单参数。</p>
-          </header>
+        <section v-panel-size data-layout-id="command" class="panel command-panel" aria-label="训练命令预览">
+          <div class="command-tools">
+            <button v-if="draftCommand !== undefined" class="btn ghost" type="button"
+              :disabled="!generatedCommand" @click="draftCommand = undefined">恢复表单命令</button>
+            <button class="btn" type="button" :disabled="!commandText.trim()" @click="copyCommand">复制</button>
+          </div>
+          <p v-if="commandError" class="error-text" role="alert">{{ commandError }}</p>
+          <p v-if="draftCommand !== undefined" class="note">复制使用编辑稿，开始训练仍使用表单参数。</p>
           <textarea v-model="commandText" class="command-text input" aria-label="训练命令" spellcheck="false"
-              :placeholder="commandBusy ? '生成中…' : '输入训练命令'" rows="15" />
+            :placeholder="commandBusy ? '生成中…' : '输入训练命令'" rows="10" />
         </section>
       </div>
     </div>
@@ -559,20 +523,33 @@ function closeBrowser() {
 .extra-field { margin-top: 16px; border-top: 1px solid var(--line); }
 .extra-field summary { cursor: pointer; padding: 12px 0; color: var(--ink-soft); font-size: 13px; font-weight: 540; }
 
-.command-panel { display: flex; flex-direction: column; }
-.command-panel .panel-head { flex: none; gap: 10px; padding: 12px 16px; }
-.command-panel .panel-head p { margin: 0; flex-basis: 100%; }
-.command-tools, .command-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.command-tools { margin-left: auto; }
-.command-actions { flex-basis: 100%; }
+.command-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  width: 100%;
+  max-width: min(100%, 28rem);
+  justify-self: start;
+}
+.command-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 8px 10px 0;
+  background: var(--bone);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+.command-panel p { background: var(--bone); margin: 0; padding: 6px 14px 0; overflow-wrap: anywhere; }
 .command-panel .btn { min-height: 30px; padding: 5px 10px; font-size: 12px; }
 .command-text {
   flex: 1 1 auto;
-  min-height: 120px;
+  min-height: 6rem;
+  field-sizing: content;
   resize: none;
   border: 0;
-  border-radius: 0;
-  padding: 14px 16px;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  padding: 6px 14px 14px;
   background: var(--bone);
   overflow-wrap: anywhere;
   font: 12px/1.65 var(--font-mono);

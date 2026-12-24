@@ -43,6 +43,8 @@ function apply() {
   if (props.disabled || !proposed.value.length) return
   emit('apply', Object.fromEntries(proposed.value.map(({ key, value }) => [key, value])))
 }
+
+defineExpose({ apply, hasSuggestions: computed(() => proposed.value.length > 0) })
 </script>
 
 <template>
@@ -58,27 +60,21 @@ function apply() {
         </div>
       </dl>
       <p v-for="warning in suggestion.warnings" :key="warning" class="warning">{{ warning }}</p>
-      <div class="advice-foot">
-        <details v-if="suggestion.reasons?.length">
-          <summary>估算依据</summary>
-          <p v-for="reason in suggestion.reasons" :key="reason">{{ reason }}</p>
-        </details>
-        <button v-if="proposed.length" class="btn" type="button" :disabled="disabled" @click="apply">应用建议</button>
-      </div>
+      <details v-if="suggestion.reasons?.length">
+        <summary>估算依据</summary>
+        <p v-for="reason in suggestion.reasons" :key="reason">{{ reason }}</p>
+      </details>
     </template>
   </section>
 </template>
 
 <style scoped>
 .advice { display: grid; gap: 10px; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
-.advice-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.btn { min-height: 30px; padding: 5px 10px; font-size: 12px; }
 .advice p, dl, dd { margin: 0; }
 dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 92px), 1fr)); gap: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--bone); }
 dt, details { color: var(--muted); }
 dd { font-size: 14px; font-weight: 550; }
 summary { cursor: pointer; }
-details[open] { flex-basis: 100%; }
 .advice details p { margin-top: 5px; }
 .warning { color: var(--danger); }
 </style>

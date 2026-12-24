@@ -68,13 +68,16 @@ test('导入路径后切换策略，选择已检查的模型与权重，建议�
   await expect(batch).toHaveValue('6')
   await page.getByText('估算依据').click()
   await expect(page.getByText('显存余量')).toBeVisible()
-  await page.getByRole('button', { name: '应用建议' }).click()
+  const actions = page.locator('[data-layout-id=config] .panel-head')
+  await expect(actions.getByRole('button')).toHaveText(['应用建议', '重新估算'])
+  await actions.getByRole('button', { name: '应用建议' }).click()
   await expect(batch).toHaveValue('2')
   await page.getByRole('link', { name: '定位续训' }).click()
   await page.getByRole('button', { name: '选择恢复权重' }).click()
   await page.getByRole('button', { name: /可继续训练/ }).click()
   await page.getByRole('link', { name: '定位训练调参' }).click()
   await expect(page.getByText(/恢复原生训练/)).toBeVisible()
+  await expect(actions.getByRole('button', { name: '应用建议' })).toHaveCount(0)
   await expect(page.getByLabel('恢复权重', { exact: true })).toHaveValue(checkpoint)
   await page.getByRole('button', { name: '校验配置' }).click()
   await expect.poll(() => calls.find(c => c.path === '/validate')?.body.overrides).toMatchObject({
@@ -204,17 +207,9 @@ test('检查与训练共用单列路径、标识历史和实际划分参数', as
   expect(calls.some(c => c.path === '/dataset/delete')).toBe(false)
 })
 
-test('切换训练子页后保留草稿，显存清理须确认', async ({ page }) => {
+test('切换训练子页后保留草稿与调参栏宽度', async ({ page }) => {
   await mockTraining(page)
   await page.setViewportSize({ width: 1500, height: 950 })
-  let sent = 0
-  await page.route('**/api/gpu/preview', r => r.fulfill({ json: { threshold: 1024, ticket: 'one',
-    processes: [{ pid: 123, name: 'python', mib: 3040 }] } }))
-  await page.route('**/api/gpu/terminate', r => {
-    expect(r.request().postDataJSON()).toEqual({ ticket: 'one', confirm: true })
-    sent++
-    return r.fulfill({ json: { sent: [123], skipped: [] } })
-  })
   await page.goto('/train')
   await page.locator('.policy-select select').selectOption('bc')
   await expect(page.getByRole('combobox', { name: '数据集 repo_id' })).toHaveValue('')
@@ -247,18 +242,9 @@ test('切换训练子页后保留草稿，显存清理须确认', async ({ page 
   expect((await tuning.boundingBox())!.width).toBe(before)
   await expect(steps).toHaveValue('1234')
   await expect(page.locator('.command-text')).toHaveValue(/1234/)
-  const clean = page.getByText('关闭高显存进程')
-  page.once('dialog', dialog => dialog.dismiss())
-  await clean.click()
-  await expect(clean).toBeEnabled()
-  expect(sent).toBe(0)
-  page.once('dialog', dialog => dialog.accept())
-  await clean.click()
-  await expect(page.getByText(/已请求退出 1/)).toBeVisible()
-  expect(sent).toBe(1)
 })
 
-test('调参页保留命令草稿，复制使用编辑稿，终端使用表单参数', async ({ page }) => {
+test('紧凑命令框保留草稿，右上角复制使用编辑稿', async ({ page }) => {
   const calls = await mockTraining(page)
   await page.context().grantPermissions(['clipboard-write', 'clipboard-read'])
   await page.goto('/train')
@@ -275,9 +261,14 @@ test('调参页保留命令草稿，复制使用编辑稿，终端使用表单�
   await page.getByRole('link', { name: '定位训练调参' }).click()
   await expect(editor).toHaveValue(text)
   const card = page.locator('[data-layout-id="command"]')
-  for (const name of ['复制', '打开终端', '关闭浏览器', '关闭高显存进程', '恢复表单命令']) {
-    await expect(card.locator('header').getByRole('button', { name, exact: true })).toBeVisible()
-  }
+  await expect(card.locator('header, .command-actions')).toHaveCount(0)
+  await expect(card.getByRole('button')).toHaveText(['恢复表单命令', '复制'])
+  const copy = card.getByRole('button', { name: '复制', exact: true })
+  const bounds = (await card.boundingBox())!
+  const button = (await copy.boundingBox())!
+  expect(bounds.x + bounds.width - button.x - button.width).toBeLessThanOrEqual(12)
+  expect(button.y - bounds.y).toBeLessThanOrEqual(10)
+  expect(bounds.width).toBeLessThanOrEqual(448)
   await page.getByRole('button', { name: '收起子侧边栏' }).click()
   for (const height of [650, 440]) {
     await card.evaluate((el, h) => { el.style.height = h + 'px' }, height)
@@ -288,15 +279,12 @@ test('调参页保留命令草稿，复制使用编辑稿，终端使用表单�
   const reset = card.getByText('恢复表单命令')
   await expect(reset).toBeEnabled()
   await expect(editor).toHaveValue(text)
-  await card.locator('header').getByRole('button', { name: '复制' }).click()
+  await copy.click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text)
-  await card.getByRole('button', { name: '打开终端' }).click()
-  await expect.poll(() => calls.find(c => c.path === '/terminal')?.body).toMatchObject({
-    action: 'train', policy: 'bc', overrides: { 'train.steps': 4321, 'dataset.repo_id': 'local/demo' },
-  })
-  expect(JSON.stringify(calls.find(c => c.path === '/terminal')?.body)).not.toContain('临时实验')
+  expect(calls.some(c => c.path === '/terminal' || c.path.startsWith('/gpu/'))).toBe(false)
   await reset.click()
   await expect(editor).toHaveValue(/4321/)
+  await expect(card.getByRole('button')).toHaveText(['复制'])
 })
 
 test('切换训练数据集时只采用当前路径对应的划分', async ({ page }) => {
