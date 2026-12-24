@@ -1,19 +1,14 @@
 """单机训练按启动时的空闲显存选择当前进程可见的 CUDA 设备。"""
 from ..config import Config
+from ..config.validation import validate_training
 
 
 def plan_gpus(c: Config) -> list[int]:
     """返回逻辑卡号，按空闲显存降序、卡号升序排列。空列表沿用单设备流程。"""
+    validate_training(c)
     count = c.train.get('gpu_count', 1)
-    if type(count) is not int or count < 1:
-        raise ValueError('train.gpu_count 必须是正整数')
     if count == 1:
         return []
-    if c.train.device != 'cuda':
-        raise ValueError('多卡训练需要 train.device=cuda')
-    batch = c.train.batch_size
-    if type(batch) is not int or batch < count or batch % count:
-        raise ValueError('全局 train.batch_size 必须是正整数且能被 train.gpu_count 整除')
 
     import torch
 

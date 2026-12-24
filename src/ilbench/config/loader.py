@@ -36,7 +36,7 @@ def validate(config):
         steps, batch_size, lr = train['steps'], train['batch_size'], train['lr']
     except (KeyError, TypeError) as exc:
         raise ValueError('missing training settings: train.steps/train.batch_size/train.lr') from exc
-    if steps < 1 or batch_size < 1 or lr <= 0:
+    if steps < 1 or type(batch_size) is not int or batch_size < 1 or lr <= 0:
         raise ValueError('invalid training settings')
     validate_cross_fields(config)
 

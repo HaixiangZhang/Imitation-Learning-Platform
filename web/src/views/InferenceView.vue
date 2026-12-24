@@ -628,7 +628,7 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
     <div v-show="subCollapsed || !showForm || showConnection || section === '回放操作'" class="wide-aside">
       <PageSection v-if="server" class="server-deployment" title="服务器端部署">
         <div class="panel-body deployment">
-          <p>选择训练时的策略、可信的本机权重和设备，设置强随机令牌。主机端需使用同一令牌，令牌不会写入历史。</p>
+          <p>首次连接时，展开「SSH 配对」生成配对码，等待主机端申请并核对指纹后授权。选择训练时的策略、可信的本机权重和设备，生成并复制服务令牌。主机端需使用同一令牌，令牌不会写入历史。</p>
           <p>启动后保持服务运行，由主机端连接本机 SSH。每次只接受一个推理作业，关闭页面不会停止服务。</p>
           <details>
             <summary>使用终端启动</summary>
@@ -666,17 +666,16 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
       </section>
 
       <div v-if="mode === 'remote' && !server" v-show="!showCamera || subCollapsed" class="aside-grid">
-        <PageSection v-show="subCollapsed || showConnection" v-panel-size data-layout-id="remote" :title="subCollapsed ? '连接服务器' : '手动连接说明'">
+        <PageSection v-show="subCollapsed || showConnection" v-panel-size data-layout-id="remote" :title="subCollapsed ? '连接服务器' : '连接说明'">
           <div class="panel-body deployment">
-            <p>在服务器上选择「服务器端」并启动服务。本机填写 SSH 目标后点「一键连接」，再到「远程推理」核对地址并输入令牌。</p>
+            <p>首次连接请展开「SSH 配对」。已有 SSH 配置时，直接填写目标并点击「一键连接」。</p>
             <details>
               <summary>1 · 准备服务器</summary>
               <p>在服务器安装训练时使用的依赖，复制对应权重和处理器，并核对相机键、任务和归一化设置。</p>
             </details>
             <details>
               <summary>2 · 从工作站连接</summary>
-              <p>将 user@GPU_HOST 换成 GPU 电脑的 SSH 用户和地址，在本机执行并保持连接。</p>
-              <pre>python scripts/bind_remote.py user@GPU_HOST{{ forwardedPort !== port ? ' --local-port ' + forwardedPort : '' }}</pre>
+              <p>粘贴服务器端生成的配对码，点击「申请配对」。核对双方指纹，等待服务器授权后点击「一键连接」。</p>
               <p>在「远程推理」填写以下地址和同一令牌，依次测试连接、单帧预测和只读推理。每台服务同时只运行一个推理作业。</p>
               <pre>{{ tunnel }}</pre>
               <button class="btn" type="button" :disabled="locked"

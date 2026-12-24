@@ -49,6 +49,13 @@ def validate_cross_fields(config) -> None:
         raise ConfigValidationError(errors)
 
 
+def validate_training(config: dict) -> None:
+    """供选卡和命令构造复核，避免配置加载后改动绕过约束。"""
+    errors = _training(config)
+    if errors:
+        raise ConfigValidationError(errors)
+
+
 def _training(config) -> list[dict]:
     train = config.get('train')
     if not isinstance(train, dict):
@@ -56,12 +63,31 @@ def _training(config) -> list[dict]:
     issues = []
     count = train.get('gpu_count', 1)
     batch = train.get('batch_size')
+    sharded = train.get('model_sharding', False)
+    if type(sharded) is not bool:
+        issues.append(_issue('train.model_sharding', sharded, 'boolean', '模型分片开关必须为布尔值'))
+    elif sharded:
+        policy = config.get('policy')
+        if (not isinstance(policy, dict) or policy.get('name') != 'smolvla'
+                or policy.get('native_type') != 'smolvla' or policy.get('plugin') != 'ilbench.policies.smolvla:Plugin'):
+            issues.append(_issue('train.model_sharding', True, 'smolvla', '模型分片仅支持内置 SmolVLA 策略'))
+        backend = config.get('backend')
+        if not isinstance(backend, dict) or backend.get('train_command') != 'lerobot-train':
+            issues.append(_issue('backend.train_command', None, 'lerobot-train', '模型分片仅支持内置 lerobot-train 入口'))
+        if count != 2:
+            issues.append(_issue('train.gpu_count', count, 2, '模型分片需要恰好两张 GPU'))
+        if type(batch) is not int or batch < 1:
+            issues.append(_issue('train.batch_size', batch, 'integer >= 1', '模型分片的全局批大小必须为正整数'))
+        if train.get('resume') is not None:
+            issues.append(_issue('train.resume', None, 'null', '模型分片仅支持新训练，请清空续训路径'))
+        if train.get('extra') != {}:
+            issues.append(_issue('train.extra', None, '{}', '模型分片不支持高级覆盖，请清空 train.extra'))
     if type(count) is not int or count < 1:
         issues.append(_issue('train.gpu_count', count, 'integer >= 1', 'GPU 数量必须为正整数'))
     elif count > 1:
         if train.get('device') != 'cuda':
             issues.append(_issue('train.device', train.get('device'), 'cuda', '多卡训练需要选择 cuda'))
-        if type(batch) is not int or batch < count or batch % count:
+        if not sharded and (type(batch) is not int or batch < count or batch % count):
             issues.append(_issue('train.batch_size', batch, f'multiple of {count}', '全局批大小必须为 GPU 数量的正整数倍'))
     if 'distill_teacher' in train or 'distill_weight' in train:
         teacher = train.get('distill_teacher')

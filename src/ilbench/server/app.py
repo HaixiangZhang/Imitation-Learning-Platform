@@ -75,6 +75,7 @@ async def _shutdown(app: FastAPI) -> None:
         except Exception:
             logger.exception('failed to stop job runner')
     try:
+        await asyncio.to_thread(app.state.connection.pairing.cancel)
         await asyncio.to_thread(app.state.connection.stop)
     except Exception:
         logger.exception('failed to stop remote inference connection')

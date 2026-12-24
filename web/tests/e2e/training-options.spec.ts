@@ -6,10 +6,11 @@ test.beforeEach(async ({ page }) => {
     const policy = url.searchParams.get('policy') || 'bc'
     const data: Record<string, unknown> = {
       '/api/layout': { width: 205, collapsed: false, pages: {} },
-      '/api/policies': ['bc', 'act'], '/api/jobs': [],
+      '/api/policies': ['bc', 'act', 'smolvla'], '/api/jobs': [],
       '/api/config': {
         policy: { name: policy }, dataset: {},
         train: { steps: 100, batch_size: 8, device: 'cuda', gpu_count: 1, lr: 0.001, checkpoint_every: 10,
+          ...(policy === 'smolvla' ? { model_sharding: false } : {}),
           ...(policy === 'bc' ? { distill_teacher: null, distill_weight: 0.5 } : {}) },
       },
       '/api/models/checkpoints': { candidates: [{ path: 'resume/bc.pt', status: 'ok', detail: '训练检查点' }] },
@@ -78,6 +79,70 @@ test('CPU 不使用多卡，策略切换不携带 BC 教师', async ({ page }) =
   await page.getByRole('button', { name: '校验配置' }).click()
   const overrides = (await request).postDataJSON().overrides
   expect(overrides).toMatchObject({ 'train.device': 'cpu', 'train.gpu_count': 1 })
+  expect(Object.keys(overrides)).not.toContain('train.model_sharding')
   expect(Object.keys(overrides)).not.toContain('train.distill_teacher')
   expect(Object.keys(overrides)).not.toContain('train.distill_weight')
+})
+
+test('SmolVLA 分片限制与数据并行切换，设备和策略不继承分片', async ({ page }) => {
+  const policy = page.locator('.policy-select select')
+  const sharding = page.getByRole('checkbox', { name: '模型分片' })
+  const count = page.getByRole('spinbutton', { name: 'GPU 数量' })
+  const batch = page.getByLabel(/Batch size/)
+  const device = page.getByRole('combobox', { name: /设备/ })
+  const validate = page.getByRole('button', { name: '校验配置' })
+  const launch = page.getByRole('button', { name: '开始训练' })
+  async function readOverrides() {
+    const request = page.waitForRequest('**/api/validate')
+    await validate.click()
+    return (await request).postDataJSON().overrides
+  }
+  await openSection(page, '训练调参')
+  await expect(sharding).toHaveCount(0)
+  await policy.selectOption('smolvla')
+  await expect(sharding).toBeVisible()
+  await expect(sharding).not.toBeChecked()
+  await count.fill('4')
+  await sharding.check()
+  await expect(count).toHaveValue('2')
+  await expect(count).toBeDisabled()
+  await expect(page.getByText(/每张卡 .* 个样本/)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '重新估算' })).toHaveCount(0)
+  await batch.fill('0')
+  await expect(validate).toBeDisabled()
+  await batch.fill('1')
+  await expect(validate).toBeEnabled()
+  await openSection(page, '续训')
+  await page.getByLabel('恢复权重', { exact: true }).fill('checkpoints/train_config.json')
+  await expect(page.getByRole('alert')).toContainText('清空恢复权重')
+  await expect(launch).toBeDisabled()
+  await page.getByRole('button', { name: '清空恢复权重' }).click()
+  await openSection(page, '训练调参')
+  await page.locator('.extra-field summary').click()
+  const advanced = page.getByLabel(/点分键 JSON/)
+  await advanced.fill('{"+train.extra.num_workers":2}')
+  await expect(page.getByRole('alert')).toContainText('不支持高级覆盖')
+  await expect(validate).toBeDisabled()
+  await expect(launch).toBeDisabled()
+  await advanced.fill('{}')
+  await sharding.uncheck()
+  await expect(count).toHaveValue('4')
+  await expect(count).toBeEnabled()
+  await expect(validate).toBeDisabled()
+  await batch.fill('8')
+  await expect(page.getByText('每张卡 2 个样本')).toBeVisible()
+  expect(await readOverrides()).toMatchObject({ 'train.gpu_count': 4, 'train.model_sharding': false })
+  await sharding.check()
+  await device.selectOption('cpu')
+  await expect(sharding).toHaveCount(0)
+  expect(await readOverrides()).toMatchObject({ 'train.gpu_count': 1, 'train.model_sharding': false })
+  await device.selectOption('cuda')
+  await expect(sharding).not.toBeChecked()
+  await sharding.check()
+  await policy.selectOption('act')
+  await expect(sharding).toHaveCount(0)
+  expect(Object.keys(await readOverrides())).not.toContain('train.model_sharding')
+  await advanced.fill('{"+train.model_sharding":true}')
+  await expect(page.getByRole('alert')).toContainText('模型分片开关')
+  await expect(launch).toBeDisabled()
 })

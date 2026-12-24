@@ -1,12 +1,15 @@
 import json
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 from .base import PolicyPlugin
 from .gpu_plan import plan_gpus, visible_devices
 from .training_output import new_model_directory
 from .. import hub
 from ..config import snapshot
+from ..config.validation import validate_training
 from ..data.dataset import camera_keys, dataset, split
 from ..data.video import video_backend
 from ..models import require
@@ -49,9 +52,13 @@ def _resume_args(c, parts, keys):
 
 def train_args(c, output, parts, keys):
     # 子进程使用当前 Python，避免启动服务时 PATH 中缺少 conda 的脚本目录。
+    validate_training(c)
+    sharded = c.train.get('model_sharding', False)
     command = c.backend.train_command
     count = c.train.get('gpu_count', 1)
-    if count > 1:
+    if sharded:
+        args = [sys.executable, '-m', 'ilbench.policies.smolvla_sharded']
+    elif count > 1:
         if command != 'lerobot-train':
             raise ValueError('多卡训练只支持内置 lerobot-train 入口')
         # 子进程已限制 CUDA_VISIBLE_DEVICES，避免本机 Accelerate 配置重新选卡。
@@ -63,7 +70,7 @@ def train_args(c, output, parts, keys):
     args += [f'--dataset.video_backend={video_backend()}', f'--steps={c.train.steps}',
              f'--output_dir={output}', f'--save_freq={c.train.checkpoint_every}',
              '--policy.push_to_hub=false', f'--policy.device={c.train.device}']
-    if count > 1:
+    if count > 1 and not sharded:
         args.append(f'--batch_size={c.train.batch_size // count}')
     elif not c.train.resume:
         args.append(f'--batch_size={c.train.batch_size}')
@@ -89,6 +96,19 @@ def train_args(c, output, parts, keys):
     return args
 
 
+def _isolate_sharded_env(env: dict[str, str]) -> None:
+    """清理父进程的分布式启动参数，防止单进程分片加入外部进程组。"""
+    # 当前代码可能来自独立工作树，子进程必须优先导入同一份运行时。
+    source = str(Path(__file__).resolve().parents[2])
+    env['PYTHONPATH'] = os.pathsep.join(filter(None, (source, env.get('PYTHONPATH'))))
+    ranks = {'RANK', 'LOCAL_RANK', 'WORLD_SIZE', 'LOCAL_WORLD_SIZE', 'GROUP_RANK', 'ROLE_RANK',
+             'ROLE_WORLD_SIZE', 'MASTER_ADDR', 'MASTER_PORT'}
+    prefixes = ('ACCELERATE_', 'TORCHELASTIC_', 'OMPI_COMM_WORLD_', 'MV2_COMM_WORLD_', 'PMI_', 'PMIX_')
+    for key in list(env):
+        if key in ranks or key.startswith(prefixes):
+            del env[key]
+
+
 class Native(PolicyPlugin):
     def train(self, c):
         require(c, 'train')
@@ -97,10 +117,14 @@ class Native(PolicyPlugin):
         if devices:
             env['CUDA_VISIBLE_DEVICES'] = visible_devices(devices, env)
             # 不继承会强制所有 rank 跑在 CPU 或同一张卡上的环境覆盖。
-            env.pop('ACCELERATE_TORCH_DEVICE', None)
+            if c.train.get('model_sharding'):
+                _isolate_sharded_env(env)
+                print(f'SmolVLA 单进程模型分片：逻辑 GPU {devices}，全局批量 {c.train.batch_size}', flush=True)
+            else:
+                env.pop('ACCELERATE_TORCH_DEVICE', None)
+                print(f'多卡训练：逻辑 GPU {devices}，每卡批量 {c.train.batch_size // len(devices)}，'
+                      f'全局批量 {c.train.batch_size}', flush=True)
             env['ACCELERATE_USE_CPU'] = 'false'
-            print(f'多卡训练：逻辑 GPU {devices}，每卡批量 {c.train.batch_size // len(devices)}，'
-                  f'全局批量 {c.train.batch_size}', flush=True)
         output = snapshot(c)
         ds = dataset(c)
         parts = split(ds, c)

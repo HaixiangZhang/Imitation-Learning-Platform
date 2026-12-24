@@ -413,6 +413,15 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 - `POST /api/inference/connection/start` 主机端接受 `{role:"host", target:"user@gpu:2222", local_port:9100}`。可省略 SSH 端口（沿用 SSH 配置），可省略本地端口（沿用 `remote.server.port`），端口范围 1–65535。目标也可用 SSH 别名。转发两端仅限回环地址，返回的 URL 使用本地端口。服务器端接受 `{role:"server", policy, checkpoint, device, token}`。令牌仅传入服务子进程环境，不保存或回显。服务器只监听回环地址。主机以非交互 SSH 连接，必须已信任目标指纹。
 - `POST /api/inference/connection/stop` 接受 `{role}`。角色不一致、重复启动、远程作业期间断开隧道都会被拒绝。管理接口限本机，POST 使用 JSON。
 
+### SSH 配对
+
+以下操作均为 `POST /api/inference/pairing/<操作>`，限本机客户端、受信任的本地 Origin 和 JSON。无参数时发送 `{}`。状态包含 `active`、剩余秒数 `seconds`、服务器指纹 `server_fingerprint` 和待授权工作站指纹 `fingerprint`。
+
+- `interfaces` 返回候选私网 IPv4 列表 `addresses`。
+- `invite` 接收 `{address, ssh_port}`，登录端口默认 22。返回状态和一次性 `code`，限时 180 秒，只在选定 IP 的 TCP 8767 等待配对。请勿记录请求凭据或响应。
+- `join` 接收 `{code}`，核验临时 TLS 证书、服务端口和已登记的目标公钥，返回 `{target, fingerprint, server_fingerprint}`。不启动隧道。
+- `status` 返回状态，不返回配对码。`approve` 接收人工核对过的 `{fingerprint}`，仅授权当前有效请求。`cancel` 关闭待处理邀请，不撤销已有授权。两者均返回更新后的状态。
+
 ### POST /api/inference/remote/ping
 
 探测远端策略服务，请求体字段都可省略，缺省回落到 `configs/remote/default.yaml`。

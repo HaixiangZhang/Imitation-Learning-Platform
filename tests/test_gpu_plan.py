@@ -1,5 +1,7 @@
 import json
+import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +15,11 @@ def _config():
     c = load(['policy=act', 'train.device=cuda', 'train.batch_size=12'])
     c.train['gpu_count'] = 2
     return c
+
+
+def _sharded():
+    return load(['policy=smolvla', 'train.device=cuda', 'train.gpu_count=2',
+                 'train.model_sharding=true', 'train.batch_size=1'])
 
 
 def _fake_cuda(monkeypatch, memory):
@@ -65,8 +72,9 @@ def test_visible_devices_keeps_parent_mask():
             visible_devices([1, 0], {'CUDA_VISIBLE_DEVICES': mask})
 
 
-def test_native_launch_isolated_single_node_ddp(tmp_path, monkeypatch):
-    c = _config()
+@pytest.mark.parametrize('sharded', [False, True])
+def test_native_launch_isolated_single_node(tmp_path, monkeypatch, sharded):
+    c = _sharded() if sharded else _config()
     _fake_cuda(monkeypatch, [40, 10, 90])
     monkeypatch.setattr(native, 'require', lambda *_: None)
     monkeypatch.setattr(native, 'snapshot', lambda _: tmp_path)
@@ -76,7 +84,11 @@ def test_native_launch_isolated_single_node_ddp(tmp_path, monkeypatch):
     monkeypatch.setattr(native, 'video_backend', lambda: 'pyav')
     monkeypatch.setattr(native, 'new_model_directory', lambda *_: tmp_path / 'run')
     parent = {'CUDA_VISIBLE_DEVICES': 'GPU-a,GPU-b,GPU-c', 'HF_HUB_OFFLINE': '1',
-              'ACCELERATE_USE_CPU': 'true', 'ACCELERATE_TORCH_DEVICE': 'cuda:0'}
+              'ACCELERATE_USE_CPU': 'true', 'ACCELERATE_TORCH_DEVICE': 'cuda:0', 'PYTHONPATH': 'elsewhere'}
+    inherited = {'WORLD_SIZE': '4', 'LOCAL_RANK': '2', 'RANK': '3', 'MASTER_PORT': '5000',
+                 'OMPI_COMM_WORLD_SIZE': '4', 'PMI_SIZE': '4', 'ACCELERATE_USE_FSDP': 'true'}
+    if sharded:
+        parent.update(inherited)
     monkeypatch.setattr(native.hub, 'env', lambda _: dict(parent))
     launches = []
     monkeypatch.setattr(native.subprocess, 'run', lambda args, **kw: launches.append((args, kw)))
@@ -87,10 +99,19 @@ def test_native_launch_isolated_single_node_ddp(tmp_path, monkeypatch):
     assert env['CUDA_VISIBLE_DEVICES'] == 'GPU-c,GPU-a'
     assert env['HF_HUB_OFFLINE'] == '1' and env['ACCELERATE_USE_CPU'] == 'false'
     assert 'ACCELERATE_TORCH_DEVICE' not in env
-    assert args[:4] == [sys.executable, '-m', 'accelerate.commands.launch', '--multi_gpu']
-    assert '--num_processes=2' in args and '--num_machines=1' in args and '--gpu_ids=all' in args
-    assert args[args.index('--module') + 1] == 'lerobot.scripts.lerobot_train'
-    assert '--batch_size=6' in args and '--policy.device=cuda' in args
+    if sharded:
+        assert args[:3] == [sys.executable, '-m', 'ilbench.policies.smolvla_sharded']
+        assert not any(a.startswith(('--multi_gpu', '--num_processes', '--resume', '--config_path')) for a in args)
+        assert [a for a in args if a.startswith('--batch_size=')] == ['--batch_size=1']
+        assert '--policy.input_features=null' in args
+        assert inherited.keys().isdisjoint(env)
+        assert env['PYTHONPATH'].split(os.pathsep) == [str(Path(native.__file__).resolve().parents[2]), 'elsewhere']
+    else:
+        assert args[:4] == [sys.executable, '-m', 'accelerate.commands.launch', '--multi_gpu']
+        assert '--num_processes=2' in args and '--num_machines=1' in args and '--gpu_ids=all' in args
+        assert args[args.index('--module') + 1] == 'lerobot.scripts.lerobot_train'
+        assert '--batch_size=6' in args
+    assert '--policy.device=cuda' in args
     assert '--policy.push_to_hub=false' in args and f'--output_dir={tmp_path / "run"}' in args
 
 
@@ -125,4 +146,25 @@ def test_no_silent_fallback_to_custom_single_process_command(tmp_path):
     c = _config()
     c.backend['train_command'] = 'custom-train'
     with pytest.raises(ValueError, match='lerobot-train'):
+        native.train_args(c, tmp_path, {'train': [0]}, [])
+
+
+@pytest.mark.parametrize('memory', [[], [80], [10, None]])
+def test_sharding_does_not_fallback_when_gpus_are_missing(memory, monkeypatch):
+    _fake_cuda(monkeypatch, memory)
+    with pytest.raises(RuntimeError, match='CUDA|仅有 1 张'):
+        plan_gpus(_sharded())
+
+
+@pytest.mark.parametrize('change', [
+    {'gpu_count': 1}, {'gpu_count': 3}, {'device': 'cpu'}, {'batch_size': 0},
+    {'resume': 'training.json'}, {'extra': {'policy.device': 'cpu'}},
+])
+def test_sharding_rechecks_mutated_config_before_gpu_or_command(change, tmp_path, monkeypatch):
+    c = _sharded()
+    c.train.update(change)
+    monkeypatch.setitem(sys.modules, 'torch', None)
+    with pytest.raises(ValueError):
+        plan_gpus(c)
+    with pytest.raises(ValueError):
         native.train_args(c, tmp_path, {'train': [0]}, [])

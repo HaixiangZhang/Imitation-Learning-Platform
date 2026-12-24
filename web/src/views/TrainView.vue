@@ -34,6 +34,7 @@ const tuningFields: FieldSpec[] = [
 const fields: FieldSpec[] = [
   ...datasetFields, ...tuningFields,
   { key: 'policy.pretrained', blank: true, label: '底模路径' },
+  { key: 'train.model_sharding', label: '模型分片', type: 'boolean' },
   { key: 'train.gpu_count', label: 'GPU 数量', type: 'number' },
   { key: 'train.distill_teacher', label: '教师权重' },
   { key: 'train.distill_weight', label: '蒸馏权重', type: 'number' },
@@ -58,13 +59,36 @@ const resumePath = computed(() => String(values['train.resume'] || '').trim())
 const resuming = computed(() => studio.policy !== 'bc' && !!resumePath.value)
 const teacher = computed(() => studio.policy === 'bc' ? String(values['train.distill_teacher'] || '').trim() : '')
 const cuda = computed(() => values['train.device'] === 'cuda')
-const gpuCount = computed(() => cuda.value ? values['train.gpu_count'] : 1)
+const extra = ref('{}')
+const advanced = computed<{ changes: Record<string, unknown>; error: string }>(() => {
+  try {
+    return { changes: parseExtra(), error: '' }
+  } catch (cause) {
+    return { changes: {}, error: errorMessage(cause) }
+  }
+})
+const canShard = computed(() => ready.value && studio.policy === 'smolvla' && cuda.value)
+const sharding = computed(() => canShard.value && values['train.model_sharding'] === true)
+// 分片固定用两张卡，单独保留普通模式下的卡数草稿。
+const gpuCount = computed({
+  get: () => sharding.value ? 2 : cuda.value ? values['train.gpu_count'] : 1,
+  set: count => { values['train.gpu_count'] = count },
+})
+watch(cuda, enabled => {
+  if (!enabled) values['train.model_sharding'] = false
+})
 const optionsError = computed(() => {
   if (!ready.value) return ''
+  if (advanced.value.error) return advanced.value.error
   const count = gpuCount.value
   if (!Number.isSafeInteger(count) || count < 1) return 'GPU 数量必须是正整数。'
   const batch = values['train.batch_size']
-  if (count > 1 && (!Number.isSafeInteger(batch) || batch < 1 || batch % count !== 0)) {
+  if (sharding.value) {
+    if (!Number.isSafeInteger(batch) || batch < 1) return '模型分片的 Batch size 必须是正整数。'
+    if (resumePath.value) return '模型分片仅支持新训练，请在「续训」清空恢复权重或关闭模型分片。'
+    if (Object.keys(studio.config.train?.extra ?? {}).length) return '模型分片不支持 train.extra，请清空配置或关闭模型分片。'
+    if (Object.keys(advanced.value.changes).length) return '模型分片不支持高级覆盖，请清空点分键 JSON 或关闭模型分片。'
+  } else if (count > 1 && (!Number.isSafeInteger(batch) || batch < 1 || batch % count !== 0)) {
     return '全局 Batch size 必须是正整数且能被 GPU 数量整除。'
   }
   if (teacher.value && !teacher.value.endsWith('.pt')) return '教师权重需为本地 BC .pt 文件。'
@@ -75,7 +99,7 @@ const optionsError = computed(() => {
 const trainingStatus = computed(() => {
   if (!ready.value) return '请选择训练策略'
   return [datasetSummary(values['dataset.repo_id']) || '待填写数据集', cuda.value ? `GPU × ${gpuCount.value || '—'}` : 'CPU', tuningSummary.value,
-    resumePath.value ? '续训' : '新训练', teacher.value && '蒸馏'].filter(Boolean).join(' · ')
+    sharding.value && '模型分片', resumePath.value ? '续训' : '新训练', teacher.value && '蒸馏'].filter(Boolean).join(' · ')
 })
 const recommendationInputs = computed(() => ({
   policy: studio.policy,
@@ -105,6 +129,7 @@ function importRoot() {
 }
 watch(() => route.query, importRoot)
 watch(() => studio.config, () => {
+  if (studio.config.train?.model_sharding == null) values['train.model_sharding'] = false
   if (studio.config.train?.gpu_count == null) values['train.gpu_count'] = 1
   if (studio.config.train?.distill_weight == null) values['train.distill_weight'] = 0.5
   if (!Object.keys(retained).length) importRoot()
@@ -112,11 +137,10 @@ watch(() => studio.config, () => {
 }, { immediate: true })
 
 function applyRecommendation(changes: TrainingRecommendation['values']) {
-  if (locked.value || resuming.value) return
+  if (locked.value || resuming.value || sharding.value) return
   Object.assign(values, changes)
   toast.push('ok', '建议已填入训练参数，可继续调整。')
 }
-const extra = ref('{}')
 const advice = ref<InstanceType<typeof TrainRecommendation>>()
 const adviceVersion = ref(0)
 const generatedCommand = ref('')
@@ -228,15 +252,24 @@ function parseExtra(): Record<string, unknown> {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('高级覆盖必须是 JSON 对象')
   }
-  return parsed as Record<string, unknown>
+  const changes = parsed as Record<string, unknown>
+  for (const [key, value] of Object.entries(changes)) {
+    const path = key.trim().replace(/^[+~]+/, '')
+    if (path === 'train.model_sharding' || (path === 'train' && value && typeof value === 'object' && 'model_sharding' in value)) {
+      throw new Error('请通过「训练调参」中的模型分片开关设置并行方式。')
+    }
+  }
+  return changes
 }
 
 function overrides() {
   if (optionsError.value) throw new Error(optionsError.value)
-  const changes = { ...parseExtra(), ...collect() }
+  const changes = { ...advanced.value.changes, ...collect() }
   for (const { key } of fields) {
     if (values[key] !== '' && values[key] != null) changes[key] = values[key]
   }
+  if (studio.policy === 'smolvla') changes['train.model_sharding'] = sharding.value
+  else delete changes['train.model_sharding']
   changes['train.gpu_count'] = gpuCount.value
   if (values['train.resume']) changes['train.resume'] = resumePath.value || null
   if (studio.policy === 'bc') {
@@ -388,12 +421,17 @@ async function copyCommand() {
           <div class="panel-body">
             <div class="training-fields">
               <ConfigForm :fields="tuningFields" :values="values" :disabled="locked" />
+              <label v-if="canShard" class="check-row">
+                <input v-model="values['train.model_sharding']" type="checkbox" :disabled="locked" />
+                模型分片
+              </label>
               <label v-if="cuda" class="field">
                 <span class="field-label">GPU 数量</span>
-                <input v-model.number="values['train.gpu_count']" type="number" min="1" step="1"
-                  aria-label="GPU 数量" :disabled="locked" />
-                <span class="field-hint">多卡时自动选择可用显存较大的 GPU，均分全局批量。</span>
-                <span v-if="gpuCount > 1 && !optionsError" class="field-hint">每张卡 {{ values['train.batch_size'] / gpuCount }} 个样本</span>
+                <input v-model.number="gpuCount" type="number" min="1" step="1"
+                  aria-label="GPU 数量" :disabled="locked || sharding" />
+                <span v-if="sharding" class="field-hint">同一个 SmolVLA 模型按层分布在两张 GPU 上，每个样本依次经过两张卡，全局批量可设为 1。</span>
+                <span v-else class="field-hint">多卡数据并行时自动选择可用显存较大的 GPU，均分全局批量。</span>
+                <span v-if="!sharding && gpuCount > 1 && !optionsError" class="field-hint">每张卡 {{ values['train.batch_size'] / gpuCount }} 个样本</span>
               </label>
             </div>
 
@@ -414,7 +452,8 @@ async function copyCommand() {
             <TrainPath :key="studio.policy + '-resume'" id="train.resume" v-model="values['train.resume']" label="恢复权重"
               placeholder="可选，填写或选择检查点" :candidates="checkpoints"
               :scanning="checkpointBusy" :disabled="locked" :error="checkpointError" @scan="loadCheckpoints" />
-            <p class="note">训练总步数须大于已完成步数。原生策略单卡恢复单卡检查点时沿用原批量，涉及多卡时按当前全局批量分配。</p>
+            <p v-if="sharding" class="note">模型分片仅支持新训练。如需续训，请在「训练调参」关闭模型分片。</p>
+            <p v-else class="note">训练总步数须大于已完成步数。原生策略单卡恢复单卡检查点时沿用原批量，涉及多卡时按当前全局批量分配。</p>
             <button class="btn" type="button" :disabled="locked || !resumePath" @click="values['train.resume'] = ''">清空恢复权重</button>
           </div>
         </PageSection>
@@ -446,13 +485,14 @@ async function copyCommand() {
         :resize="resizeTuning" @reset="resizeTuning()" />
       <div v-show="visible('训练调参')" class="wide-aside">
         <PageSection v-panel-size data-layout-id="config" title="训练参数建议">
-          <template #actions>
+          <template v-if="!sharding" #actions>
             <button v-if="advice?.hasSuggestions" class="btn" type="button" :disabled="locked || resuming"
               @click="advice.apply()">应用建议</button>
             <button class="btn ghost" type="button" :disabled="locked || resuming" @click="adviceVersion++">重新估算</button>
           </template>
           <div class="panel-body">
-            <TrainRecommendation v-if="ready" ref="advice" :key="adviceVersion" :inputs="recommendationInputs" :fields="tuningFields"
+            <p v-if="sharding" class="note">模型分片仅支持新训练，不支持续训和高级覆盖。普通数据并行的显存估算不适用，建议从批量 1 开始。</p>
+            <TrainRecommendation v-else-if="ready" ref="advice" :key="adviceVersion" :inputs="recommendationInputs" :fields="tuningFields"
               :disabled="locked" :resuming="resuming" @apply="applyRecommendation" />
           </div>
         </PageSection>

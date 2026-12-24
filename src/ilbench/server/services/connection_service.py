@@ -4,6 +4,7 @@ import subprocess
 import sys
 from threading import Lock
 
+from .ssh_pairing import Pairing, pinned_options
 from ...config import load
 from ...paths import CONFIG_DIR, PROJECT_ROOT
 from ...remote_connection import port_number, server_args, tunnel
@@ -12,6 +13,7 @@ from ...remote_connection import port_number, server_args, tunnel
 class Connection:
     def __init__(self):
         self._lock = Lock()
+        self.pairing = Pairing()
         self._process = None
         self._role = None
         self._url = ''
@@ -42,6 +44,7 @@ class Connection:
             if body.role == 'host':
                 local_port = getattr(body, 'local_port', None)
                 command = tunnel(body.target, port, interactive=False, local_port=local_port)
+                command[1:1] = pinned_options(body.target)
                 if local_port is not None:
                     port = local_port
             else:
