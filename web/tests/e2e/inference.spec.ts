@@ -291,3 +291,49 @@ test('服务器扫描后直接显示 last 的数字步数回退，选择只填�
   await fallback.click()
   await expect(page.getByRole('combobox', { name: 'Checkpoint 路径' })).toHaveValue(path)
 })
+
+test('两端仅在就绪后提示成功，断开或进程退出撤销状态', async ({ page }) => {
+  await mockInference(page, { paths: [] })
+  let role: string | null = null
+  let ready = false
+  let error = ''
+  await page.route('**/api/inference/connection**', route => {
+    const req = route.request()
+    if (req.method() === 'POST') {
+      role = req.url().endsWith('/start') ? req.postDataJSON().role : null
+      ready = false
+    }
+    return route.fulfill({ json: { running: !!role, ready, role, error, url: 'http://127.0.0.1:9500/predict' } })
+  })
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  await click('远程推理')
+  await page.getByLabel('SSH 目标').fill('user@gpu')
+  const box = page.locator('.connection-controls')
+  await click('一键连接')
+  await expect(box).toContainText('正在建立 SSH 隧道')
+  await expect(box).not.toContainText('连接成功')
+  ready = true
+  await expect(box.locator('.ready')).toContainText('SSH 隧道连接成功')
+  await click('刷新状态')
+  await expect(page.locator('.toast').filter({ hasText: 'SSH 隧道连接成功' })).toHaveCount(1)
+  await click('断开隧道')
+  await expect(box.locator('.ready')).toHaveCount(0)
+  await click('服务器端')
+  await page.locator('.policy-select select').selectOption('bc')
+  await page.getByRole('combobox', { name: 'Checkpoint 路径' }).fill('models/bc.pt')
+  await page.getByLabel(/设备/).selectOption('cpu')
+  await page.getByLabel('服务令牌').fill('fake')
+  await click('一键启动服务')
+  await expect(box).toContainText('正在加载模型')
+  await expect(box).not.toContainText('启动成功')
+  ready = true
+  await click('刷新状态')
+  await expect(box.locator('.ready')).toContainText('策略服务启动成功')
+  await expect(page.locator('.toast').filter({ hasText: '策略服务启动成功' })).toHaveCount(1)
+  role = null
+  ready = false
+  error = '进程已退出'
+  await click('刷新状态')
+  await expect(box.getByRole('alert')).toContainText(error)
+  await expect(box.locator('.ready')).toHaveCount(0)
+})

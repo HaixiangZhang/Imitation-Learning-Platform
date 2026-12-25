@@ -32,6 +32,7 @@ export function predictRemote(payload: RemotePredictRequest) {
 export type ConnectionRole = 'host' | 'server'
 export interface ConnectionStatus {
   running: boolean
+  ready?: boolean | null
   role: ConnectionRole | null
   url: string
   error?: string

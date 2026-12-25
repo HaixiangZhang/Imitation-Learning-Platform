@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useToast } from '../composables/useToast'
 import SshPairing from './SshPairing.vue'
 import FieldHelp from './FieldHelp.vue'
 import { connection, type ConnectionRole, type ConnectionStatus } from '../api/inference'
@@ -70,27 +71,50 @@ const canStart = computed(() => server.value
 let version = 0
 let timer: number | undefined
 
+const toast = useToast()
+let awaitingStart = false
+let successToast: number | undefined
+function clearSuccess() {
+  if (successToast !== undefined) toast.remove(successToast)
+  successToast = undefined
+}
+const successMessage = computed(() => state.value?.role === 'server'
+  ? '策略服务启动成功，模型已加载'
+  : 'SSH 隧道连接成功')
+const ready = computed(() => state.value?.running && state.value.ready === true && !error.value)
+
 function update(result: ConnectionStatus) {
   if (state.value?.running && !result.running) emit('reset')
   state.value = result
   error.value = result.error || ''
   window.clearTimeout(timer)
-  if (result.running) timer = window.setTimeout(refresh, 4000)
+  if (!result.running) awaitingStart = false
+  if (!ready.value) clearSuccess()
+  if (awaitingStart && ready.value && result.role === props.role) {
+    awaitingStart = false
+    successToast = toast.push('ok', successMessage.value)
+  }
+  if (result.running) timer = window.setTimeout(refresh, result.ready === false ? 1200 : 4000)
 }
 
 async function refresh() {
   const id = ++version
+  window.clearTimeout(timer)
   try {
     const result = await connection.status()
     if (id === version) update(result)
   } catch (cause) {
-    if (id === version) error.value = errorMessage(cause)
+    if (id !== version) return
+    clearSuccess()
+    error.value = errorMessage(cause)
+    if (state.value?.running) timer = window.setTimeout(refresh, 4000)
   }
 }
 
 async function change(stop: boolean) {
   if (pending.value || props.disabled || (!stop && !canStart.value)) return
   const id = ++version
+  clearSuccess()
   changing.value = true
   pending.value = true
   error.value = ''
@@ -102,6 +126,7 @@ async function change(stop: boolean) {
           device: props.device === 'cuda' ? 'cuda' : 'cpu' }
       : { role: 'host', target: destination.value, local_port: localPort.value ? listen.value : undefined })
     if (id !== version) return
+    awaitingStart = !stop
     update(result)
     if (!stop && result.running && result.role === 'host' && result.url) emit('connected', result.url)
     if (result.running) {
@@ -109,7 +134,10 @@ async function change(stop: boolean) {
       tokenNotice.value = ''
     }
   } catch (cause) {
-    if (id === version) error.value = errorMessage(cause)
+    if (id === version) {
+      error.value = errorMessage(cause)
+      if (state.value?.running) timer = window.setTimeout(refresh, 4000)
+    }
   } finally {
     changing.value = false
     pending.value = false
@@ -118,6 +146,7 @@ async function change(stop: boolean) {
 
 onMounted(refresh)
 onBeforeUnmount(() => {
+  clearSuccess()
   ++version
   window.clearTimeout(timer)
 })
@@ -130,10 +159,17 @@ onBeforeUnmount(() => {
       <button type="button" class="btn ghost" :disabled="pending" @click="refresh">刷新状态</button>
     </div>
     <template v-if="state?.running">
-      <p role="status">{{ state.role === 'server' ? '策略服务' : 'SSH 隧道' }}进程运行中 · {{ state.url }}</p>
+      <div class="connection-state" :class="{ ready }" role="status" aria-live="polite">
+        <strong v-if="changing">正在停止…</strong>
+        <strong v-else-if="error">暂时无法确认连接状态</strong>
+        <strong v-else-if="ready">✓ {{ successMessage }}</strong>
+        <strong v-else-if="state.ready === false">{{ state.role === 'server' ? '正在加载模型，等待策略服务响应…' : '正在建立 SSH 隧道…' }}</strong>
+        <strong v-else>进程运行中，尚未确认就绪</strong>
+        <span class="mono">{{ state.url }}</span>
+      </div>
       <p v-if="state.role !== role" class="note">请切换到正在运行的角色，停止原进程后再启动。</p>
       <template v-else>
-        <p class="note">{{ server ? '模型加载可能需要一些时间。请在主机端测试连接，参数修改需重启服务。' : '在远程推理页填写服务令牌，再到「推理确认」测试连接。' }}</p>
+        <p v-if="!error && !changing && state.ready !== false" class="note">{{ server ? '请在主机端连接 SSH 隧道，并使用相同令牌测试连接。' : '请在「远程推理」填写访问令牌，再到「推理确认」测试服务连通性。' }}</p>
         <button type="button" class="btn" :disabled="disabled || pending" @click="change(true)">
           {{ server ? '停止策略服务' : '断开隧道' }}
         </button>
@@ -179,7 +215,7 @@ onBeforeUnmount(() => {
         <p>例如用户名为 robot，IP 为 192.168.1.20，填写 <code>robot@192.168.1.20</code>。SSH 默认端口为 22，若改为 2222，填写 <code>robot@192.168.1.20:2222</code>。右侧本地转发端口单独填写。已有 SSH 别名也可直接使用。</p>
       </FieldHelp>
       <button type="button" class="btn primary" :disabled="disabled || pending || !canStart" @click="change(false)">
-        {{ changing ? '正在启动…' : server ? '一键启动服务' : '一键连接' }}
+        {{ changing ? (server ? '正在启动…' : '正在连接…') : server ? '一键启动服务' : '一键连接' }}
       </button>
     </template>
     <SshPairing v-model:pending="pending" :server="server" :target="target"
@@ -190,6 +226,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .connection-controls { display: grid; gap: 10px; padding: 14px 0; font-size: 13px; overflow-wrap: anywhere; }
+.connection-state { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 12px; border-radius: var(--radius-sm); background: var(--bone); }
+.connection-state.ready { background: var(--sage-soft); color: var(--sage); }
+.connection-state .mono { font-size: 12px; }
 .connection-controls > .btn { justify-self: start; }
 .path-head { display: flex; justify-content: space-between; align-items: center; }
 .ssh-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, 28%); gap: 12px; align-items: end; }

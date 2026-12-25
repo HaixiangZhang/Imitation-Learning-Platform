@@ -19,6 +19,7 @@ export function useToast() {
     const id = ++sequence
     messages.push({ id, kind, text })
     window.setTimeout(() => remove(id), 4200)
+    return id
   }
 
   return { messages, push, remove }

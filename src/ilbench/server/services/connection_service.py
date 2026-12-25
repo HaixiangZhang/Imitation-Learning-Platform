@@ -1,5 +1,8 @@
 """One Studio-owned process per machine, independent of motion jobs."""
+from http.client import HTTPConnection, HTTPException
 import os
+from pathlib import Path
+import socket
 import subprocess
 import sys
 from threading import Lock
@@ -10,6 +13,44 @@ from ...paths import CONFIG_DIR, PROJECT_ROOT
 from ...remote_connection import port_number, server_args, tunnel
 
 
+def _owns_listener(pid: int, port: int) -> bool | None:
+    """Check the child's own loopback listener, never a previous process on the port."""
+    proc = Path('/proc') / str(pid)
+    address = f'{int.from_bytes(socket.inet_aton("127.0.0.1"), sys.byteorder):08X}:{port:04X}'
+    try:
+        with (proc / 'net/tcp').open() as table:
+            for line in table:
+                fields = line.split()
+                if len(fields) > 9 and fields[1] == address and fields[3] == '0A':  # TCP_LISTEN
+                    inode = fields[9]
+                    break
+            else:
+                return False
+        for fd in (proc / 'fd').iterdir():
+            try:
+                if os.readlink(fd) == f'socket:[{inode}]':
+                    return True
+            except FileNotFoundError:
+                continue
+        return False
+    except OSError:
+        return None
+
+
+def _responding(port: int) -> bool:
+    # The policy app is created after loading the model. Check its authentication
+    # challenge without retaining a token or issuing a prediction.
+    client = HTTPConnection('127.0.0.1', port, timeout=0.5)
+    try:
+        client.request('GET', '/health')
+        response = client.getresponse()
+        return response.status == 401 and response.getheader('content-type', '').startswith('application/json')
+    except (OSError, HTTPException):
+        return False
+    finally:
+        client.close()
+
+
 class Connection:
     def __init__(self):
         self._lock = Lock()
@@ -18,19 +59,30 @@ class Connection:
         self._role = None
         self._url = ''
         self._error = ''
+        self._port = 0
 
-    def _status(self):
+    def _status(self, *, probe=False):
         if self._process is not None and self._process.poll() is not None:
             hint = ('检查 SSH 免密登录、主机指纹和本地端口' if self._role == 'host'
                     else '检查模型、推理依赖、设备和端口')
             self._error = f'进程已退出（{self._process.returncode}），请{hint}'
             self._process = self._role = None
             self._url = ''
-        return dict(running=self._process is not None, role=self._role, url=self._url, error=self._error)
+        running = self._process is not None
+        ready = False
+        if probe and running:
+            listening = _owns_listener(self._process.pid, self._port)
+            if listening is None:
+                ready = None
+            elif listening:
+                ready = self._role == 'host' or _responding(self._port)
+            if self._process.poll() is not None:
+                return self._status()
+        return dict(running=running, ready=ready, role=self._role, url=self._url, error=self._error)
 
     def status(self):
         with self._lock:
-            return self._status()
+            return self._status(probe=True)
 
     def start(self, body):
         with self._lock:
@@ -64,6 +116,7 @@ class Connection:
                 )
             except OSError as exc:
                 raise ValueError('无法启动进程，请检查本机 SSH 或 Python 环境') from exc
+            self._port = port
             self._role = body.role
             self._url = f'http://127.0.0.1:{port}/predict'
             self._error = ''
