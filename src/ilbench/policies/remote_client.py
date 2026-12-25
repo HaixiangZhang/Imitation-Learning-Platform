@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from ..config.snapshot import redact
@@ -31,6 +33,36 @@ class RemoteClient:
         self._session = uuid.uuid4().hex
         self._step = 0
         self._opener = opener or urllib.request.urlopen
+        self._connection = None
+
+    @contextmanager
+    def rollout_connection(self):
+        """SSH 隧道内一个任务复用一个连接，不跨任务共享令牌或重试预测。"""
+        target = urlsplit(self.url)
+        if (target.scheme != 'http' or target.hostname not in ('127.0.0.1', '::1', 'localhost')
+                or self._opener is not urllib.request.urlopen):
+            yield
+            return
+        connection = http.client.HTTPConnection(target.hostname, target.port, timeout=self.timeout_s)
+        self._connection = connection
+        try:
+            yield
+        finally:
+            self._connection = None
+            connection.close()
+
+    def _tunnel_request(self, request):
+        connection = self._connection
+        try:
+            connection.request(request.get_method(), request.selector, request.data, dict(request.header_items()))
+            with connection.getresponse() as response:
+                content = response.read()
+                status = response.status
+        except Exception:
+            connection.close()
+            raise
+        # SSH 本地端口只指向固定服务。禁止转发重定向或回显错误正文。
+        return {'status': status, 'body': content, 'message': f'HTTP {status}'}
 
     def health_url(self) -> str:
         """``.../predict`` 换成 ``.../health``，其余地址追加 ``/health``。"""
@@ -93,6 +125,8 @@ class RemoteClient:
             request.remove_header('Authorization')
             request.add_unredirected_header('Authorization', 'Bearer ' + self.token)
         try:
+            if self._connection is not None:
+                return self._tunnel_request(request)
             with self._opener(request, timeout=self.timeout_s) as response:
                 content = response.read()
                 return {'status': int(getattr(response, 'status', 200)), 'body': content,

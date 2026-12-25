@@ -364,3 +364,27 @@ test('401 区分缺失与被拒的令牌，允许返回填写并重新验证', a
   await expect(page.getByText(/状态 200/)).toBeVisible()
   await expect(page.getByRole('button', { name: /开始远程推理/ })).toBeEnabled()
 })
+
+test('低带宽预览只供单帧和只读任务，不能与真机执行同时开启', async ({ page }) => {
+  await mockInference(page, { paths: [] })
+  await page.getByRole('button', { name: '远程推理', exact: true }).click()
+  await page.getByRole('combobox', { name: '远端推理地址' }).fill('http://127.0.0.1:9500/predict')
+  const preview = page.getByLabel(/低带宽预览/)
+  const motion = page.getByLabel(/真机推理（把动作下发给从臂）/)
+  await preview.check()
+  await expect(motion).toBeDisabled()
+  page.once('dialog', dialog => dialog.accept())
+  const capture = page.waitForRequest('**/api/inference/remote/predict')
+  await page.getByRole('button', { name: '单帧预测' }).click()
+  expect((await capture).postDataJSON()).toMatchObject({ capture: true, preview_low_bandwidth: true })
+  await preview.uncheck()
+  await motion.check()
+  await expect(preview).toBeDisabled()
+  await motion.uncheck()
+  await preview.check()
+  const launch = page.waitForRequest('**/api/launch')
+  await page.getByRole('button', { name: '开始远程推理（只读）' }).click()
+  expect((await launch).postDataJSON()).toMatchObject({
+    execute_remote: false, overrides: { 'remote.preview_low_bandwidth': true },
+  })
+})

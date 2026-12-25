@@ -51,7 +51,10 @@ def predict(body: RemotePredictRequest, jobs=Depends(get_jobs), stream=Depends(g
         with hardware_lock:
             require_idle_hardware(jobs)
             stream.stop()
-            observation = read_observation(load([]))
+            config = load([])
+            if body.preview_low_bandwidth is not None:
+                config.remote['preview_low_bandwidth'] = body.preview_low_bandwidth
+            observation = read_observation(config)
     except (ImportError, RuntimeError, OSError) as exc:
         raise ValueError(f'只读采样失败，请检查设备与依赖：{exc}') from exc
     return client.predict(observation)

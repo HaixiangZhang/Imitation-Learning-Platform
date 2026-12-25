@@ -4,6 +4,8 @@ token: ""
 timeout_s: 10.0
 # 留空表示发送 camera.keys 里的全部相机
 image_keys: []
+# 仅单帧验证和只读演练可用，降低 JPEG 质量以节省带宽
+preview_low_bandwidth: false
 # 独立策略服务只加载模型，不启动 Studio 或设备。建议通过 SSH 隧道访问。
 server:
   host: 127.0.0.1

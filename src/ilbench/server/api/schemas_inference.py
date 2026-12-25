@@ -7,6 +7,7 @@ from .schemas import RemoteSettingsRequest
 
 class RemotePredictRequest(RemoteSettingsRequest):
     capture: StrictBool = False
+    preview_low_bandwidth: StrictBool | None = None
     observations: dict[str, Any] = Field(default_factory=dict)
 
 

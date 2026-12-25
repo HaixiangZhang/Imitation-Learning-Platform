@@ -138,6 +138,8 @@ class JobService:
         config, args = resolve(policy, overrides)
         args.extend(inference_flags(action, local_mode, execute_remote, confirm))
         if action == 'remote':
+            if execute_remote and config['remote'].get('preview_low_bandwidth'):
+                raise ValueError('低带宽预览仅限只读，无法用于真机执行')
             if remote_token is None and any(k.lstrip('+') == 'remote.url' for k in (overrides or {})):
                 remote_token = ''
         ident = uuid.uuid4().hex[:12]

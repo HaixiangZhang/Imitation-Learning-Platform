@@ -323,3 +323,25 @@ def test_termination_releases_arm(tmp_path, arm, local):
         rollout_module.run_live(stop, config, local=local)
     assert exc.value.code == 143 and arm.disconnected and not arm.sent
     assert signal.getsignal(signal.SIGTERM) == original
+
+
+def test_remote_jpeg_optimized_without_changing_pixels():
+    import numpy as np
+
+    cv2 = pytest.importorskip('cv2')
+    frame = np.random.default_rng(11).integers(100, 125, size=(240, 320, 3), dtype=np.uint8)
+    _, original = cv2.imencode('.jpg', cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+    optimized = np.frombuffer(base64.b64decode(rollout_module._encode(frame)), dtype=np.uint8)
+    assert optimized.size < original.size
+    np.testing.assert_array_equal(cv2.imdecode(original, 1), cv2.imdecode(optimized, 1))
+    low = np.frombuffer(base64.b64decode(rollout_module._encode(frame, low_bandwidth=True)), dtype=np.uint8)
+    assert low.size < optimized.size
+    assert cv2.imdecode(low, 1).shape == frame.shape
+
+
+def test_low_bandwidth_preview_never_opens_writable_arm(tmp_path, arm):
+    config = config_for(tmp_path)
+    config.remote['preview_low_bandwidth'] = True
+    with pytest.raises(ValueError, match='低带宽预览仅限只读'):
+        rollout(lambda _: [0.] * 7, config, steps=1, execute=True, confirm=True)
+    assert arm.opened == []

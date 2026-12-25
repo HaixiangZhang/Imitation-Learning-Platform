@@ -70,6 +70,8 @@ def rollout(policy_fn, config, steps: int = 300, execute: bool = False, confirm:
     max_age = config.safety.max_action_age_s
     if type(max_age) not in (int, float) or not np.isfinite(max_age) or max_age <= 0:
         raise ValueError('safety.max_action_age_s 必须为有限正数')
+    if not local and execute and config.remote.get('preview_low_bandwidth'):
+        raise ValueError('低带宽预览仅限只读，无法用于真机执行')
     safety = Safety(config.safety)
     names = _joint_names()
     aliases = camera_aliases(config.camera['keys'], policy_fn) if local else {}
@@ -152,7 +154,9 @@ def _observations(arm, config, names, *, local=False) -> dict:
         name = key.removeprefix('observation.images.')
         if name not in raw:
             raise ValueError(f'相机 {name} 没有画面，请检查 configs/camera 绑定是否可用')
-        images[key] = raw[name] if local else _encode(raw[name])
+        images[key] = raw[name] if local else _encode(
+            raw[name], low_bandwidth=config.remote.get('preview_low_bandwidth') is True
+        )
     return {'state': state, 'images': images}
 
 
@@ -160,12 +164,16 @@ def _image_keys(config) -> list[str]:
     return list(config.remote.get('image_keys') or []) or list(config.camera.get('keys') or [])
 
 
-def _encode(frame) -> str:
+def _encode(frame, *, low_bandwidth=False) -> str:
     if isinstance(frame, (bytes, bytearray)):
         return base64.b64encode(frame).decode('ascii')
     import cv2
 
-    ok, buffer = cv2.imencode('.jpg', cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+    # 默认只优化熵编码，显式开启低带宽预览时才降低量化质量。
+    params = [cv2.IMWRITE_JPEG_OPTIMIZE, 1]
+    if low_bandwidth:
+        params.extend([cv2.IMWRITE_JPEG_QUALITY, 75])
+    ok, buffer = cv2.imencode('.jpg', cv2.cvtColor(frame, cv2.COLOR_RGB2BGR), params)
     if not ok:
         raise RuntimeError('相机帧 JPEG 编码失败')
     return base64.b64encode(buffer).decode('ascii')
