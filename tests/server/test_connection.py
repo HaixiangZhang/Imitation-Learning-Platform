@@ -1,3 +1,4 @@
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +15,7 @@ def process(monkeypatch):
     calls = []
 
     def fake(command, **kwargs):
-        proc = SimpleNamespace(returncode=None, pid=12345)
+        proc = SimpleNamespace(returncode=None, pid=12345, stderr=None)
         proc.poll = lambda: proc.returncode
         proc.terminate = lambda: setattr(proc, 'returncode', -15)
         proc.wait = lambda timeout: proc.returncode
@@ -167,3 +168,20 @@ def test_readiness_checks_listener_owner_and_challenge():
         assert connection_service._responding(port)
         worker.join(timeout=3)
     assert not connection_service._responding(port)
+
+
+@pytest.mark.parametrize('message,expected', [
+    ('kex_exchange_identification: Connection closed by remote host', '握手中断'),
+    ('Permission denied (publickey).', '公钥授权'),
+    ('Host key verification failed.', '指纹校验失败'),
+    ('bind: Address already in use', '端口被占用'),
+])
+def test_ssh_exit_reports_failure_stage_without_raw_output(monkeypatch, message, expected):
+    stream = BytesIO(f'private-name {message} private-path'.encode())
+    proc = SimpleNamespace(returncode=255, stderr=stream, poll=lambda: 255)
+    monkeypatch.setattr(connection_service.subprocess, 'Popen', lambda *args, **kwargs: proc)
+    with client() as api:
+        data = api.post(URL + '/start', json=dict(role='host', target='user@gpu')).json()
+        assert not data['running'] and not data['ready']
+        assert expected in data['error'] and '255' in data['error']
+        assert 'private' not in data['error'] and stream.closed
