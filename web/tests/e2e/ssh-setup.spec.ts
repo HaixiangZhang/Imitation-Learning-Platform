@@ -24,7 +24,7 @@ async function setup(page: Page, running = false) {
       '/api/dataset/available': { paths: [] }, '/api/stream': { cameras: [], remote: {} },
       '/api/inference/connection': { running, role: running ? 'server' : null, url: '' },
       '/api/inference/connection/start': { running: true, role: 'host', url },
-      '/api/inference/pairing/interfaces': { addresses: ['192.168.1.20'] },
+      '/api/inference/pairing/interfaces': { username: 'robot', addresses: ['192.168.1.20', '10.0.0.2'] },
       '/api/inference/pairing/status': status,
       '/api/inference/pairing/invite': { ...status, code },
       '/api/inference/pairing/approve': idle,
@@ -50,7 +50,7 @@ test('服务运行时生成配对码，重进后核对双方指纹并显式授�
   const port = panel.getByLabel('SSH 登录端口')
   await expect(port).toHaveValue('22')
   await port.fill('2222')
-  await panel.getByText('生成配对码').click()
+  await panel.getByRole('button', { name: '生成配对码' }).click()
   await expect(panel.getByLabel('临时配对码')).toHaveValue(code)
   expect(calls).toContainEqual({ path: 'invite', data: { address: '192.168.1.20', ssh_port: 2222 } })
   await panel.getByText('复制配对码').click()
@@ -75,7 +75,7 @@ test('服务运行时生成配对码，重进后核对双方指纹并显式授�
 
 test('取消邀请不授权，失败时保留重新配对入口', async ({ page }) => {
   const { calls, panel } = await setup(page, true)
-  const invite = panel.getByText('生成配对码')
+  const invite = panel.getByRole('button', { name: '生成配对码' })
   await invite.click()
   await panel.getByRole('button', { name: '取消配对' }).click()
   await expect(panel).toContainText('已取消配对')
@@ -111,6 +111,14 @@ test('手动连接保持端口校验，不在连接请求携带令牌或配对�
   const host = page.getByLabel('SSH 目标', { exact: true })
   const port = page.getByLabel('本地转发端口')
   const connect = page.getByRole('button', { name: '一键连接', exact: true })
+  await page.getByText('如何获取 SSH 目标？').click()
+  await expect(page.getByText('whoami', { exact: true })).toBeVisible()
+  await expect(page.getByText('hostname -I', { exact: true })).toBeVisible()
+  for (const ip of ['192.', '192.168.1', '192.168.1.256']) {
+    await host.fill('robot@' + ip)
+    await expect(connect).toBeDisabled()
+    await expect(page.getByText(/请填完整的服务器 IPv4 地址/)).toBeVisible()
+  }
   await host.fill('a@gpu;whoami')
   await expect(connect).toBeDisabled()
   await host.fill('robot@gpu:2222')
@@ -123,4 +131,18 @@ test('手动连接保持端口校验，不在连接请求携带令牌或配对�
   expect(calls.filter(c => c.path === 'start' || c.path === 'join')).toEqual([
     { path: 'start', data: { role: 'host', target: 'robot@gpu:2222', local_port: 9321 } },
   ])
+})
+
+test('服务器复制当前账号和所选网卡的 SSH 目标，不开启配对', async ({ page }) => {
+  await page.context().grantPermissions(['clipboard-write', 'clipboard-read'])
+  const { panel, calls } = await setup(page, true)
+  const copy = panel.getByRole('button', { name: '复制 SSH 目标' })
+  await expect(panel.locator('code')).toHaveText('robot@192.168.1.20:22')
+  await panel.getByLabel('本机局域网 IP').fill('10.0.0.2')
+  await panel.getByLabel('SSH 登录端口').fill('2222')
+  await copy.click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('robot@10.0.0.2:2222')
+  await panel.getByLabel('本机局域网 IP').fill('192.')
+  await expect(copy).toHaveCount(0)
+  expect(calls.some(c => ['invite', 'approve', 'start'].includes(c.path))).toBe(false)
 })

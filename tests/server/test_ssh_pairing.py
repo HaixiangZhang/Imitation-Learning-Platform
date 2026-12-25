@@ -148,3 +148,17 @@ def test_cancel_expiry_and_replaced_host(pair):
         host.join(code, 9000)
     assert not server.status()['fingerprint']
     assert old.read_text() == 'previous-host'
+
+
+def test_interfaces_exposes_only_ordinary_studio_login(monkeypatch):
+    monkeypatch.setattr(ssh, 'pwd', SimpleNamespace(getpwuid=lambda uid: SimpleNamespace(pw_name='robot')))
+    monkeypatch.setattr(ssh.subprocess, 'check_output', lambda *a, **kw:
+                        b'[{"addr_info":[{"scope":"global","local":"192.168.1.20"}]}]')
+    app = create_app(SimpleNamespace(runner=SimpleNamespace(shutdown=lambda: None)))
+    with TestClient(app, base_url='http://127.0.0.1:8765', client=('127.0.0.1', 50001)) as api:
+        assert api.post(URL + 'interfaces', json={}).status_code == 403
+        assert api.post(URL + 'interfaces', json={}, headers=ORIGIN).json() == {
+            'addresses': ['192.168.1.20'], 'username': 'robot'}
+        monkeypatch.setattr(ssh.pwd, 'getpwuid', lambda uid: SimpleNamespace(pw_name='root'))
+        assert api.post(URL + 'interfaces', json={}, headers=ORIGIN).json()['username'] == ''
+        assert not app.state.connection.pairing.status()['active']

@@ -10,8 +10,14 @@ const pending = defineModel<boolean>('pending', { required: true })
 const opened = ref(false)
 const addresses = ref<string[]>([])
 const address = ref('')
+const username = ref('')
 const sshPort = ref(22)
 const validPort = computed(() => Number.isInteger(sshPort.value) && sshPort.value > 0 && sshPort.value <= 65535)
+const sshTarget = computed(() => {
+  const ip = address.value.trim()
+  if (!username.value || !validPort.value || !addresses.value.includes(ip)) return ''
+  return username.value + '@' + ip + ':' + sshPort.value
+})
 const status = ref<PairingStatus>()
 const result = ref<PairingResult>()
 const code = ref('')
@@ -58,6 +64,7 @@ async function refresh() {
     if (current !== version) return
     update(next)
     error.value = ''
+    return next
   } catch (cause) {
     if (current !== version) return
     status.value = undefined
@@ -80,14 +87,19 @@ async function toggle(event: Event) {
   }
   if (!props.server || writing.value) return
   status.value = undefined
-  await refresh()
-  if (disposed || !opened.value || !status.value || addresses.value.length) return
+  const state = await refresh()
+  if (disposed || !opened.value || !state) return
+  const current = version
   try {
     const data = await pairing.interfaces()
-    if (disposed || !data.addresses?.length) return
-    addresses.value = data.addresses
+    if (disposed || !opened.value || current !== version) return
+    username.value = data.username ?? ''
+    addresses.value = data.addresses ?? []
     address.value ||= addresses.value[0] ?? ''
   } catch {
+    if (disposed || !opened.value || current !== version) return
+    addresses.value = []
+    username.value = ''
     // 接口枚举不可用时保留手动填写入口。
     notice.value = '未能列出网卡，请手动填写本机局域网 IP。'
   }
@@ -137,6 +149,15 @@ async function run(action: 'invite' | 'approve' | 'cancel' | 'join') {
   }
 }
 
+async function copyTarget() {
+  try {
+    await navigator.clipboard.writeText(sshTarget.value)
+    notice.value = '已复制 SSH 目标，请粘贴到主机端。'
+  } catch {
+    notice.value = '请手动选中并复制上方 SSH 目标。'
+  }
+}
+
 async function copyCode() {
   try {
     await navigator.clipboard.writeText(code.value)
@@ -158,7 +179,7 @@ onBeforeUnmount(() => {
     <summary>SSH 配对 · {{ server ? '授权工作站' : '连接 GPU 电脑' }}</summary>
     <div v-if="opened" class="pair-body" :aria-busy="writing">
       <template v-if="server">
-        <p>只在可信局域网发起配对。选定网卡将在 TCP 8767 端口监听，配对码有效期 180 秒。</p>
+        <p>生成配对码后，所选网卡将在 TCP 8767 端口监听 180 秒。仅在可信局域网使用。</p>
         <template v-if="!status">
           <button type="button" class="btn" :disabled="locked" @click="refresh">刷新配对状态</button>
         </template>
@@ -174,6 +195,12 @@ onBeforeUnmount(() => {
             <span class="field-label">SSH 登录端口</span>
             <input v-model.number="sshPort" type="number" min="1" max="65535" :disabled="locked" />
           </label>
+          <p v-if="addresses.length > 1">检测到多个地址，请选择主机端能访问的网卡 IP。</p>
+          <template v-if="sshTarget">
+            <p>SSH 目标（当前 Studio 账号） <code>{{ sshTarget }}</code></p>
+            <button type="button" class="btn" :disabled="locked" @click="copyTarget">复制 SSH 目标</button>
+          </template>
+          <p v-else>在 GPU 电脑终端用 <code>whoami</code> 查看登录账号，用 <code>hostname -I</code> 查看本机 IP。首次配对请用普通账号运行 Studio。</p>
           <button type="button" class="btn" :disabled="locked || !address.trim() || !validPort" @click="run('invite')">生成配对码</button>
         </template>
         <template v-else>
@@ -220,6 +247,7 @@ onBeforeUnmount(() => {
 summary { cursor: pointer; color: var(--clay); }
 .pair-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding-top: 10px; }
 .pair-body p { margin: 0; }
+.pair-body code { user-select: all; }
 .pair-body button { justify-self: start; }
 .pair-body textarea { width: 100%; min-width: 0; resize: vertical; font: 12px/1.5 var(--font-mono); }
 </style>
