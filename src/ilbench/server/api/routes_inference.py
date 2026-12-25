@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from ...config import load
 from ...policies.remote_client import RemoteClient
 from ...runtime.rollout import read_observation
-from ..services.ssh_pairing import interfaces
+from ..services.ssh_pairing import interfaces, login_user
 from ..deps import get_jobs, get_stream, hardware_lock, require_idle_hardware
 from .schemas import RemoteSettingsRequest
 from .routes_terminal import _allowed_origin
@@ -92,7 +92,7 @@ def _pairing(request: Request, service=Depends(_connection)):
 
 @router.post('/inference/pairing/interfaces')
 def pairing_interfaces(service=Depends(_pairing)):
-    return {'addresses': interfaces()}
+    return {'addresses': interfaces(), 'username': login_user()}
 
 
 @router.post('/inference/pairing/invite')

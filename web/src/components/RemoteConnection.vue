@@ -26,10 +26,16 @@ if (props.role === 'host') {
 const localPort = defineModel<string>('localPort', { required: true })
 const destination = computed(() => target.value.trim())
 const listen = computed(() => localPort.value ? Number(localPort.value) : props.port)
+const invalidIp = computed(() => {
+  const host = destination.value.split('@').pop()?.split(':')[0] ?? ''
+  if (!host.includes('.') || !/^[0-9.]+$/.test(host)) return false
+  const parts = host.split('.')
+  return parts.length !== 4 || parts.some(part => !/^(0|[1-9]\d{0,2})$/.test(part) || Number(part) > 255)
+})
 const validTarget = computed(() => {
   const host = destination.value
   const match = /^(?:[\w.][\w.-]*@)?\w[\w.-]*(?::([0-9]{1,5}))?$/.exec(host)
-  return host.length <= 255 && !!match && (!match[1] || validPort(match[1]))
+  return !invalidIp.value && host.length <= 255 && !!match && (!match[1] || validPort(match[1]))
 })
 function validPort(value: string) {
   return /^[0-9]{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535
@@ -151,7 +157,8 @@ onBeforeUnmount(() => {
               autocomplete="off" @input="emit('reset')" />
           </label>
         </div>
-        <p v-if="destination && !validTarget" class="error-text">请填写 SSH 别名或 user@host，可附加 :端口（1–65535）。</p>
+        <p v-if="invalidIp" class="error-text">请填完整的服务器 IPv4 地址，例如 robot@192.168.1.20。</p>
+        <p v-else-if="destination && !validTarget" class="error-text">请填写 SSH 别名或 user@host，可附加 :端口（1–65535）。</p>
         <p v-if="!validForward" class="error-text">本地转发端口应为 1–65535 的整数。</p>
         <p v-else class="note">本机 127.0.0.1:{{ listen }} → GPU 电脑 127.0.0.1:{{ port }}</p>
       </template>
@@ -165,9 +172,11 @@ onBeforeUnmount(() => {
         <p>服务令牌不会保存。遗失后请生成新令牌并重新启动策略服务。</p>
       </FieldHelp>
       <FieldHelp v-else title="如何获取 SSH 目标？">
-        <p>使用服务器的 SSH 登录账号和主机端可访问的地址，例如 <code>robot@192.168.1.20</code>。已配置 SSH 别名时也可直接填别名。</p>
-        <p>请服务器操作者确认账号和局域网 IP。使用下方配对功能时，工作台会自动填入目标。</p>
-        <p>首次使用请展开下方 SSH 配对。SSH 登录端口与推理端口相互独立。已有可用推理地址时可跳过 SSH。</p>
+        <p><strong>自动获取</strong>　在 GPU 电脑选择「服务器端」，展开「SSH 配对」，核对网卡和 SSH 登录端口，点击「复制 SSH 目标」。已有密钥登录时直接粘贴到上方。首次使用可通过配对码自动填入。</p>
+        <p><strong>手动查询</strong>　在 GPU 电脑的 Linux 终端运行以下命令。</p>
+        <p><code>whoami</code>　查看 SSH 登录用户名。</p>
+        <p><code>hostname -I</code>　列出本机 IP。若有多个地址，用 <code>ip -br -4 addr</code> 查看网卡，选择主机端能访问的局域网 IPv4，去掉末尾的 /24 等前缀长度。</p>
+        <p>例如用户名为 robot，IP 为 192.168.1.20，填写 <code>robot@192.168.1.20</code>。SSH 默认端口为 22，若改为 2222，填写 <code>robot@192.168.1.20:2222</code>。右侧本地转发端口单独填写。已有 SSH 别名也可直接使用。</p>
       </FieldHelp>
       <button type="button" class="btn primary" :disabled="disabled || pending || !canStart" @click="change(false)">
         {{ changing ? '正在启动…' : server ? '一键启动服务' : '一键连接' }}

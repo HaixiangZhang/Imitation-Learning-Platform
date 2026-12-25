@@ -31,6 +31,15 @@ def _address(value):
     return str(ip)
 
 
+def login_user() -> str:
+    """Account that owns the server-side Studio process and SSH authorization."""
+    try:
+        user = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return ''
+    return user if user != 'root' and re.fullmatch(r'[\w.][\w.-]*', user, re.ASCII) else ''
+
+
 def interfaces():
     try:
         raw = subprocess.check_output(['ip', '-j', '-4', 'addr', 'show', 'up'], timeout=3, stderr=subprocess.DEVNULL)
@@ -195,8 +204,8 @@ class Pairing:
         address = _address(address)
         port_number(ssh_port, 'SSH port')
         port_number(service_port)
-        user = pwd.getpwuid(os.getuid()).pw_name
-        if user == 'root' or not re.fullmatch(r'[\w.][\w.-]*', user, re.ASCII):
+        user = login_user()
+        if not user:
             raise ValueError('请使用普通 SSH 登录账号运行 Studio')
         if not HOST_KEY.is_file():
             raise ValueError('未找到 SSH 服务器 Ed25519 主机公钥，请检查 OpenSSH 服务')
