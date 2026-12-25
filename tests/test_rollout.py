@@ -345,3 +345,74 @@ def test_low_bandwidth_preview_never_opens_writable_arm(tmp_path, arm):
     with pytest.raises(ValueError, match='低带宽预览仅限只读'):
         rollout(lambda _: [0.] * 7, config, steps=1, execute=True, confirm=True)
     assert arm.opened == []
+
+
+def sequence_config(tmp_path):
+    config = config_for(tmp_path)
+    config.remote.update(async_enabled=True, chunk_size=6, control_hz=30)
+    return config
+
+
+def test_sequence_worker_replans_with_bounded_actions(tmp_path, arm):
+    import threading
+
+    config = sequence_config(tmp_path)
+    calls = []
+    owner = threading.get_ident()
+
+    def model(obs, size):
+        calls.append((threading.get_ident(), obs['state']))
+        return {'ok': True, 'actions': [[.02 * len(calls)] * 7 for _ in range(size)]}
+
+    report = rollout(model, config, steps=9, execute=True, confirm=True)
+    assert arm.opened == [True, False] and arm.disconnected
+    assert arm.sent[0]['joint_1.pos'] == .04  # First (probe) plan discarded.
+    assert len(arm.sent) == report['steps'] == 9
+    assert calls[0][0] == owner and all(t != owner for t, _ in calls[1:])
+    assert len(calls) >= 3 and calls[2][1][0] > 0
+    assert max(report['action_age_ms']) < 500 and not report['stale_chunks']
+
+
+def test_sequence_stale_probe_never_enables(tmp_path, arm):
+    import time
+
+    config = sequence_config(tmp_path)
+    config.safety['max_action_age_s'] = 0.05
+
+    def slow(obs, size):
+        time.sleep(.06)
+        return {'ok': True, 'actions': [[.02] * 7] * size}
+
+    with pytest.raises(TimeoutError, match='预检'):
+        rollout(slow, config, steps=1, execute=True, confirm=True)
+    assert arm.opened == [True] and arm.disconnected and not arm.sent
+    preview = rollout(slow, config, steps=2)
+    assert preview['stale_chunks'] == 1 and not preview['executed'] and not arm.sent
+
+
+def test_sequence_timeout_disconnects_before_pending_network_returns(tmp_path, arm):
+    from threading import Event
+
+    config = sequence_config(tmp_path)
+    disconnected = Event()
+    arm.disconnect = disconnected.set
+    requests = []
+
+    def model(obs, size):
+        requests.append(obs)
+        if len(requests) == 2:
+            disconnected.clear()
+        if len(requests) == 3:
+            assert disconnected.wait(2)
+        return {'ok': True, 'actions': [[.03] * 7] * size}
+
+    with pytest.raises(TimeoutError, match='过期'):
+        rollout(model, config, steps=10, execute=True, confirm=True)
+    assert len(requests) == 3 and disconnected.is_set()
+    assert 1 <= len(arm.sent) <= 6
+
+
+@pytest.mark.parametrize('bad', ['async_enabled=1', 'chunk_size=1', 'chunk_size=51', 'control_hz=0', 'control_hz=1.1'])
+def test_sequence_params_reject_invalid_inputs(bad):
+    with pytest.raises(ValueError):
+        load(['remote.' + bad])

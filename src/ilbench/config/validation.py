@@ -38,9 +38,25 @@ def is_dm(config) -> bool:
 def collect_errors(config) -> list[dict]:
     """收集所有跨字段错误，不抛异常；供需要结构化 errors 的接口使用。"""
     errors: list[dict] = []
-    for check in (_policy, _training, _plugins, _camera, _ports, _safety, _teleop_tolerances, _dataset_split):
+    for check in (_policy, _remote_sequence, _training, _plugins, _camera, _ports, _safety, _teleop_tolerances, _dataset_split):
         errors.extend(check(config))
     return errors
+
+
+def _remote_sequence(config) -> list[dict]:
+    remote = config.get('remote') or {}
+    if not isinstance(remote, dict):
+        return [_issue('remote', None, 'mapping', 'remote 必须为配置对象')]
+    issues = []
+    if type(remote.get('async_enabled', False)) is not bool:
+        issues.append(_issue('remote.async_enabled', remote['async_enabled'], 'boolean', '异步开关必须为布尔值'))
+    for key, minimum in [('control_hz', 1), ('chunk_size', 2)]:
+        if key in remote or remote.get('async_enabled'):
+            value = remote.get(key)
+            if type(value) is not int or not minimum <= value <= 50:
+                issues.append(_issue(f'remote.{key}', value, f'{minimum}..50',
+                                     f'remote.{key} 必须为 {minimum} 到 50 的整数'))
+    return issues
 
 
 def validate_cross_fields(config) -> None:

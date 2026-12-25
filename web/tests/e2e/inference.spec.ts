@@ -11,7 +11,7 @@ async function mockInference(page: Page, available: object, collapse = true) {
       '/api/policies': ['bc', 'act'],
       '/api/config': {
         dataset: { repo_id: 'unused', root: 'unused', train_fraction: 0.8, val_fraction: 0.1 },
-        remote: { server: { port: 9500 } },
+        remote: { server: { port: 9500 }, async_enabled: false, chunk_size: 16, control_hz: 30 },
       },
       '/api/jobs': [],
       '/api/dataset/available': available,
@@ -386,5 +386,44 @@ test('低带宽预览只供单帧和只读任务，不能与真机执行同时�
   await page.getByRole('button', { name: '开始远程推理（只读）' }).click()
   expect((await launch).postDataJSON()).toMatchObject({
     execute_remote: false, overrides: { 'remote.preview_low_bandwidth': true },
+  })
+})
+
+test('异步动作序列沿用配置，校验控制参数并在更改后撤销真机授权', async ({ page }) => {
+  await mockInference(page, { paths: [] })
+  await page.getByRole('button', { name: '远程推理', exact: true }).click()
+  await page.getByRole('combobox', { name: '远端推理地址' }).fill('http://127.0.0.1:9500/predict')
+  const sequence = page.getByLabel('异步动作序列与主机本地控制')
+  const size = page.getByLabel('每组动作数')
+  const hz = page.getByLabel('主机控制频率（Hz）')
+  const launch = page.getByRole('button', { name: /开始远程推理/ })
+  await expect(sequence).not.toBeChecked()
+  await expect(size).toHaveCount(0)
+  await sequence.check()
+  await expect(size).toHaveValue('16')
+  await expect(hz).toHaveValue('30')
+  await size.fill('1')
+  await expect(page.getByText(/每组动作数须为/)).toBeVisible()
+  await expect(launch).toBeDisabled()
+  await size.fill('50')
+  for (const invalid of ['0', '51', '0.5']) {
+    await hz.fill(invalid)
+    await expect(launch).toBeDisabled()
+  }
+  await hz.fill('20')
+  const motion = page.getByLabel('真机推理（把动作下发给从臂）')
+  const confirm = page.getByLabel('我确认现场安全，允许驱动真实机械臂')
+  await motion.check()
+  await confirm.check()
+  await expect(launch).toBeEnabled()
+  await size.fill('12')
+  await expect(confirm).not.toBeChecked()
+  await expect(launch).toBeDisabled()
+  await motion.uncheck()
+  const submitted = page.waitForRequest('**/api/launch')
+  await launch.click()
+  expect((await submitted).postDataJSON()).toMatchObject({
+    execute_remote: false, confirm: false,
+    overrides: { 'remote.async_enabled': true, 'remote.chunk_size': 12, 'remote.control_hz': 20 },
   })
 })

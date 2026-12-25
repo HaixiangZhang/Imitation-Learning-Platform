@@ -153,6 +153,20 @@ class Native(PolicyPlugin):
             camera_keys = tuple(key for key in (cfg.input_features or {}) if key.startswith('observation.images.'))
 
             def reset(self): model.reset()
+            def predict_chunk(self, obs: dict, chunk_size: int):
+                predict = getattr(model, 'predict_action_chunk', None)
+                if not callable(predict):
+                    raise NotImplementedError('模型不支持原生动作序列')
+                batch = {k: v for k, v in obs.items() if k.startswith('observation.') or k == 'task'}
+                with torch.inference_mode():
+                    actions = predict(pre(batch))
+                    if actions.ndim != 3 or actions.shape[0] != 1 or actions.shape[1] < 2:
+                        raise NotImplementedError('模型没有返回单批次多步动作')
+                    # post 接收与 select_action 相同的 [B, D]，逐步还原到真实关节单位。
+                    return torch.stack([
+                        post(action).reshape(-1) for action in actions[:, :chunk_size].unbind(1)
+                    ]).detach().float().cpu().numpy()
+
             def __call__(self,obs):
                 batch={k:v for k,v in obs.items() if k.startswith('observation.') or k=='task'}
                 with torch.inference_mode(): return post(model.select_action(pre(batch))).detach().cpu().numpy().reshape(-1)

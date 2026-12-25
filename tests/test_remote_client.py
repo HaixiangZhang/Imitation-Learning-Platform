@@ -189,3 +189,24 @@ def test_tunnel_keeps_connection_and_never_replays_on_disconnect():
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_predict_chunk_checks_step_length_and_values_without_retry():
+    rows = [[0.1] * 7, [0.2] * 7]
+    fake = opener(body=json.dumps({'step': 0, 'actions': rows}).encode())
+    client = RemoteClient(URL, token='test', opener=fake)
+    for bad in (None, False, 1, 2.5, 51):
+        assert not client.predict_chunk({}, bad)['ok']
+    assert not fake.calls
+    assert client.predict_chunk({}, 3)['actions'] == rows
+    request, _ = fake.calls[0]
+    assert json.loads(request.data) == {'observations': {}, 'chunk_size': 3}
+    assert request.get_header('X-ilbench-step') == '0'
+    assert request.get_header('Authorization') == 'Bearer test'
+    assert not client.predict_chunk({}, 3)['ok']  # 重放步号 0
+    assert len(fake.calls) == 2
+
+    for bad in ([rows[0]], rows * 2, [[1] * 6] * 2, [[True] * 7] * 2, [[float('nan')] * 7] * 2):
+        invalid = opener(body=json.dumps({'step': 0, 'actions': bad}).encode())
+        assert RemoteClient(URL, opener=invalid).predict_chunk({}, 2)['actions'] is None
+    assert '更新' in RemoteClient(URL, opener=opener()).predict_chunk({}, 2)['message']

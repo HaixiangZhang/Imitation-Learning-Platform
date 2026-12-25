@@ -163,7 +163,7 @@ test('remote motion requires both confirmations and uses dedicated fields', asyn
   expect(Object.keys(body.overrides)).not.toContain('inference.execute')
   await expect(page).toHaveURL(/jobs\?id=latest/)
   await expect(page.getByRole('button', { name: /older/ })).toBeVisible()
-  expect(missingChunk).toBe(true)
+  expect(missingChunk).toBe(false)
   expect(calls.filter(path => path === '/api/launch')).toHaveLength(1)
 })
 

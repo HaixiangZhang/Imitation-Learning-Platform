@@ -245,6 +245,25 @@ function switchRole(next: ConnectionRole) {
 }
 const visibleLocalFields = computed(() => localFields.filter(f =>
   !f.key.startsWith('dataset.') && f.key !== 'inference.checkpoint' && (!liveLocal.value || f.key !== 'inference.split')))
+const asyncEnabled = ref(false)
+const chunkSize = ref<number | string>('')
+const controlHz = ref<number | string>('')
+const asyncAvailable = computed(() => typeof config.value.remote?.async_enabled === 'boolean')
+watch(config, value => {
+  asyncEnabled.value = value.remote?.async_enabled === true
+  chunkSize.value = value.remote?.chunk_size ?? ''
+  controlHz.value = value.remote?.control_hz ?? ''
+}, { immediate: true })
+
+const sequenceError = computed(() => {
+  if (!asyncEnabled.value) return ''
+  const count = Number(chunkSize.value)
+  const hz = Number(controlHz.value)
+  if (!Number.isInteger(count) || count < 2 || count > 50) return '每组动作数须为 2 至 50 的整数。'
+  if (!Number.isInteger(hz) || hz < 1 || hz > 50) return '主机控制频率须为 1 至 50 的整数。'
+  return ''
+})
+
 const lowBandwidth = ref(false)
 const executeArm = ref(false)
 watch(lowBandwidth, () => {
@@ -253,7 +272,7 @@ watch(lowBandwidth, () => {
 })
 const confirmSafety = ref(false)
 watch([mode, liveLocal, () => studio.selectedPolicy], () => { executeArm.value = false })
-watch([mode, liveLocal, executeArm, () => studio.selectedPolicy, local.values, remote.values], () => {
+watch([mode, liveLocal, executeArm, asyncEnabled, chunkSize, controlHz, () => studio.selectedPolicy, local.values, remote.values], () => {
   confirmSafety.value = false
 })
 watch(() => remote.values['remote.url'], () => {
@@ -360,11 +379,12 @@ function formatAction(action: number[]) {
 const actionLimitMs = computed(() => Number(getByPath(studio.config, 'safety.max_action_age_s')) * 1000)
 
 function formatLatency(ms: number) {
-  const warning = ms >= actionLimitMs.value ? '，已达到真机动作时限，请先排查延迟' : ''
+  const warning = ms >= actionLimitMs.value ? '，已达到真机动作时限，请仅做只读演练' : ''
   return `${Math.round(ms)}ms${warning}`
 }
 
 async function pingRemote() {
+  message.value = ''
   remoteError.value = ''
   pingText.value = ''
   predictText.value = ''
@@ -392,6 +412,7 @@ async function pingRemote() {
 
 /** 明确提示真实观测的发送目的地，采样时从臂保持只读。 */
 async function predictSingleFrame() {
+  message.value = ''
   remoteError.value = ''
   predictText.value = ''
   const payload = remotePayload()
@@ -422,6 +443,8 @@ async function predictSingleFrame() {
 }
 
 async function startRemote() {
+  message.value = ''
+  if (sequenceError.value || authRejected.value || locked.value) return
   if (executeArm.value && !confirmSafety.value) {
     message.value = '真机推理需要勾选现场安全确认。'
     return
@@ -443,6 +466,11 @@ async function startRemote() {
     'remote.url': payload.url,
     'remote.preview_low_bandwidth': lowBandwidth.value,
   }
+  if (asyncAvailable.value) overrides['remote.async_enabled'] = asyncEnabled.value
+  if (asyncEnabled.value) {
+    overrides['remote.chunk_size'] = Number(chunkSize.value)
+    overrides['remote.control_hz'] = Number(controlHz.value)
+  }
   if (payload.timeout_s !== undefined) overrides['remote.timeout_s'] = payload.timeout_s
   else delete overrides['remote.timeout_s']
   if (Number.isFinite(maxSteps)) overrides['inference.max_steps'] = maxSteps
@@ -450,6 +478,7 @@ async function startRemote() {
   delete overrides['remote.token']
   if (payload.url === getByPath(studio.config, 'remote.url')) delete overrides['remote.url']
   stream.value?.stopAll()
+  remoteError.value = ''
   await launch(overrides, {
     confirm: confirmSafety.value, action: 'remote', execute_remote: isRealRobot.value,
     remote_token: payload.token,
@@ -641,6 +670,28 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
           @click="savePaths">{{ mode === 'local' ? '保存路径' : '保存地址' }}</button>
         <div v-show="showActions || server">
           <p v-if="!subCollapsed && !server" class="note">{{ inferenceSummary }}</p>
+          <div v-if="mode === 'remote' && !server" class="sequence-options">
+            <label class="check-row">
+              <input v-model="asyncEnabled" type="checkbox" :disabled="locked || !asyncAvailable" />
+              <span>异步动作序列与主机本地控制</span>
+            </label>
+            <p v-if="ready && !asyncAvailable" class="note">当前主机配置不支持动作序列，请更新并重启工作台。</p>
+            <template v-if="asyncEnabled">
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field-label">每组动作数</span>
+                  <input v-model.number="chunkSize" type="number" min="2" max="50" step="1" :disabled="locked" />
+                </label>
+                <label class="field">
+                  <span class="field-label">主机控制频率（Hz）</span>
+                  <input v-model.number="controlHz" type="number" min="1" max="50" step="1" :disabled="locked" />
+                </label>
+              </div>
+              <p v-if="sequenceError" class="error-text" role="alert">{{ sequenceError }}</p>
+              <p class="note">两端需更新，模型需支持分块预测。控制频率应与模型训练帧率一致。单帧预测仍只返回一个动作。</p>
+              <p class="note">主机按节拍校验动作，拒绝下发过期动作。增加每组动作数不会延长时限。秒级延迟下请仅做只读演练。</p>
+            </template>
+          </div>
           <div v-if="deviceMode" class="safety-line" :inert="connecting">
             <label class="check-row">
               <input v-model="executeArm" type="checkbox" :disabled="locked || (mode === 'remote' && lowBandwidth)" />
@@ -693,7 +744,7 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
               class="btn"
               :class="executeArm ? 'danger' : 'primary'"
               type="button"
-              :disabled="locked || authRejected || (executeArm && !confirmSafety)"
+              :disabled="locked || authRejected || !!sequenceError || (executeArm && !confirmSafety)"
               @click="startRemote"
             >
               {{
@@ -774,8 +825,8 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
             <ul class="check-list">
               <li>在可信服务器上先加载模型，配置相同的相机键、任务和归一化。填写完整预测地址（如 https://host/predict）。工作台不会上传权重或启动远端服务。</li>
               <li>「测试连接」只发 GET，将末尾 /predict 换成 /health，其他地址追加 /health。连通不代表模型能预测。</li>
-              <li>「单帧预测」确认后只读采样一次。连续推理每步 POST observations，state 为六个关节角和夹爪开度，images 按相机键传 Base64 JPEG。</li>
-              <li>远端返回 action，依次为 J1–J6 目标角（弧度）和夹爪（0 张开、1 闭合）。内置服务按作业重置策略状态。使用第三方服务时请自行重置。</li>
+              <li>「单帧预测」确认后只读采样一次。同步推理每步、异步推理每组 POST observations，state 为六个关节角和夹爪开度，images 按相机键传 Base64 JPEG。</li>
+              <li>远端同步返回 action，异步返回 actions 序列。每个动作依次为 J1–J6 目标角（弧度）和夹爪（0 张开、1 闭合）。内置服务按作业重置策略状态。使用第三方服务时请自行重置。</li>
               <li>先只读检查预测。双重确认后才由本机限位、限制单步变化并下发。超时、反馈异常或动作无效时停止。可在运行记录点「停止」。</li>
             </ul>
           </div>
@@ -840,6 +891,8 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
 .paths { display: grid; grid-template-columns: minmax(0, 1fr); gap: 15px; }
 .path-head { display: flex; align-items: center; justify-content: space-between; }
 .save { margin: 12px 0; }
+
+.sequence-options { display: grid; gap: 10px; margin-bottom: 16px; }
 
 .safety-line .confirm-row {
   margin-top: 9px;

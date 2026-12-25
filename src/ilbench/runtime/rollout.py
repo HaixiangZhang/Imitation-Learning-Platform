@@ -50,9 +50,14 @@ def run_live(policy_fn, config, *, local: bool):
         report = rollout(policy_fn, config, steps=config.inference.max_steps,
                          execute=config.inference.execute, confirm=config.inference.confirm_execute,
                          local=local)
-    latency = sum(report['latencies']) / report['steps']
+    latency = sum(report['latencies']) / len(report['latencies'])
     summary = {'steps': report['steps'], 'latency_ms': round(latency, 3), 'executed': report['executed']}
     mode = '本地' if local else '远程'
+    if report.get('async_enabled'):
+        mode = '远程异步'
+        summary.update(chunks=len(report['latencies']), stale_chunks=report['stale_chunks'])
+        if report['stale_chunks']:
+            mode += '（含超时序列，仅供只读分析）'
     result.write(config, result.payload(
         'inference', 'success', f"{mode}推理 {report['steps']} 步，latency={latency:.3f}ms，执行={report['executed']}",
         metrics=summary, artifacts=[result.artifact('predictions', snapshot(config) / 'predictions.json')],
@@ -74,6 +79,11 @@ def rollout(policy_fn, config, steps: int = 300, execute: bool = False, confirm:
         raise ValueError('低带宽预览仅限只读，无法用于真机执行')
     safety = Safety(config.safety)
     names = _joint_names()
+    if not local and config.remote.get('async_enabled'):
+        from .async_rollout import run_sequence
+
+        report = run_sequence(policy_fn, config, steps, execute, names, safety)
+        return _save_report(config, report)
     aliases = camera_aliases(config.camera['keys'], policy_fn) if local else {}
 
     def predict(arm):
@@ -130,6 +140,10 @@ def rollout(policy_fn, config, steps: int = 300, execute: bool = False, confirm:
         raise RuntimeError('从臂失能失败，请立即检查设备状态')
     report = {'camera_aliases': aliases, 'mode': 'local' if local else 'remote', 'steps': len(actions), 'actions': actions, 'latencies': latencies,
               'executed': executed}
+    return _save_report(config, report)
+
+
+def _save_report(config, report):
     output = snapshot(config)
     (output / 'predictions.json').write_text(json.dumps(report, indent=2))
     return report
@@ -145,6 +159,10 @@ def _clip(action, current, safety):
 def _observations(arm, config, names, *, local=False) -> dict:
     """只在远程传输时压缩画面，本地保留原始 RGB。"""
     raw = arm.get_observation()
+    return _from_raw(raw, config, names, local=local)
+
+
+def _from_raw(raw, config, names, *, local=False):
     images = {}
     state = [float(raw[f'{name}.pos']) for name in names]
     if not np.isfinite(state).all():

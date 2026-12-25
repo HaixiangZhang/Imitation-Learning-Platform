@@ -2,6 +2,10 @@
 url: null
 token: ""
 timeout_s: 10.0
+# 每批请求动作数和训练时的动作频率。仅支持原生多步输出的策略可开启。
+async_enabled: false
+chunk_size: 16
+control_hz: 30
 # 留空表示发送 camera.keys 里的全部相机
 image_keys: []
 # 仅单帧验证和只读演练可用，降低 JPEG 质量以节省带宽

@@ -80,17 +80,34 @@ def create_app(config, token: str) -> FastAPI:
             inputs = policy_inputs(obs, config, aliases)
         except (ValueError, OSError, OverflowError, Image.DecompressionBombError) as exc:
             raise HTTPException(422, '请检查七维关节状态、相机键、JPEG 编码及图像大小') from exc
+        chunk_size = payload.get('chunk_size')
+        if 'chunk_size' in payload and (type(chunk_size) is not int or not 2 <= chunk_size <= 50):
+            raise HTTPException(422, 'chunk_size 必须为 2 到 50 的整数')
         with lock:
             if step and (session != current_session or step != next_step):
                 raise HTTPException(409, '推理会话已更换或帧序号错误，请重新启动作业')
             try:
-                if not step and hasattr(predictor, 'reset'):
+                if (not step or chunk_size) and hasattr(predictor, 'reset'):
                     predictor.reset()
+                if chunk_size:
+                    predict_chunk = getattr(predictor, 'predict_chunk', None)
+                    if not callable(predict_chunk):
+                        raise NotImplementedError
+                    actions = np.asarray(predict_chunk(inputs, chunk_size))
+                    if (actions.ndim != 2 or actions.shape[1] != ACTION_DIM or
+                            not 2 <= actions.shape[0] <= chunk_size or actions.dtype.kind not in 'fiu'
+                            or not np.isfinite(actions).all()):
+                        raise ValueError('模型未返回有效的七维动作序列')
+                    current_session, next_step = session, step + 1
+                    return {'actions': actions.astype(float).tolist(), 'step': step}
                 action = np.asarray(predictor(inputs), dtype=float)
                 if action.shape != (ACTION_DIM,) or not np.isfinite(action).all():
                     raise ValueError('模型输出并非七维有限动作')
                 current_session, next_step = session, step + 1
                 return {'action': action.tolist()}
+            except NotImplementedError as exc:
+                current_session, next_step = None, 0
+                raise HTTPException(501, '当前策略不支持该预测模式，请检查模型或改用单步推理') from exc
             except Exception as exc:
                 current_session, next_step = None, 0
                 logger.exception('模型预测失败')
