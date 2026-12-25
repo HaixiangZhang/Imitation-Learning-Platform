@@ -103,7 +103,9 @@ class RemoteClient:
             detail = _error_detail(exc)
             return {'status': int(exc.code), 'body': b'',
                     'message': f'HTTP {exc.code} {exc.reason}{detail}'}
-        except urllib.error.URLError as exc:
+        except (TimeoutError, urllib.error.URLError) as exc:
+            if isinstance(exc, TimeoutError) or isinstance(exc.reason, TimeoutError):
+                return {'status': 0, 'body': b'', 'message': f'请求超时（{self.timeout_s * 1000:g} ms）'}
             if self.token:
                 return {'status': 0, 'body': b'', 'message': '远端连接失败'}
             return {'status': 0, 'body': b'', 'message': f'连接失败：{exc.reason}'}

@@ -332,6 +332,13 @@ function formatAction(action: number[]) {
   return `[${items.join(', ')}]`
 }
 
+const actionLimitMs = computed(() => Number(getByPath(studio.config, 'safety.max_action_age_s')) * 1000)
+
+function formatLatency(ms: number) {
+  const warning = ms >= actionLimitMs.value ? '，已达到真机动作时限，请先排查延迟' : ''
+  return `${Math.round(ms)}ms${warning}`
+}
+
 async function pingRemote() {
   remoteError.value = ''
   pingText.value = ''
@@ -348,7 +355,7 @@ async function pingRemote() {
       remoteError.value = result.message || `远端返回状态 ${result.status}`
       return
     }
-    pingText.value = `状态 ${result.status} · ${Math.round(result.latency_ms)}ms`
+    pingText.value = `状态 ${result.status} · ${formatLatency(result.latency_ms)}`
   } catch (cause) {
     remoteError.value = `连接失败：${errorMessage(cause)}`
   } finally {
@@ -377,7 +384,7 @@ async function predictSingleFrame() {
       remoteError.value = result.message || '远端未返回动作'
       return
     }
-    predictText.value = `${formatAction(result.action)} · ${Math.round(result.latency_ms)}ms`
+    predictText.value = `${formatAction(result.action)} · ${formatLatency(result.latency_ms)}`
   } catch (cause) {
     remoteError.value = `预测失败：${errorMessage(cause)}`
   } finally {
@@ -623,6 +630,9 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
         </div>
         <p v-else-if="server" class="form-message">{{ message }}</p>
         <template v-else>
+          <p v-if="actionLimitMs > 0" class="note">
+            真机动作时限 {{ actionLimitMs }} ms，包含采样、网络传输和模型推理。调大请求超时不会延长此时限。
+          </p>
           <div v-if="pingText || predictText || remoteError" class="remote-result">
             <p v-if="pingText" class="note">连接：<b class="mono">{{ pingText }}</b></p>
             <p v-if="predictText" class="note">动作：<b class="mono">{{ predictText }}</b></p>
@@ -639,7 +649,7 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
             </button>
             <button
               class="btn"
-              :class="isRealRobot ? 'danger' : 'primary'"
+              :class="executeArm ? 'danger' : 'primary'"
               type="button"
               :disabled="locked || (executeArm && !confirmSafety)"
               @click="startRemote"
@@ -647,7 +657,7 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
               {{
                 busy
                   ? '正在提交…'
-                  : isRealRobot
+                  : executeArm
                     ? '开始远程推理（真机）'
                     : '开始远程推理（只读）'
               }}

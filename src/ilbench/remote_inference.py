@@ -42,6 +42,17 @@ def run(c):
         timeout,
     )
 
+    if c.inference.execute:
+        health = client.ping()
+        limit_ms = timeout * 1000
+        if not health['ok'] or health['latency_ms'] >= limit_ms:
+            reason = health['message'] if not health['ok'] else f"耗时 {health['latency_ms']:.1f} ms"
+            hint = '请检查访问令牌' if health['status'] in (401, 403) else '请检查网络和策略服务'
+            raise RuntimeError(
+                f'真机预检失败，未连接机械臂。/health {reason}（时限 {limit_ms:g} ms）。'
+                f'{hint}，先完成单帧预测和只读演练。'
+            )
+
     def policy_fn(observations):
         outcome = client.predict(observations)
         if not outcome['ok']:

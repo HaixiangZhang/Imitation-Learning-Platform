@@ -232,6 +232,22 @@ def test_remote_loopback_protocol_and_bad_response(tmp_path, arm):
             thread.join()
 
 
+@pytest.mark.parametrize('status, latency, message', [(401, 10, '令牌'), (200, 501, '501.0 ms')])
+def test_remote_preflight_before_arm(tmp_path, monkeypatch, status, latency, message):
+    from ilbench import remote_inference
+
+    config = config_for(tmp_path)
+    config.remote['url'] = 'http://policy.invalid/predict'
+    config.safety['max_action_age_s'] = 0.5
+    config.inference.update(execute=True, confirm_execute=True)
+    monkeypatch.setattr(remote_inference.RemoteClient, 'ping', lambda self: {
+        'ok': status == 200, 'status': status, 'latency_ms': latency, 'message': f'HTTP {status}',
+    })
+    monkeypatch.setattr(remote_inference, 'run_live', lambda *a, **kw: pytest.fail('opened arm'))
+    with pytest.raises(RuntimeError, match=f'真机预检失败.*{message}'):
+        remote_inference.run(config)
+
+
 def test_remote_failure_after_first_send_stops_execution(tmp_path, arm, monkeypatch):
     from ilbench.remote_inference import run
 
@@ -243,6 +259,9 @@ def test_remote_failure_after_first_send_stops_execution(tmp_path, arm, monkeypa
     def open_request(request, timeout):
         timeouts.append(timeout)
         if len(timeouts) == 1:
+            assert request.full_url == 'http://policy.invalid/health'
+            return io.BytesIO(b'{}')
+        if len(timeouts) == 2:
             return io.BytesIO(json.dumps({'action': [0.03] * len(JOINTS)}).encode())
         raise urllib.error.URLError('offline')
 
@@ -251,7 +270,7 @@ def test_remote_failure_after_first_send_stops_execution(tmp_path, arm, monkeypa
     with pytest.raises(RuntimeError, match='远端推理失败.*连接失败'):
         run(config)
 
-    assert timeouts == [min(config.remote.timeout_s, config.safety.max_action_age_s)] * 2
+    assert timeouts == [min(config.remote.timeout_s, config.safety.max_action_age_s)] * 3
     assert len(arm.sent) == 1 and arm.disconnected
     assert not (tmp_path / 'predictions.json').exists()
 

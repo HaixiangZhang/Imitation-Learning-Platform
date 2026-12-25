@@ -137,7 +137,7 @@ test('服务器复制当前账号和所选网卡的 SSH 目标，不开启配对
   await page.context().grantPermissions(['clipboard-write', 'clipboard-read'])
   const { panel, calls } = await setup(page, true)
   const copy = panel.getByRole('button', { name: '复制 SSH 目标' })
-  await expect(panel.locator('code')).toHaveText('robot@192.168.1.20:22')
+  await expect(panel.getByText('robot@192.168.1.20:22', { exact: true })).toBeVisible()
   await panel.getByLabel('本机局域网 IP').fill('10.0.0.2')
   await panel.getByLabel('SSH 登录端口').fill('2222')
   await copy.click()
