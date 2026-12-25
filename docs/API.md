@@ -444,6 +444,8 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 
 远端协议：`POST <url>` 收到 `{"observations": {...}}`，需返回 `{"action": [...]}`。响应为 `{"ok": true, "action": [0.1, ...], "latency_ms": 42, "message": "...", "raw": {...}}`；超时、连接失败、非 2xx、JSON 非法都返回 `ok: false` 加可读 `message`。
 
+启用异步序列时，在作业 overrides 设置 `remote.async_enabled=true`、`remote.chunk_size`（整数 2–50，默认 16）和 `remote.control_hz`（整数 1–50，默认 30）。主机对策略服务的 `POST /predict` 请求在 `observations` 旁增加 `chunk_size`，沿用鉴权、会话和步号请求头，每次请求从最新观测独立预测。返回 `actions`（2 至请求数量行，每行七个有限数值）和 `step`（本次请求的整数步号，每组加一）。单步请求保持原格式。无原生序列能力返回 501，乱序返回 409。主机拒绝旧服务的单动作响应，不重复下发或自动降级。
+
 远程推理任务通过 `POST /api/launch` 的 `action: "remote"` 启动，实际执行 `python -m ilbench.remote_inference`。默认只读采样，不使能、不回零。仅当请求顶层同时有 `execute_remote: true` 和 `confirm: true` 时允许真机执行。通用 overrides 禁止覆盖 `inference.execute`、`inference.confirm_execute` 和令牌。临时令牌通过顶层 `remote_token` 传入，仅注入该任务子进程，配置快照和命令不记录令牌。覆盖远端 URL 时请显式提供新令牌。已带凭据的本地配置文件在编辑器中隐藏，不能在线覆盖。
 
 ## 视频流

@@ -58,6 +58,9 @@ def _rollout(c, client, timeout):
                 f'{hint}，先完成单帧预测和只读演练。'
             )
 
+    if c.remote.get('async_enabled'):
+        return run_live(client.predict_chunk, c, local=False)
+
     def policy_fn(observations):
         outcome = client.predict(observations)
         if not outcome['ok']:

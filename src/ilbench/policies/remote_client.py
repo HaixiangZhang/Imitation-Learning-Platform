@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from ..config.snapshot import redact
+from ..hardware.dm_arm.params import ACTION_DIM
 
 
 class RemoteClient:
@@ -106,6 +107,39 @@ class RemoteClient:
                     'message': '响应缺少数字数组 action', 'raw': None if self.token else data}
         return {'ok': True, 'action': [float(value) for value in action], 'latency_ms': latency,
                 'message': 'ok', 'raw': {'action': action} if self.token else data}
+
+    def predict_chunk(self, observations: dict, chunk_size: int) -> dict:
+        """请求一次独立规划，拒绝旧服务返回的单动作和乱序结果。"""
+        started = time.perf_counter()
+
+        def failed(message):
+            return {'ok': False, 'actions': None, 'latency_ms': _latency_ms(started), 'message': message}
+
+        if type(chunk_size) is not int or not 2 <= chunk_size <= 50:
+            return failed('chunk_size 必须为 2 到 50 的整数')
+        if not isinstance(observations, dict):
+            return failed('observations 必须是映射（dict）')
+        step = self._step
+        try:
+            body = json.dumps({'observations': observations, 'chunk_size': chunk_size}, allow_nan=False)
+            response = self._send(self.url, 'POST', body.encode())
+            if response['status'] == 501:
+                return failed('HTTP 501 当前策略不支持原生动作序列，请改用单步推理')
+            if not 200 <= response['status'] < 300:
+                return failed(response['message'])
+            data = json.loads(response['body'])
+            if not isinstance(data, dict) or 'actions' not in data:
+                return failed('未收到动作序列，请更新 GPU 端服务并检查模型支持')
+            if type(data.get('step')) is not int or data['step'] != step:
+                return failed('远端动作序列帧序号不匹配')
+            actions = data['actions']
+            if (not isinstance(actions, list) or not 2 <= len(actions) <= chunk_size
+                    or not all(_is_number_list(row) and len(row) == ACTION_DIM for row in actions)):
+                return failed('远端动作序列必须为多步七维有限数值')
+            return {'ok': True, 'actions': [list(map(float, row)) for row in actions],
+                    'latency_ms': _latency_ms(started), 'message': 'ok'}
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            return failed('无法编码观测或解析远端动作序列')
 
     def _require_url(self) -> None:
         if not self.url:

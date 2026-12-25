@@ -1,3 +1,4 @@
+import JobsView from './views/JobsView.vue'
 import { useStudio } from './stores/studio'
 import { loadDefaults } from './lib/layout'
 import { createRouter, createWebHistory, START_LOCATION } from 'vue-router'
@@ -50,7 +51,7 @@ const router = createRouter({
     {
       path: '/jobs',
       name: 'jobs',
-      component: () => import('./views/JobsView.vue'),
+      component: JobsView,
       meta: { title: '运行记录' },
     },
     {
