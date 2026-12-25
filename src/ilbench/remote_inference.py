@@ -42,6 +42,11 @@ def run(c):
         timeout,
     )
 
+    with client.rollout_connection():
+        return _rollout(c, client, timeout)
+
+
+def _rollout(c, client, timeout):
     if c.inference.execute:
         health = client.ping()
         limit_ms = timeout * 1000

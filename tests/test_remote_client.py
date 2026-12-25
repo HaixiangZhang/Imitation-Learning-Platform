@@ -144,3 +144,48 @@ def test_authenticated_remote_does_not_echo_token():
     assert 'Authorization' not in fake.calls[0][0].headers
     error = urllib.error.HTTPError(URL, 401, secret, {}, io.BytesIO(secret.encode()))
     assert secret not in str(RemoteClient(URL, token=secret, opener=opener(error=error)).ping())
+
+
+def test_tunnel_keeps_connection_and_never_replays_on_disconnect():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def do_GET(self):
+            self.rfile.read(int(self.headers.get('Content-Length', 0)))
+            calls.append((self.client_address, self.path, self.headers.get('Authorization'),
+                          self.headers.get('X-Ilbench-Session'), self.headers.get('X-Ilbench-Step')))
+            if len(calls) == 4:
+                self.close_connection = True
+                return
+            body = b'{"action":[0.1]}'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            client = RemoteClient(f'http://127.0.0.1:{server.server_port}/predict', 'test-only', 2)
+            with client.rollout_connection():
+                assert client.ping()['ok']
+                assert client.predict({})['ok']
+                assert client.predict({})['ok']
+                assert not client.predict({})['ok']
+            assert len({item[0] for item in calls}) == 1
+            assert [item[1] for item in calls] == ['/health', '/predict', '/predict', '/predict']
+            assert all(item[2] == 'Bearer test-only' for item in calls)
+            assert calls[1][3] and len({item[3] for item in calls[1:]}) == 1
+            assert [item[4] for item in calls] == [None, '0', '1', '2']
+            assert client._connection is None
+        finally:
+            server.shutdown()
+            thread.join()

@@ -245,7 +245,12 @@ function switchRole(next: ConnectionRole) {
 }
 const visibleLocalFields = computed(() => localFields.filter(f =>
   !f.key.startsWith('dataset.') && f.key !== 'inference.checkpoint' && (!liveLocal.value || f.key !== 'inference.split')))
+const lowBandwidth = ref(false)
 const executeArm = ref(false)
+watch(lowBandwidth, () => {
+  predictText.value = ''
+  confirmSafety.value = false
+})
 const confirmSafety = ref(false)
 watch([mode, liveLocal, () => studio.selectedPolicy], () => { executeArm.value = false })
 watch([mode, liveLocal, executeArm, () => studio.selectedPolicy, local.values, remote.values], () => {
@@ -401,6 +406,7 @@ async function predictSingleFrame() {
     const result = await predictRemote({
       ...payload,
       capture: true,
+      preview_low_bandwidth: lowBandwidth.value,
     })
     if (!result.ok) {
       if (/^HTTP 401\b/.test(result.message)) return rejectAuth(!!payload.token)
@@ -435,6 +441,7 @@ async function startRemote() {
   const overrides: Record<string, unknown> = {
     ...changes,
     'remote.url': payload.url,
+    'remote.preview_low_bandwidth': lowBandwidth.value,
   }
   if (payload.timeout_s !== undefined) overrides['remote.timeout_s'] = payload.timeout_s
   else delete overrides['remote.timeout_s']
@@ -636,7 +643,7 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
           <p v-if="!subCollapsed && !server" class="note">{{ inferenceSummary }}</p>
           <div v-if="deviceMode" class="safety-line" :inert="connecting">
             <label class="check-row">
-              <input v-model="executeArm" type="checkbox" :disabled="busy" />
+              <input v-model="executeArm" type="checkbox" :disabled="locked || (mode === 'remote' && lowBandwidth)" />
               <span>真机推理（把动作下发给从臂）</span>
             </label>
             <label v-if="executeArm" class="check-row confirm-row">
@@ -656,6 +663,11 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
         </div>
         <p v-else-if="server" class="form-message">{{ message }}</p>
         <template v-else>
+          <label class="check-row">
+            <input v-model="lowBandwidth" type="checkbox" :disabled="locked || executeArm" />
+            <span>低带宽预览（仅限单帧和只读演练）</span>
+          </label>
+          <p v-if="lowBandwidth" class="note">保持分辨率，JPEG 质量降至 75，可能影响预测。关闭后才能选择真机推理。</p>
           <p v-if="actionLimitMs > 0" class="note">
             真机动作时限 {{ actionLimitMs }} ms，包含采样、网络传输和模型推理。调大请求超时不会延长此时限。
           </p>

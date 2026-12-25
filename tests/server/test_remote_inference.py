@@ -197,3 +197,18 @@ def test_local_live_launch_and_hardware_lock(tmp_path):
         job['status'] = 'completed'
         service.store.write(job)
     assert stream.stop.call_count == 2
+
+
+def test_preview_option_reaches_capture_only_and_blocks_motion(tmp_path, monkeypatch):
+    monkeypatch.setattr(Runner, "start", lambda *a, **kw: pytest.fail("unexpected launch"))
+    client = client_for(tmp_path, monkeypatch, dict(CONFIG_REMOTE))
+    captured = []
+    monkeypatch.setattr(routes_inference, 'read_observation',
+                        lambda config: captured.append(config.remote.preview_low_bandwidth) or {})
+    response = client.post('/api/inference/remote/predict', json={'capture': True, 'preview_low_bandwidth': True})
+    assert response.status_code == 200 and captured == [True]
+    result = client.post('/api/launch', json={
+        'action': 'remote', 'confirm': True, 'execute_remote': True,
+        'overrides': {'remote.url': 'http://fake/predict', 'remote.preview_low_bandwidth': True},
+    })
+    assert result.status_code == 400 and '低带宽预览' in result.text

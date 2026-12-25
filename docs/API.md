@@ -436,6 +436,8 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 
 传入 `observations` 时直接转发。页面单帧预测使用 `capture: true`，确认后暂停预览，只读采集关节位置与相机图像并发送至指定地址。不可同时传非空 `observations`。不会执行返回动作。
 
+`capture: true` 时可传布尔值 `preview_low_bandwidth`，省略时沿用 `remote.preview_low_bandwidth`（默认关闭）。开启后以 JPEG 质量 75 编码原始帧，已编码帧不变。只读作业通过 `overrides` 设置 `remote.preview_low_bandwidth`，与 `execute_remote: true` 同时启用会返回 400。
+
 ```json
 {"url": "http://192.168.1.20:9000/predict", "capture": true}
 ```

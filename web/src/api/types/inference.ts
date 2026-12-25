@@ -17,6 +17,7 @@ export interface RemotePredictRequest {
   timeout_s?: number
   observations?: Record<string, unknown>
   capture?: boolean
+  preview_low_bandwidth?: boolean
 }
 
 export interface RemotePredictResult {
