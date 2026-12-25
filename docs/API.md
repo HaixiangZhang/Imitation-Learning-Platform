@@ -417,7 +417,7 @@ PYTHONPATH=src python -m ilbench.hardware.dm_arm.gripper close
 
 以下操作均为 `POST /api/inference/pairing/<操作>`，限本机客户端、受信任的本地 Origin 和 JSON。无参数时发送 `{}`。状态包含 `active`、剩余秒数 `seconds`、服务器指纹 `server_fingerprint` 和待授权工作站指纹 `fingerprint`。
 
-- `interfaces` 返回候选私网 IPv4 列表 `addresses` 和运行 Studio 的普通账号 `username`。无可用普通账号时用户名为空。
+- `interfaces` 返回候选私网 IPv4 列表 `addresses` 和运行 Studio 的普通账号 `username`。无可用普通账号时用户名为空。字段 `tailscale_ip` 返回本机 `tailscale0` 的 IPv4，未检测到时为 null。
 - `invite` 接收 `{address, ssh_port}`，登录端口默认 22。返回状态和一次性 `code`，限时 180 秒，只在选定 IP 的 TCP 8767 等待配对。请勿记录请求凭据或响应。
 - `join` 接收 `{code}`，核验临时 TLS 证书、服务端口和已登记的目标公钥，返回 `{target, fingerprint, server_fingerprint}`。不启动隧道。
 - `status` 返回状态，不返回配对码。`approve` 接收人工核对过的 `{fingerprint}`，仅授权当前有效请求。`cancel` 关闭待处理邀请，不撤销已有授权。两者均返回更新后的状态。

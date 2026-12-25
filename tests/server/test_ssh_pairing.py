@@ -158,7 +158,15 @@ def test_interfaces_exposes_only_ordinary_studio_login(monkeypatch):
     with TestClient(app, base_url='http://127.0.0.1:8765', client=('127.0.0.1', 50001)) as api:
         assert api.post(URL + 'interfaces', json={}).status_code == 403
         assert api.post(URL + 'interfaces', json={}, headers=ORIGIN).json() == {
-            'addresses': ['192.168.1.20'], 'username': 'robot'}
+            'addresses': ['192.168.1.20'], 'username': 'robot', 'tailscale_ip': None}
         monkeypatch.setattr(ssh.pwd, 'getpwuid', lambda uid: SimpleNamespace(pw_name='root'))
         assert api.post(URL + 'interfaces', json={}, headers=ORIGIN).json()['username'] == ''
         assert not app.state.connection.pairing.status()['active']
+
+
+def test_tailscale_address_identified_by_interface_not_address_range(monkeypatch):
+    monkeypatch.setattr(ssh.subprocess, 'check_output', lambda *a, **kw: b'''[
+        {"ifname":"eth0","addr_info":[{"scope":"global","local":"100.64.1.1"}]},
+        {"ifname":"tailscale0","addr_info":[{"scope":"global","local":"100.90.1.2"}]}
+    ]''')
+    assert ssh.interfaces() == (['100.64.1.1', '100.90.1.2'], '100.90.1.2')

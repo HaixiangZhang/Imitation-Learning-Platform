@@ -66,7 +66,7 @@ export interface PairingResult {
 
 const pairingPath = '/inference/pairing'
 export const pairing = {
-  interfaces: () => api.post<{ addresses: string[]; username?: string }>(pairingPath + '/interfaces', {}, options),
+  interfaces: () => api.post<{ addresses: string[]; username?: string; tailscale_ip?: string | null }>(pairingPath + '/interfaces', {}, options),
   invite: (address: string, ssh_port: number) =>
     api.post<PairingStatus & { code: string }>(pairingPath + '/invite', { address, ssh_port }, options),
   status: () => api.post<PairingStatus>(pairingPath + '/status', {}, options),

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useToast } from '../composables/useToast'
 import SshPairing from './SshPairing.vue'
 import FieldHelp from './FieldHelp.vue'
-import { connection, type ConnectionRole, type ConnectionStatus } from '../api/inference'
+import { connection, pairing, type ConnectionRole, type ConnectionStatus } from '../api/inference'
 import { errorMessage } from '../lib/format'
 
 const props = defineProps<{
@@ -47,6 +47,35 @@ function applyTarget(value: string) {
   try { localStorage.setItem(pairedKey, value) } catch { /* 仅保留本次配对目标 */ }
   emit('reset')
 }
+const sshAddress = ref('')
+const addressNotice = ref('')
+const readingAddress = ref(false)
+
+async function showAddress() {
+  if (readingAddress.value) return
+  readingAddress.value = true
+  sshAddress.value = addressNotice.value = ''
+  try {
+    const { username, tailscale_ip } = await pairing.interfaces()
+    if (!username) addressNotice.value = '请使用普通 SSH 登录账号运行服务器端 Studio。'
+    else if (tailscale_ip) sshAddress.value = username + '@' + tailscale_ip
+    else addressNotice.value = '未检测到 Tailscale 网卡。请在 GPU 电脑运行 tailscale ip -4 核对地址，或在下方「SSH 配对」选择局域网 IP。'
+  } catch (cause) {
+    addressNotice.value = '读取 SSH 地址失败。' + errorMessage(cause)
+  } finally {
+    readingAddress.value = false
+  }
+}
+
+async function copyAddress() {
+  try {
+    await navigator.clipboard.writeText(sshAddress.value)
+    addressNotice.value = '已复制，请粘贴到主机端的「SSH 目标」。'
+  } catch {
+    addressNotice.value = '请手动选中并复制上方地址。'
+  }
+}
+
 const changing = ref(false)
 const token = ref('')
 const tokenNotice = ref('')
@@ -156,7 +185,19 @@ onBeforeUnmount(() => {
   <div class="connection-controls">
     <div class="path-head">
       <strong>{{ server ? '策略服务' : 'SSH 隧道' }}</strong>
-      <button type="button" class="btn ghost" :disabled="pending" @click="refresh">刷新状态</button>
+      <div class="address-actions">
+        <button v-if="server" type="button" class="btn" :disabled="readingAddress" @click="showAddress">
+          {{ readingAddress ? '正在读取…' : sshAddress ? '刷新 SSH 地址' : '显示 SSH 地址' }}
+        </button>
+        <button type="button" class="btn ghost" :disabled="pending" @click="refresh">刷新状态</button>
+      </div>
+    </div>
+    <div v-if="server && (sshAddress || addressNotice)" class="connection-state" role="status">
+      <template v-if="sshAddress">
+        <span>Tailscale · <code>{{ sshAddress }}</code></span>
+        <button type="button" class="btn" @click="copyAddress">复制地址</button>
+      </template>
+      <p v-if="addressNotice" class="note">{{ addressNotice }}</p>
     </div>
     <template v-if="state?.running">
       <div class="connection-state" :class="{ ready }" role="status" aria-live="polite">
@@ -208,7 +249,7 @@ onBeforeUnmount(() => {
         <p>服务令牌不会保存。遗失后请生成新令牌并重新启动策略服务。</p>
       </FieldHelp>
       <FieldHelp v-else title="如何获取 SSH 目标？">
-        <p><strong>自动获取</strong>　在 GPU 电脑选择「服务器端」，展开「SSH 配对」，核对网卡和 SSH 登录端口，点击「复制 SSH 目标」。已有密钥登录时直接粘贴到上方。首次使用可通过配对码自动填入。</p>
+        <p><strong>自动获取</strong>　两端在同一 Tailscale 网络时，在 GPU 电脑选择「服务器端 → 显示 SSH 地址 → 复制地址」。使用局域网或自定义端口时，展开「SSH 配对」核对网卡和端口后复制目标。已有密钥登录时直接粘贴到上方。首次使用可通过配对码自动填入。</p>
         <p><strong>手动查询</strong>　在 GPU 电脑的 Linux 终端运行以下命令。</p>
         <p><code>whoami</code>　查看 SSH 登录用户名。</p>
         <p><code>hostname -I</code>　列出本机 IP。若有多个地址，用 <code>ip -br -4 addr</code> 查看网卡，选择主机端能访问的局域网 IPv4，去掉末尾的 /24 等前缀长度。</p>
@@ -230,7 +271,10 @@ onBeforeUnmount(() => {
 .connection-state.ready { background: var(--sage-soft); color: var(--sage); }
 .connection-state .mono { font-size: 12px; }
 .connection-controls > .btn { justify-self: start; }
-.path-head { display: flex; justify-content: space-between; align-items: center; }
+.address-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.connection-state code { user-select: all; font: 14px var(--font-mono); }
+.connection-state p { flex-basis: 100%; margin: 0; }
+.path-head { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
 .ssh-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, 28%); gap: 12px; align-items: end; }
 @container main (max-width: 740px) {
   .ssh-fields { grid-template-columns: minmax(0, 1fr); }

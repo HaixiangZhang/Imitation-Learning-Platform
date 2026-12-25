@@ -256,6 +256,8 @@ python -m ilbench.inference policy=bc inference.checkpoint="$BC_WEIGHT" inferenc
 
 ### 首次配置 SSH
 
+两端在同一 Tailscale 网络时，在 GPU 电脑的「服务器端」点击「显示 SSH 地址」，再点击「复制地址」，把 `用户名@Tailscale地址` 粘贴到主机端的「SSH 目标」。地址使用运行 Studio 的普通账号，不包含端口。此操作不启动配对或推理服务。若 SSH 端口不是 22，请在地址后补上实际端口，例如 `:2222`。
+
 已有密钥登录时，可在 GPU 电脑展开「服务器端 → SSH 配对」，选好主机端可达的 IP 和 SSH 登录端口后点击「复制 SSH 目标」。复制不会发起配对。默认使用运行 Studio 的账号。也可以在 GPU 电脑终端用 `whoami` 和 `hostname -I` 查询当前账号与 IP，多网卡时用 `ip -br -4 addr` 核对网卡，按 `账号@地址:登录端口` 填写。SSH 默认端口为 22，本地转发端口另填。
 
 若看到 HTTP 405，请先确认两台机器的 Studio 后端均已升级至 v1.8.9 或以上并重启，再刷新浏览器。若经过反向代理，检查其是否转发配对接口的 POST 请求。此状态与模型权重路径无关。SmolVLA 推理使用服务器本地的 `pretrained_model` 目录，若粘贴目录内的 `train_config.json`，新版推理界面会自动改用上级目录。
