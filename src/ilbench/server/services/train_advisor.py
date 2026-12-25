@@ -3,6 +3,7 @@
 import json
 import math
 import os
+from importlib import metadata
 from pathlib import Path
 
 import yaml
@@ -10,19 +11,31 @@ import yaml
 from ..accelerator import cuda_possible
 from ... import models
 from ...config import load
+from ...policies.gpu_plan import gpu_memory
 from ...paths import CONFIG_DIR, resolve_path
 
 MIB = 1024 ** 2
 
 
-def hardware() -> tuple[str, str, int, int]:
+def hardware() -> tuple[str, str, int, int, list[dict]]:
     """与训练进程默认设备一致。可用显存每次重新读取。"""
     if cuda_possible():
         try:
             import torch
             if torch.cuda.is_available():
-                free, total = torch.cuda.mem_get_info()
-                return 'cuda', torch.cuda.get_device_name(), free // MIB, total // MIB
+                cards = []
+                for index, free, total in gpu_memory(torch.cuda):
+                    try:
+                        name = torch.cuda.get_device_name(index)
+                    except (RuntimeError, OSError, AssertionError):
+                        name = f'GPU {index}'
+                    cards.append(dict(index=index, name=name, free_mib=free // MIB, total_mib=total // MIB))
+                if cards:
+                    # Single-device training uses logical cuda:0 without remapping.
+                    for card in cards:
+                        if card['index'] == 0:
+                            return 'cuda', card['name'], card['free_mib'], card['total_mib'], cards
+                    return 'cuda', '默认 GPU 不可读', 0, 0, cards
         except (ImportError, RuntimeError, OSError, AssertionError):
             pass
     free = total = 0
@@ -35,7 +48,7 @@ def hardware() -> tuple[str, str, int, int]:
                 free = int(line.split()[1]) // 1024
     except (OSError, ValueError, AttributeError):
         pass
-    return 'cpu', f'CPU · {os.cpu_count() or 1} 线程', free, total
+    return 'cpu', f'CPU · {os.cpu_count() or 1} 线程', free, total, []
 
 
 def _metadata(path: Path) -> dict:
@@ -64,17 +77,99 @@ def _visuals(info: dict) -> tuple[int, int]:
     return count, pixels
 
 
-def recommend(policy: str, pretrained: str | None, root: str | None, train_fraction: float | None = None) -> dict:
+def _shard_blocker(config, allowed, cards, weights, base):
+    if config.policy.name != 'smolvla' or config.backend.train_command != 'lerobot-train':
+        return '模型分片仅支持内置 SmolVLA 训练。'
+    if not allowed or config.train.extra or config.train.resume:
+        return '请先清空续训路径与高级覆盖，再估算分片。'
+    if len(cards) < 2:
+        return '双卡分片需要两张可读取显存的 CUDA 卡。'
+    if not weights:
+        return '请先选择可用的 SmolVLA 底模，才能估算分片。'
+    if base.get('use_peft') or base.get('compile_model'):
+        return '模型分片需要关闭 PEFT 与模型编译。'
+    try:
+        if metadata.version('lerobot') == '0.6.0':
+            return None
+    except metadata.PackageNotFoundError:
+        pass
+    return '模型分片需要安装 LeRobot 0.6.0。'
+
+
+def _plan(config, cards, free, rules, profile, weights, sample, sharding, allowed, base, reasons, warnings):
+    """Return mode, logical indices and global batch. An empty batch blocks application."""
+    fraction = rules['usable_fraction']
+    fixed = profile['fixed']
+
+    def capacity(memory, cap):
+        possible = min(cap, int((memory * fraction - fixed - weights) // sample))
+        return 1 << (possible.bit_length() - 1) if possible > 0 else 0
+
+    if not cards and not sharding:
+        batch = capacity(free, rules['cpu_batch_cap'])
+        if not batch:
+            warnings.append('可用内存不足或不可读，无法给出可靠批量。')
+        return 'cpu', [], batch
+    cap = profile['batch_cap']
+    single = capacity(free, cap) if cards else 0
+    batch, selected = single, [0]
+    policy = config.policy.name
+    if not sharding and len(cards) > 1:
+        if policy == 'bc' or config.backend.train_command == 'lerobot-train':
+            # Each prefix matches exactly the cards plan_gpus will select.
+            for n, card in enumerate(cards[1:], 2):
+                per_card = capacity(card['free_mib'], cap)
+                if not per_card:
+                    break
+                if n * per_card > batch:
+                    batch = n * per_card
+                    selected = [gpu['index'] for gpu in cards[:n]]
+            reasons.append(f'默认单卡可用批量约 {single}。多卡按空闲显存从高到低选取，'
+                           '每卡都要容纳完整模型。比较各组全局批量，相同时优先少用卡。')
+        else:
+            warnings.append('自定义训练入口不支持多卡，仅估算默认单卡。')
+    if batch and not sharding:
+        if len(selected) == 1:
+            return 'single', selected, batch
+        reasons.append(f'入选卡中最少空闲 {cards[len(selected)-1]["free_mib"]} MiB，'
+                       f'每卡 {batch // len(selected)} 个样本。启动时会重新选卡，批量增加不保证等比例提速。')
+        return 'parallel', selected, batch
+
+    if sharding or policy == 'smolvla':
+        blocker = _shard_blocker(config, allowed, cards, weights, base)
+        if blocker:
+            warnings.append(blocker)
+        else:
+            share = rules.get('shard_weight_fraction', 0.6)
+            required = math.ceil((fixed + weights * share + sample) / fraction)
+            reasons.append(f'双卡分片按每卡 {share:.0%} 模型状态、完整单样本激活及框架开销估算，'
+                           f'每张卡需空闲约 {required} MiB。')
+            if cards[1]['free_mib'] >= required:
+                if not sharding:
+                    reasons.append('默认单卡和数据并行无法容纳完整模型与一个样本，建议尝试分片。')
+                warnings.append('实验性分片从全局批量 1 开始。分层可能不均，请预留 CPU 内存并短跑验证。')
+                return 'sharded', [card['index'] for card in cards[:2]], 1
+            warnings.append('预计分片后仍有显存不足的风险，请释放显存或减少视觉输入。')
+    if not sharding:
+        warnings.append('预计默认单卡和可用的并行方案都无法容纳一个完整样本，请释放显存或调整可见设备。')
+    return 'unavailable', [], 0
+
+
+def recommend(policy: str, pretrained: str | None, root: str | None, train_fraction: float | None = None,
+              *, sharding: bool = False, allow_sharding: bool = True) -> dict:
     rules = yaml.safe_load((CONFIG_DIR / 'recommend/default.yaml').read_text())
     if policy not in rules['profiles']:
         raise ValueError('未知训练策略')
     config = load(['policy=' + policy])
     profile = rules['profiles'][policy]
-    device, name, free, total = hardware()
-    reasons = [f'{name}，可用 / 总容量 {free} / {total} MiB，按可用容量的 {rules["usable_fraction"]:.0%} 估算。']
+    device, name, free, total, cards = hardware()
+    reasons = [f'按各设备可用容量的 {rules["usable_fraction"]:.0%} 估算。']
+    if device == 'cpu':
+        reasons.append(f'{name}，可用 / 总内存 {free} / {total} MiB。')
     warnings = []
     if device == 'cpu':
         warnings.append('未检测到可用 CUDA，CPU 仅建议小规模验证，部分策略可能不支持。')
+    base = {}
     size = 0
     lr = profile['lr']
     if pretrained and policy != 'bc':
@@ -96,12 +191,14 @@ def recommend(policy: str, pretrained: str | None, root: str | None, train_fract
     count, pixels = _visuals(info)
     scale = max(1, count, pixels / rules['reference_pixels'])
     sample = math.ceil(profile['sample'] * scale)
-    available = free * rules['usable_fraction'] - profile['fixed'] - size * profile['weight_factor']
-    cap = profile['batch_cap'] if device == 'cuda' else rules['cpu_batch_cap']
-    possible = min(cap, int(available // sample))
-    if possible < 1:
-        warnings.append('预计单样本也可能超出可用容量，请先释放资源或改用更小策略。')
-    batch = 1 << (max(1, possible).bit_length() - 1)
+    weights = size * profile['weight_factor']
+    state = f'完整模型状态约 {weights:.0f} MiB' if weights else '未计额外底模权重'
+    reasons.append(f'框架预留 {profile["fixed"]} MiB，每样本约 {sample} MiB，{state}。')
+    mode, selected, batch = _plan(config, cards, free, rules, profile, weights, sample, sharding,
+                                  allow_sharding, base, reasons, warnings)
+    result = dict(gpus=cards, selected_gpus=selected, reasons=reasons, warnings=warnings)
+    if not batch:
+        return dict(result, mode='unavailable', values={}, summary='当前条件下暂无可应用的建议')
     frames = info.get('total_frames')
     steps = config.train.steps
     if type(frames) is int and 0 < frames <= 10**10:
@@ -111,10 +208,15 @@ def recommend(policy: str, pretrained: str | None, root: str | None, train_fract
     else:
         warnings.append('未读到有效帧数，沿用策略默认步数。')
     interval = max(1, min(config.train.checkpoint_every, steps // rules['checkpoint_count']))
-    reasons.append(f'{policy} 每样本约 {sample} MiB，学习率取底模或策略预设。请先短跑验证峰值显存和损失。')
-    return {
-        'values': {'train.device': device, 'train.batch_size': batch, 'train.steps': steps,
-                   'train.lr': lr, 'train.checkpoint_every': interval},
-        'summary': f'{name} · {policy} · 建议 batch {batch}',
-        'reasons': reasons, 'warnings': warnings,
-    }
+    reasons.append('学习率取底模或策略预设。请先短跑验证峰值显存和损失。')
+    values = {'train.device': device, 'train.batch_size': batch, 'train.steps': steps,
+              'train.gpu_count': len(selected) or 1, 'train.lr': lr, 'train.checkpoint_every': interval}
+    if policy == 'smolvla':
+        values['train.model_sharding'] = mode == 'sharded'
+    summary = {
+        'parallel': f'{policy} · 每张卡各加载一份完整模型',
+        'sharded': f'{policy} · 视觉语言层和动作专家层按层切分',
+        'single': f'{policy} · 使用默认设备 GPU 0',
+        'cpu': f'{policy} · {name}',
+    }[mode]
+    return dict(result, mode=mode, values=values, summary=summary)

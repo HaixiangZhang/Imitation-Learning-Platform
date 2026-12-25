@@ -25,7 +25,7 @@ export function applyModel(payload: ModelApplyRequest) {
 }
 
 export function scanCheckpoints(policy: string, mode: 'resume' | 'inference' = 'resume') {
-  return api.get<{ policy: string; candidates: ModelCandidate[] }>(
+  return api.get<{ policy: string; candidates: ModelCandidate[]; unavailable_last?: string[] }>(
     `/models/checkpoints?policy=${encodeURIComponent(policy)}${mode === 'inference' ? '&inference=true' : ''}`, { silent: true },
   )
 }

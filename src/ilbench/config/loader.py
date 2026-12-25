@@ -1,4 +1,6 @@
+import math
 from pathlib import Path
+import re
 import sys
 import yaml
 
@@ -36,7 +38,8 @@ def validate(config):
         steps, batch_size, lr = train['steps'], train['batch_size'], train['lr']
     except (KeyError, TypeError) as exc:
         raise ValueError('missing training settings: train.steps/train.batch_size/train.lr') from exc
-    if steps < 1 or type(batch_size) is not int or batch_size < 1 or lr <= 0:
+    if (type(steps) is not int or steps < 1 or type(batch_size) is not int or batch_size < 1
+            or type(lr) not in (int, float) or lr <= 0 or not math.isfinite(lr)):
         raise ValueError('invalid training settings')
     validate_cross_fields(config)
 
@@ -82,6 +85,10 @@ def load(args=None, config_dir=None):
             node = node[part]
         if parts[-1] not in node and not key.startswith('+'):
             raise ValueError(f'unknown override {key}')
-        node[parts[-1]] = yaml.safe_load(value)
+        # JSON emits e.g. 1e-05 without a decimal point. PyYAML treats this as text.
+        if parts == ['train', 'lr'] and re.fullmatch(r'[+-]?[0-9]+[eE][+-]?[0-9]+', value):
+            node[parts[-1]] = float(value)
+        else:
+            node[parts[-1]] = yaml.safe_load(value)
     validate(config)
     return wrap(config)

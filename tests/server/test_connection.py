@@ -101,3 +101,18 @@ def test_invalid_connection_ports_do_not_start_any_process(process):
         server = dict(role='server', policy='bc', checkpoint='local.pt', device='cpu', token='fake')
         assert api.post(URL + '/start', json={**server, 'local_port': 9321}).status_code == 422
         assert not process
+
+
+def test_policy_server_accepts_resume_file_as_inference_directory(process, tmp_path):
+    folder = tmp_path / 'pretrained_model'
+    folder.mkdir()
+    resume = folder / 'train_config.json'
+    resume.write_text('{}')
+    body = dict(role='server', token='fake', checkpoint=str(resume), policy='smolvla', device='cuda')
+    with client() as api:
+        missing = api.post(URL + '/start', json=body)
+        assert missing.status_code == 400 and 'config.json' in missing.json()['error']
+        assert not process
+        (folder / 'config.json').write_text('{}')
+        assert api.post(URL + '/start', json=body).json()['running']
+        assert f'inference.checkpoint="{folder}"' in process[0][0]

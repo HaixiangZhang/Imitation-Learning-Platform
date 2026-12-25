@@ -78,6 +78,7 @@ function choose(item: ModelCandidate) {
       </span>
       <button v-for="item in scanning ? [] : candidates" :key="item.path" type="button" class="choice"
         :disabled="disabled || item.status !== 'ok'" @click="choose(item)">
+        <strong v-if="item.latest">{{ item.latest }}</strong>
         <span class="mono">{{ item.path }}</span>
         <span :class="item.status === 'ok' ? 'ok' : 'bad'">{{ item.status !== 'ok' ? '不可用' : item.warning ? '需检查依赖' : '可用' }}</span>
         <small>{{ item.detail }}</small>
@@ -106,6 +107,7 @@ function choose(item: ModelCandidate) {
 .choice + .choice { border-top: 1px solid var(--line); }
 .choice:not(:disabled):hover { background: var(--bone); }
 .choice:disabled { opacity: 1; }
+.choice strong { grid-column: 1 / -1; color: var(--clay); }
 .choice small { grid-column: 1 / -1; font-size: 11.5px; color: var(--muted); }
 .ok { color: var(--sage); }
 .bad { color: var(--danger); }

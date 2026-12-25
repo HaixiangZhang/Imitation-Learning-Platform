@@ -32,7 +32,8 @@ def checkpoints(policy: str = Query('bc'), inference: bool = False):
 
 @router.post('/models/recommend')
 def recommend(body: RecommendRequest):
-    return train_advisor.recommend(body.policy, body.pretrained, body.root, body.train_fraction)
+    return train_advisor.recommend(body.policy, body.pretrained, body.root, body.train_fraction,
+                                   sharding=body.sharding, allow_sharding=body.allow_sharding)
 
 
 @router.post('/models/dependency')

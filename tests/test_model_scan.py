@@ -90,7 +90,10 @@ def test_native_resume_validates_training_state_and_policy(tmp_path):
     assert 'scheduler_state' in models.inspect_resume('smolvla', config)['detail']
     (state / 'scheduler_state.json').write_text('{"last_epoch":10}')
     (run.parent / 'last').symlink_to(run, target_is_directory=True)
-    [item] = models.checkpoints('smolvla', tmp_path)['candidates']
+    alias, item = models.checkpoints('smolvla', tmp_path)['candidates']
+    assert alias['latest'] == 'last → 00010'
+    assert alias['path'].endswith('/checkpoints/last/pretrained_model/train_config.json')
+    assert models.inspect_resume('smolvla', alias['path'], tmp_path)['status'] == 'ok'
     assert item['status'] == 'ok' and item['path'] == config.relative_to(tmp_path).as_posix()
     assert models.inspect_resume('pi05', config)['status'] == 'incomplete'
     c = load(['policy=smolvla', 'policy.pretrained=models/missing', f'train.resume={config}'])
@@ -154,14 +157,24 @@ def test_checkpoint_priority_and_link_filter(tmp_path):
     (primary.parent.parent / '.tmp-save').mkdir()
     (primary.parent.parent / '.tmp-save/bc.pt').write_bytes(b'partial')
     result = models.checkpoints('bc', tmp_path)['candidates']
-    assert [item['path'] for item in result] == [p.relative_to(tmp_path).as_posix() for p in (primary, old)]
-    assert result[0]['name'] == 'bc_example · 000002'
+    assert result[0]['path'] == 'outputs/train/bc_example/checkpoints/last/bc.pt'
+    assert [item['path'] for item in result[1:]] == [p.relative_to(tmp_path).as_posix() for p in (primary, old)]
+    assert result[1]['name'] == 'bc_example · 000002'
     inference = models.checkpoints('bc', tmp_path, inference=True)['candidates']
     assert 'outputs/train/bc_example/checkpoints/last/bc.pt' in {item['path'] for item in inference}
     custom = tmp_path / 'newroot'
     primary.parents[3].rename(custom)
     candidates = models.checkpoints('bc', tmp_path, train_root='newroot')['candidates']
+    # Moving the run invalidates the absolute link. Never return its stale path.
     assert candidates[0]['path'] == 'newroot/bc_example/checkpoints/000002/bc.pt'
+    assert candidates[0]['latest'] == 'last 不可用 · 最新可用步数 000002'
+    assert not any('/last/' in item['path'] for item in candidates)
+    link = custom / 'bc_example/checkpoints/last'
+    assert link.readlink() == primary.parent
+    link.unlink()
+    link.symlink_to('000002', target_is_directory=True)
+    restored = models.checkpoints('bc', tmp_path, train_root='newroot')['candidates']
+    assert restored[0]['path'] == 'newroot/bc_example/checkpoints/last/bc.pt'
 
 
 @pytest.mark.parametrize('target', ['000010', 'absolute', 'missing', '../external', 'last', 'directory'])
@@ -176,8 +189,41 @@ def test_inference_last_is_local_and_does_not_require_optimizer(tmp_path, target
         last.symlink_to(step if target == 'absolute' else target, target_is_directory=True)
     items = models.checkpoints('smolvla', tmp_path, inference=True)['candidates']
     paths = {item['path'] for item in items if item['status'] == 'ok'}
+    assert items[0]['latest'].startswith('last')
+    if target in ('missing', '../external', 'last'):
+        assert '不可用' in items[0]['latest'] and '000010' in items[0]['path']
+    else:
+        assert '/last/' in items[0]['path']
     assert 'outputs/train/run/checkpoints/000010/pretrained_model' in paths
     assert ('outputs/train/run/checkpoints/last/pretrained_model' in paths) == (
         target in ('000010', 'absolute', 'directory')
     )
     assert not any(item['status'] == 'ok' for item in models.checkpoints('smolvla', tmp_path)['candidates'])
+
+
+def test_latest_per_run_uses_highest_valid_number_not_modification_time(tmp_path):
+    root = tmp_path / 'outputs/train'
+    for run in ('a', 'b'):
+        steps = root / run / 'checkpoints'
+        model(steps / '10/pretrained_model')
+        model(steps / '9/pretrained_model')
+        (steps / '11/pretrained_model').mkdir(parents=True)
+    (root / 'b/checkpoints/last').symlink_to('9')
+    data = models.checkpoints('smolvla', tmp_path, inference=True)
+    latest = {item['path']: item['latest'] for item in data['candidates'] if 'latest' in item}
+    assert latest == {
+        'outputs/train/a/checkpoints/10/pretrained_model': 'last 缺失 · 最新可用步数 10',
+        'outputs/train/b/checkpoints/last/pretrained_model': 'last → 9',
+    }
+    assert not (root / 'a/checkpoints/last').exists()
+    assert not data['unavailable_last']
+
+
+def test_last_only_dangling_or_external_link_returns_diagnostic(tmp_path):
+    steps = tmp_path / 'outputs/train/run/checkpoints'
+    steps.mkdir(parents=True)
+    model(tmp_path / 'external/pretrained_model')
+    (steps / 'last').symlink_to(tmp_path / 'external')
+    data = models.checkpoints('smolvla', tmp_path, inference=True)
+    assert data['candidates'] == []
+    assert data['unavailable_last'] == ['outputs/train/run/checkpoints/last']

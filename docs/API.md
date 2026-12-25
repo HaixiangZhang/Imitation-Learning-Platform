@@ -590,11 +590,13 @@ curl -X POST -H 'Content-Type: image/jpeg' \
 
 请求示例 `{"policy":"smolvla","pretrained":"models/smolvla_base","root":"data/recordings/demo","train_fraction":0.8}`。可选的 train_fraction 仅用于估算。返回 `values`（train.* 点路径）、`summary`、`reasons` 和 `warnings`。根据当前设备可用容量、权重大小、底模学习率、策略、图像和帧数估算。不会启动训练。缺少硬件或元数据时给出降级提示。
 
+可选布尔参数 `sharding=true` 只评估双卡分片，`allow_sharding=false` 阻止不兼容的高级覆盖使用分片。默认自动选择。新增返回值 `gpus`（逻辑卡号 index、name、free_mib、total_mib）、`selected_gpus`（建议逻辑卡号）和 `mode`（cpu、single、parallel、sharded、unavailable）。`values` 包含 train.gpu_count 和全局 train.batch_size，SmolVLA 另含 train.model_sharding。不可用时返回空对象供界面禁止应用。
+
 ### GET /api/models/checkpoints?policy=bc
 
 返回 `{policy, candidates}`，优先扫描 `logging.train_root` 下的 `<模型运行名>/checkpoints/<步数>/`，再扫描兼容目录，各组按修改时间从新到旧排列。候选项含 name、path、status、detail 和 size_bytes。BC 使用 .pt，原生策略使用 pretrained_model/train_config.json。未通过快检的候选保留原因，不能直接选择。
 
-推理页传入 `inference=true`，原生策略返回 `pretrained_model` 目录，无需续训状态。若 `checkpoints/last` 直接链接到同级有效数字步数，同时返回别名与原路径。默认续训扫描不跟随链接。
+推理页传入 `inference=true`，原生策略返回 `pretrained_model` 目录，无需续训状态。推理和续训均识别 `checkpoints/last` 实体目录或直接指向同级有效数字步数的链接。链接通过对应模式快检后同时返回别名与原路径。候选中的 `latest` 是界面显示标签。如果 last 缺失或无效，以同一次运行中通过快检的最大数字步数作为备选，仍返回实际数字路径。`unavailable_last` 列出存在 last 但没有可用候选的路径。
 
 ### GET /api/models/scan?policy=smolvla
 

@@ -255,3 +255,39 @@ test('子栏切换推理模式会撤销真机授权并清除令牌，保留远�
   await expect(safety).toHaveCount(0)
   await expect(page.getByRole('button', { name: '开始远程推理（只读）' })).toBeVisible()
 })
+
+test('服务器端从历史和粘贴的续训配置自动定位推理目录，配对接口缺失提示重启', async ({ page }) => {
+  const directory = 'outputs/train/model/checkpoints/021336/pretrained_model'
+  await mockInference(page, { paths: [], inference: { checkpoints: { act: directory + '/train_config.json' } } })
+  await page.route('**/api/inference/pairing/status', route => route.fulfill({ status: 405, json: { error: 'Method Not Allowed' } }))
+  await page.locator('.policy-select select').selectOption('act')
+  await page.getByRole('button', { name: '远程推理', exact: true }).click()
+  await page.getByRole('button', { name: '服务器端', exact: true }).click()
+  const field = page.getByRole('combobox', { name: 'Checkpoint 路径' })
+  await expect(field).toHaveValue(directory)
+  await field.fill('other/pretrained_model/train_config.json')
+  await expect(field).toHaveValue('other/pretrained_model')
+  const setup = page.locator('.ssh-setup')
+  await setup.locator('summary').click()
+  await expect(setup.getByRole('alert')).toContainText('HTTP 405')
+  await expect(setup.getByRole('alert')).toContainText('重启后端')
+  await expect(setup).not.toContainText('未能列出网卡')
+})
+
+test('服务器扫描后直接显示 last 的数字步数回退，选择只填入有效路径', async ({ page }) => {
+  const root = 'outputs/train/act_run/checkpoints/'
+  const path = root + '021336/pretrained_model'
+  await mockInference(page, { paths: [], inference: { checkpoints: { act: root + 'last/pretrained_model' } } })
+  await page.route('**/api/models/checkpoints?*', route => route.fulfill({ json: {
+    policy: 'act', candidates: [{ path, status: 'ok', latest: 'last 不可用 · 最新可用步数 021336' }],
+  } }))
+  await page.locator('.policy-select select').selectOption('act')
+  await page.getByRole('button', { name: '远程推理', exact: true }).click()
+  await page.getByRole('button', { name: '服务器端', exact: true }).click()
+  await page.getByRole('button', { name: '扫描权重' }).click()
+  const fallback = page.getByRole('option', { name: /last 不可用/ })
+  await expect(fallback).toBeVisible()
+  await expect(page.getByRole('option', { name: /checkpoints\/last\// })).toHaveCount(0)
+  await fallback.click()
+  await expect(page.getByRole('combobox', { name: 'Checkpoint 路径' })).toHaveValue(path)
+})

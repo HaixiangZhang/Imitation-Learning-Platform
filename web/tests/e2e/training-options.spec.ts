@@ -107,7 +107,7 @@ test('SmolVLA 分片限制与数据并行切换，设备和策略不继承分片
   await expect(count).toHaveValue('2')
   await expect(count).toBeDisabled()
   await expect(page.getByText(/每张卡 .* 个样本/)).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '重新估算' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '重新估算' })).toBeEnabled()
   await batch.fill('0')
   await expect(validate).toBeDisabled()
   await batch.fill('1')
@@ -145,4 +145,65 @@ test('SmolVLA 分片限制与数据并行切换，设备和策略不继承分片
   await advanced.fill('{"+train.model_sharding":true}')
   await expect(page.getByRole('alert')).toContainText('模型分片开关')
   await expect(launch).toBeDisabled()
+})
+
+const gpus = [
+  { index: 0, name: 'GPU A', free_mib: 2048, total_mib: 8192 },
+  { index: 1, name: 'GPU B', free_mib: 12000, total_mib: 16384 },
+  { index: 2, name: 'GPU C', free_mib: 10000, total_mib: 16384 },
+]
+
+test('多卡估算展示空闲显存与每卡批量，只在应用后写入卡数和全局批量', async ({ page }) => {
+  await page.route('**/api/models/recommend', route => route.fulfill({ json: {
+    gpus, selected_gpus: [1, 2], mode: 'parallel', summary: '并行方案',
+    values: { 'train.gpu_count': 2, 'train.device': 'cuda', 'train.batch_size': 12 },
+    reasons: [], warnings: [],
+  } }))
+  await openSection(page, '训练调参')
+  await page.getByRole('button', { name: '重新估算' }).click()
+  const advice = page.locator('.advice')
+  await expect(advice).toContainText('每卡 6 个样本')
+  await expect(advice).toContainText('全局批量 12')
+  await expect(advice.locator('.gpu')).toHaveCount(3)
+  await expect(advice.locator('.gpu').first()).not.toContainText('建议使用')
+  await expect(advice.locator('.gpu').last()).toContainText('10000 / 16384')
+  await expect(advice.getByText('建议使用')).toHaveCount(2)
+  const count = page.getByRole('spinbutton', { name: 'GPU 数量' })
+  await expect(count).toHaveValue('1')
+  await page.getByRole('button', { name: '应用建议' }).click()
+  await expect(count).toHaveValue('2')
+  await expect(page.getByLabel(/Batch size/)).toHaveValue('12')
+  const request = page.waitForRequest('**/api/validate')
+  await page.getByRole('button', { name: '校验配置' }).click()
+  expect((await request).postDataJSON().overrides).toMatchObject({ 'train.gpu_count': 2, 'train.batch_size': 12 })
+})
+
+test('应用自动分片方案后按分片重新估算，有高级覆盖时不再允许应用', async ({ page }) => {
+  await page.route('**/api/models/recommend', route => {
+    const body = route.request().postDataJSON()
+    const unavailable = body.allow_sharding === false
+    return route.fulfill({ json: {
+      gpus, selected_gpus: unavailable ? [] : [1, 2], mode: unavailable ? 'unavailable' : 'sharded',
+      summary: unavailable ? '分片与覆盖冲突' : body.sharding ? '已按分片估算' : '自动建议分片',
+      values: unavailable ? {} : {
+        'train.gpu_count': 2, 'train.device': 'cuda', 'train.batch_size': 1, 'train.model_sharding': true,
+      },
+      reasons: [], warnings: [],
+    } })
+  })
+  await page.locator('.policy-select select').selectOption('smolvla')
+  await openSection(page, '训练调参')
+  const toggle = page.getByRole('checkbox', { name: '模型分片' })
+  const apply = page.getByRole('button', { name: '应用建议' })
+  await expect(page.locator('.advice')).toContainText('自动建议分片')
+  await expect(toggle).not.toBeChecked()
+  await apply.click()
+  await expect(toggle).toBeChecked()
+  await expect(page.getByLabel(/Batch size/)).toHaveValue('1')
+  await expect(page.locator('.advice')).toContainText('已按分片估算')
+  await expect(apply).toBeEnabled()
+  await page.locator('.extra-field summary').click()
+  await page.getByLabel(/点分键 JSON/).fill('{"+train.extra.num_workers":2}')
+  await expect(page.locator('.advice')).toContainText('分片与覆盖冲突')
+  await expect(apply).toHaveCount(0)
 })

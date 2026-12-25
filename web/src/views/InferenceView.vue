@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 import RemoteConnection from '../components/RemoteConnection.vue'
 import { pingRemoteInference, predictRemote, type ConnectionRole } from '../api/inference'
@@ -80,9 +80,26 @@ const history = ref<History>({})
 const saving = ref(false)
 const loaded = ref(false)
 const candidates = ref<string[]>([])
+const checkpointField = ref<InstanceType<typeof RecordHistoryInput>>()
+const checkpointLabels = ref(new Map<string, string>())
+const scanNotice = ref('')
+const scanned = ref(false)
+// Older Studio scans and saved paths may contain a resume file instead of its inference directory.
+function inferencePath(path: string) {
+  return studio.selectedPolicy && studio.selectedPolicy !== 'bc'
+    ? path.replace(/((?:^|\/)pretrained_model)\/train_config\.json\s*$/, '$1')
+    : path
+}
+
+watch(() => local.values['inference.checkpoint'], path => {
+  if (typeof path === 'string') local.values['inference.checkpoint'] = inferencePath(path)
+})
+
 const checkpoints = computed(() => {
   const saved = history.value.checkpoints?.[studio.selectedPolicy]
-  return [...new Set(saved ? [saved, ...candidates.value] : candidates.value)]
+  const paths = [...candidates.value]
+  if (saved && !(scanned.value && saved.includes('/checkpoints/last/'))) paths.push(inferencePath(saved))
+  return [...new Set(paths)]
 })
 const scanning = ref(false)
 let scanId = 0
@@ -113,6 +130,9 @@ watch([config, () => studio.selectedPolicy], () => {
   local.values['inference.checkpoint'] = history.value.checkpoints?.[studio.selectedPolicy] ?? ''
   if (!remote.values['remote.url']) remote.values['remote.url'] = history.value.url ?? ''
   candidates.value = []
+  scanned.value = false
+  checkpointLabels.value.clear()
+  scanNotice.value = ''
   ++scanId
   scanning.value = false
 })
@@ -124,9 +144,21 @@ async function scan() {
   try {
     const result = await scanCheckpoints(studio.selectedPolicy, 'inference')
     if (id !== scanId) return
-    candidates.value = (result.candidates ?? []).filter(item => item.status === 'ok')
-      .map(item => item.path)
-    if (!candidates.value.length) message.value = '未找到可用权重，可手动填写路径。'
+    scanned.value = true
+    const items = result.candidates ?? []
+    const valid = items.filter(item => item.status === 'ok')
+    candidates.value = valid.map(item => inferencePath(item.path))
+    checkpointLabels.value = new Map(valid.flatMap(item => item.latest ? [[inferencePath(item.path), item.latest] as const] : []))
+    const missing = result.unavailable_last?.[0]
+    scanNotice.value = ''
+    if (!valid.length) {
+      const detail = items.find(item => item.path.includes('/checkpoints/last/'))?.detail || items[0]?.detail
+      scanNotice.value = missing ? `${missing} 没有可用的推理权重。请核对策略、链接目标和权重完整性。` : '未找到可用权重。'
+      if (detail) scanNotice.value += detail
+    } else {
+      await nextTick()
+      if (id === scanId) checkpointField.value?.openOptions()
+    }
   } catch (cause) {
     if (id === scanId) message.value = errorMessage(cause)
   } finally {
@@ -520,14 +552,15 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
                 {{ scanning ? '扫描中…' : '扫描权重' }}
               </button>
             </div>
-            <RecordHistoryInput id="inference.checkpoint" label="Checkpoint 路径" read-only-list
+            <RecordHistoryInput ref="checkpointField" :option-labels="checkpointLabels" id="inference.checkpoint" label="Checkpoint 路径" read-only-list
               v-model="local.values['inference.checkpoint']" :options="checkpoints" :disabled="busy || studio.loading || !studio.selectedPolicy"
               :placeholder="studio.selectedPolicy ? 'bc.pt 或 pretrained_model 目录' : '请先选择策略'"
               empty-text="暂无记录，可扫描权重或手动填写" />
+            <p v-if="scanNotice" class="note" role="status">{{ scanNotice }}</p>
           </div>
           <FieldHelp v-if="server" title="如何选择策略和权重路径？">
             <p>从训练记录查看策略名称，在右上角选中相同策略，点「扫描权重」，再从路径下拉列表选择对应训练步数。</p>
-            <p>权重默认位于 <code>{{ studio.config.logging?.train_root || 'outputs/train' }}/模型运行名/checkpoints/步数/</code>。BC 选择 <code>bc.pt</code>，其他策略选择完整的 <code>pretrained_model</code> 目录。</p>
+            <p>权重默认位于 <code>{{ studio.config.logging?.train_root || 'outputs/train' }}/模型运行名/checkpoints/步数/</code>。BC 选择 <code>bc.pt</code>，其他策略选择完整的 <code>pretrained_model</code> 目录。若粘贴其中的续训配置 train_config.json，界面会自动改用所属目录。</p>
             <p>在其他机器训练时，先将可信权重和配套文件复制到服务器，再填写服务器本地路径。</p>
           </FieldHelp>
           <ConfigForm :fields="server ? visibleLocalFields.filter(f => f.key === 'inference.device') : visibleLocalFields" :values="local.values" :disabled="busy" />

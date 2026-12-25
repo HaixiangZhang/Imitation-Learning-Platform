@@ -14,18 +14,22 @@ def plan_gpus(c: Config) -> list[int]:
 
     if not torch.cuda.is_available():
         raise RuntimeError('多卡训练需要可用的 CUDA，请检查驱动和 PyTorch 环境')
-    free = {}
-    for index in range(torch.cuda.device_count()):
-        try:
-            available, _ = torch.cuda.mem_get_info(index)
-        except RuntimeError:
-            # 占用独占设备或设备异常时，不将不可读取显存的卡分配给训练。
-            continue
-        if available > 0:
-            free[index] = available
+    free = [i for i, available, _ in gpu_memory(torch.cuda) if available > 0]
     if len(free) < count:
         raise RuntimeError(f'请求 {count} 张 GPU，但仅有 {len(free)} 张可用，请检查设备可见性和空闲显存')
-    return sorted(free, key=lambda i: (-free[i], i))[:count]
+    return free[:count]
+
+
+def gpu_memory(cuda) -> list[tuple[int, int, int]]:
+    """建议和启动共用逻辑卡排序。按字节排序，避免整 MiB 舍入改变同名卡顺序。"""
+    cards = []
+    for index in range(cuda.device_count()):
+        try:
+            free, total = cuda.mem_get_info(index)
+        except (RuntimeError, OSError, AssertionError):
+            continue
+        cards.append((index, free, total))
+    return sorted(cards, key=lambda card: (-card[1], card[0]))
 
 
 def visible_devices(indices: list[int], env: dict[str, str]) -> str:
