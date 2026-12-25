@@ -23,6 +23,15 @@ def client_for(tmp_path, raise_server_exceptions=True):
     )
 
 
+def test_studio_entry_revalidated_and_missing_asset_is_404(tmp_path, monkeypatch):
+    monkeypatch.setenv('STUDIO_STATIC_DIR', str(tmp_path))
+    (tmp_path / 'index.html').write_text('studio')
+    client = client_for(tmp_path)
+    for path in ['/', '/index.html', '/jobs?id=latest']:
+        assert client.get(path).headers['cache-control'] == 'no-cache'
+    assert client.get('/assets/JobsView-old.js').status_code == 404
+
+
 def test_config_and_validation(tmp_path):
     client = client_for(tmp_path)
     assert client.get('/api/health').json() == {'ok': True}

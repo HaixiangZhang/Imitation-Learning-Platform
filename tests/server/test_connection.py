@@ -1,3 +1,4 @@
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
@@ -14,13 +15,14 @@ def process(monkeypatch):
     calls = []
 
     def fake(command, **kwargs):
-        proc = SimpleNamespace(returncode=None)
+        proc = SimpleNamespace(returncode=None, pid=12345, stderr=None)
         proc.poll = lambda: proc.returncode
         proc.terminate = lambda: setattr(proc, 'returncode', -15)
         proc.wait = lambda timeout: proc.returncode
         calls.append((command, kwargs, proc))
         return proc
 
+    monkeypatch.setattr(connection_service, '_owns_listener', lambda pid, port: False)
     monkeypatch.setattr(connection_service.subprocess, 'Popen', fake)
     return calls
 
@@ -116,3 +118,70 @@ def test_policy_server_accepts_resume_file_as_inference_directory(process, tmp_p
         (folder / 'config.json').write_text('{}')
         assert api.post(URL + '/start', json=body).json()['running']
         assert f'inference.checkpoint="{folder}"' in process[0][0]
+
+
+def test_ready_waits_for_listener_and_server_response(process, monkeypatch, tmp_path):
+    with client() as api:
+        body = dict(role='host', target='user@gpu', local_port=9123)
+        assert api.post(URL + '/start', json=body).json()['ready'] is False
+        assert api.get(URL).json()['ready'] is False
+        monkeypatch.setattr(connection_service, '_owns_listener', lambda pid, port: port == 9123)
+        assert api.get(URL).json()['ready'] is True
+        process[0][2].returncode = 255
+        failed = api.get(URL).json()
+        assert failed['error'] and not failed['ready'] and not failed['running']
+        path = tmp_path / 'bc.pt'
+        path.touch()
+        body = dict(role='server', token='private-value', checkpoint=str(path), policy='bc', device='cpu')
+        assert not api.post(URL + '/start', json=body).json()['ready']
+        monkeypatch.setattr(connection_service, '_owns_listener', lambda *_: True)
+        monkeypatch.setattr(connection_service, '_responding', lambda _: False)
+        assert not api.get(URL).json()['ready']
+        monkeypatch.setattr(connection_service, '_responding', lambda _: True)
+        assert api.get(URL).json()['ready']
+        monkeypatch.setattr(connection_service, '_owns_listener', lambda *_: None)
+        assert api.get(URL).json()['ready'] is None
+        assert not api.post(URL + '/stop', json={'role': 'server'}).json()['ready']
+
+
+def test_readiness_checks_listener_owner_and_challenge():
+    import os
+    import sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == '/health' and 'Authorization' not in self.headers
+            self.send_response(401)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+
+    with HTTPServer(('127.0.0.1', 0), Handler) as http:
+        port = http.server_port
+        if sys.platform == 'linux':
+            assert connection_service._owns_listener(os.getpid(), port)
+            assert connection_service._owns_listener(os.getppid(), port) is not True
+        http.timeout = 2
+        worker = Thread(target=http.handle_request)
+        worker.start()
+        assert connection_service._responding(port)
+        worker.join(timeout=3)
+    assert not connection_service._responding(port)
+
+
+@pytest.mark.parametrize('message,expected', [
+    ('kex_exchange_identification: Connection closed by remote host', '握手中断'),
+    ('Permission denied (publickey).', '公钥授权'),
+    ('Host key verification failed.', '指纹校验失败'),
+    ('bind: Address already in use', '端口被占用'),
+])
+def test_ssh_exit_reports_failure_stage_without_raw_output(monkeypatch, message, expected):
+    stream = BytesIO(f'private-name {message} private-path'.encode())
+    proc = SimpleNamespace(returncode=255, stderr=stream, poll=lambda: 255)
+    monkeypatch.setattr(connection_service.subprocess, 'Popen', lambda *args, **kwargs: proc)
+    with client() as api:
+        data = api.post(URL + '/start', json=dict(role='host', target='user@gpu')).json()
+        assert not data['running'] and not data['ready']
+        assert expected in data['error'] and '255' in data['error']
+        assert 'private' not in data['error'] and stream.closed

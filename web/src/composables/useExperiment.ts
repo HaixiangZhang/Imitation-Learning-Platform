@@ -52,8 +52,17 @@ export function useExperiment(action: Action) {
         payload.remote_token = options.remote_token
       }
       const job = await studio.launch(payload)
-      toast.push('ok', `${actionLabels[target] || target}已启动`)
-      if (target !== 'record') await router.push({ path: '/jobs', query: { id: job.id } })
+      toast.push('ok', target === 'remote' ? '远程推理作业已提交' : `${actionLabels[target] || target}已启动`)
+      if (target !== 'record') {
+        const destination = { path: '/jobs', query: { id: job.id } }
+        try {
+          await router.push(destination)
+        } catch {
+          // 发布后旧页面可能缺少异步脚本。只重新打开已提交的作业，不重试启动请求。
+          message.value = '作业已提交，正在重新加载运行记录，请勿重复启动。'
+          window.location.replace(router.resolve(destination).href)
+        }
+      }
       return job
     } catch (cause) {
       message.value = errorMessage(cause)

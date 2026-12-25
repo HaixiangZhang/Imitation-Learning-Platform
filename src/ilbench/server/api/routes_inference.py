@@ -92,7 +92,8 @@ def _pairing(request: Request, service=Depends(_connection)):
 
 @router.post('/inference/pairing/interfaces')
 def pairing_interfaces(service=Depends(_pairing)):
-    return {'addresses': interfaces(), 'username': login_user()}
+    addresses, tailscale_ip = interfaces()
+    return {'addresses': addresses, 'username': login_user(), 'tailscale_ip': tailscale_ip}
 
 
 @router.post('/inference/pairing/invite')

@@ -82,7 +82,7 @@ def test_predict_reports_timeout_without_raising():
 
     assert result['ok'] is False
     assert result['action'] is None
-    assert 'timed out' in result['message']
+    assert '请求超时（1000 ms）' in result['message']
 
 
 def test_predict_reports_connection_error_without_raising():

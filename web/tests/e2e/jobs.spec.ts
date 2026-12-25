@@ -11,6 +11,7 @@ async function mockStudio(page: Page) {
     const path = url.pathname
     calls.push(path + url.search)
     const data: Record<string, unknown> = {
+      '/api/launch': jobs[1],
       '/api/layout': { start: '/', width: 232, collapsed: false, pages: {} },
       '/api/health': { ok: true },
       '/api/version': {},
@@ -137,7 +138,12 @@ test('setup diagnoses hardware separately and defaults to a dry run', async ({ p
 })
 
 test('remote motion requires both confirmations and uses dedicated fields', async ({ page }) => {
-  await mockStudio(page)
+  const calls = await mockStudio(page)
+  let missingChunk = false
+  await page.route('**/assets/JobsView-*.js', route => {
+    missingChunk = true
+    return route.abort()
+  }, { times: 1 })
   await page.goto('/inference')
   await page.getByRole('link', { name: '定位远程推理' }).click()
   await page.getByRole('link', { name: '定位连接服务器' }).click()
@@ -155,6 +161,10 @@ test('remote motion requires both confirmations and uses dedicated fields', asyn
   expect(body).toMatchObject({ action: 'remote', confirm: true, execute_remote: true, remote_token: 'test-only' })
   expect(Object.keys(body.overrides)).not.toContain('remote.token')
   expect(Object.keys(body.overrides)).not.toContain('inference.execute')
+  await expect(page).toHaveURL(/jobs\?id=latest/)
+  await expect(page.getByRole('button', { name: /older/ })).toBeVisible()
+  expect(missingChunk).toBe(true)
+  expect(calls.filter(path => path === '/api/launch')).toHaveLength(1)
 })
 
 test('hybrid mode only maps gripper keys', async ({ page }) => {

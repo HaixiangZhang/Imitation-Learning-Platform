@@ -40,19 +40,24 @@ def login_user() -> str:
     return user if user != 'root' and re.fullmatch(r'[\w.][\w.-]*', user, re.ASCII) else ''
 
 
-def interfaces():
+def interfaces() -> tuple[list[str], str | None]:
     try:
         raw = subprocess.check_output(['ip', '-j', '-4', 'addr', 'show', 'up'], timeout=3, stderr=subprocess.DEVNULL)
-        candidates = [a['local'] for i in json.loads(raw) for a in i['addr_info'] if a['scope'] == 'global']
+        candidates = [(i.get('ifname'), a['local']) for i in json.loads(raw)
+                      for a in i['addr_info'] if a['scope'] == 'global']
     except (OSError, subprocess.SubprocessError, KeyError, ValueError):
-        return []
+        return [], None
     result = []
-    for value in candidates:
+    tailscale_ip = None
+    for interface, value in candidates:
         try:
-            result.append(_address(value))
+            ip = _address(value)
         except ValueError:
             continue
-    return result
+        result.append(ip)
+        if interface == 'tailscale0':
+            tailscale_ip = ip
+    return result, tailscale_ip
 
 
 def _key(value):

@@ -172,11 +172,13 @@ def create_app(job_service: JobService | None = None) -> FastAPI:
             if full_path.startswith('api/'):
                 raise HTTPException(404, 'not found')
             target = (root / full_path).resolve()
-            if target.is_file() and target.is_relative_to(root):
-                return FileResponse(target)
             index = root / 'index.html'
+            if target.is_file() and target.is_relative_to(root) and target != index:
+                return FileResponse(target)
+            if full_path.startswith('assets/'):
+                raise HTTPException(404, 'asset not found')
             if index.is_file():
-                return FileResponse(index)
+                return FileResponse(index, headers={'Cache-Control': 'no-cache'})
             raise HTTPException(404, 'not found')
 
     return app

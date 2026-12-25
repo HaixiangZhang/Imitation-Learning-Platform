@@ -137,12 +137,33 @@ test('服务器复制当前账号和所选网卡的 SSH 目标，不开启配对
   await page.context().grantPermissions(['clipboard-write', 'clipboard-read'])
   const { panel, calls } = await setup(page, true)
   const copy = panel.getByRole('button', { name: '复制 SSH 目标' })
-  await expect(panel.locator('code')).toHaveText('robot@192.168.1.20:22')
+  await expect(panel.getByText('robot@192.168.1.20:22', { exact: true })).toBeVisible()
   await panel.getByLabel('本机局域网 IP').fill('10.0.0.2')
   await panel.getByLabel('SSH 登录端口').fill('2222')
   await copy.click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('robot@10.0.0.2:2222')
   await panel.getByLabel('本机局域网 IP').fill('192.')
   await expect(copy).toHaveCount(0)
+  expect(calls.some(c => ['invite', 'approve', 'start'].includes(c.path))).toBe(false)
+})
+
+test('服务器无需展开配对即可显示和复制 Tailscale SSH 地址，刷新清除失效地址', async ({ page }) => {
+  await page.context().grantPermissions(['clipboard-write', 'clipboard-read'])
+  const { panel, calls } = await setup(page)
+  await expect(page.getByRole('button', { name: '显示 SSH 地址' })).toHaveCount(0)
+  await page.getByRole('button', { name: '服务器端', exact: true }).click()
+  let ip: string | null = '100.90.1.2'
+  await page.route('**/api/inference/pairing/interfaces', route => route.fulfill({ json: {
+    username: 'robot', addresses: ['192.168.1.20'], tailscale_ip: ip,
+  } }))
+  await page.getByRole('button', { name: '显示 SSH 地址' }).click()
+  await expect(page.getByText('robot@100.90.1.2', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '复制地址', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('robot@100.90.1.2')
+  await expect(panel).not.toHaveAttribute('open', '')
+  ip = null
+  await page.getByRole('button', { name: '刷新 SSH 地址' }).click()
+  await expect(page.getByText(/未检测到 Tailscale 网卡/)).toBeVisible()
+  await expect(page.getByText('robot@100.90.1.2')).toHaveCount(0)
   expect(calls.some(c => ['invite', 'approve', 'start'].includes(c.path))).toBe(false)
 })
