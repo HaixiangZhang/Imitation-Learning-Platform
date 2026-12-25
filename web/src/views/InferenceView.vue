@@ -205,11 +205,30 @@ const predicting = ref(false)
 const pingText = ref('')
 const predictText = ref('')
 const remoteError = ref('')
+const authRejected = ref(false)
+const tokenField = ref<HTMLElement>()
+
+function rejectAuth(sentToken: boolean) {
+  authRejected.value = true
+  confirmSafety.value = false
+  pingText.value = ''
+  predictText.value = ''
+  remoteError.value = sentToken
+    ? 'HTTP 401 · 服务拒绝了访问令牌。请核对目标服务器和本次启动使用的服务令牌，再测试连接。'
+    : 'HTTP 401 · 主机端未填写访问令牌。请先连接隧道，再填入服务器本次启动使用的服务令牌。'
+}
+
+async function editAccessToken() {
+  section.value = '远程推理'
+  await nextTick()
+  tokenField.value?.querySelector('input')?.focus()
+}
 
 const liveLocal = ref(false)
 const deviceMode = computed(() => !server.value && (mode.value === 'remote' || liveLocal.value))
 const locked = computed(() => busy.value || saving.value || pinging.value || predicting.value || connecting.value || cameraTestOpen.value)
 function resetConnection() {
+  authRejected.value = false
   executeArm.value = false
   confirmSafety.value = false
   remote.values['remote.token'] = ''
@@ -236,6 +255,7 @@ watch(() => remote.values['remote.url'], () => {
   remote.values['remote.token'] = ''
 })
 watch([() => remote.values['remote.url'], () => remote.values['remote.token']], () => {
+  authRejected.value = false
   pingText.value = ''
   predictText.value = ''
   remoteError.value = ''
@@ -351,6 +371,8 @@ async function pingRemote() {
   pinging.value = true
   try {
     const result = await pingRemoteInference(payload)
+    if (result.status === 401) return rejectAuth(!!payload.token)
+    if (result.ok) authRejected.value = false
     if (!result.ok) {
       remoteError.value = result.message || `远端返回状态 ${result.status}`
       return
@@ -381,6 +403,7 @@ async function predictSingleFrame() {
       capture: true,
     })
     if (!result.ok) {
+      if (/^HTTP 401\b/.test(result.message)) return rejectAuth(!!payload.token)
       remoteError.value = result.message || '远端未返回动作'
       return
     }
@@ -594,7 +617,10 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
             <p>「一键连接」会自动填入隧道地址，当前转发地址为 <code>{{ tunnel }}</code>。更改本地转发端口后，以实际返回的地址为准。两端默认端口可在 <code>configs/remote/default.yaml</code> 的 <code>server.port</code> 核对。</p>
             <p>使用其他服务时，请向部署者获取完整的预测接口地址，确认可信后再输入令牌。</p>
           </FieldHelp>
-          <ConfigForm :fields="remoteFields.slice(1, 2)" :values="remote.values" :disabled="busy || predicting || pinging" />
+          <div ref="tokenField">
+            <ConfigForm :fields="remoteFields.slice(1, 2)" :values="remote.values" :disabled="busy || predicting || pinging" />
+            <p class="note">重连 SSH 后请重新填写访问令牌。请在服务器启动前复制服务令牌。</p>
+          </div>
           <FieldHelp title="如何获取访问令牌？">
             <p>向服务器操作者获取启动策略服务时填写的「服务令牌」。使用第三方服务时请向管理员获取。不要填写 SSH 密码或私钥。</p>
           </FieldHelp>
@@ -633,7 +659,11 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
           <p v-if="actionLimitMs > 0" class="note">
             真机动作时限 {{ actionLimitMs }} ms，包含采样、网络传输和模型推理。调大请求超时不会延长此时限。
           </p>
-          <div v-if="pingText || predictText || remoteError" class="remote-result">
+          <div v-if="authRejected || (!remote.values['remote.token'] && !pingText)" class="form-actions">
+            <span v-if="!authRejected" class="note">尚未填写访问令牌，内置策略服务需要验证令牌。</span>
+            <button class="btn" type="button" :disabled="locked" @click="editAccessToken">填写访问令牌</button>
+          </div>
+          <div v-if="pingText || predictText || remoteError || authRejected" class="remote-result">
             <p v-if="pingText" class="note">连接：<b class="mono">{{ pingText }}</b></p>
             <p v-if="predictText" class="note">动作：<b class="mono">{{ predictText }}</b></p>
             <p v-if="remoteError" class="error-text">{{ remoteError }}</p>
@@ -644,14 +674,14 @@ const showCamera = computed(() => subCollapsed.value || section.value === '相�
             <button class="btn" type="button" :disabled="locked" @click="pingRemote">
               {{ pinging ? '测试中…' : '测试连接' }}
             </button>
-            <button class="btn" type="button" :disabled="locked" @click="predictSingleFrame">
+            <button class="btn" type="button" :disabled="locked || authRejected" @click="predictSingleFrame">
               {{ predicting ? '预测中…' : '单帧预测' }}
             </button>
             <button
               class="btn"
               :class="executeArm ? 'danger' : 'primary'"
               type="button"
-              :disabled="locked || (executeArm && !confirmSafety)"
+              :disabled="locked || authRejected || (executeArm && !confirmSafety)"
               @click="startRemote"
             >
               {{

@@ -337,3 +337,30 @@ test('两端仅在就绪后提示成功，断开或进程退出撤销状态', as
   await expect(box.getByRole('alert')).toContainText(error)
   await expect(box.locator('.ready')).toHaveCount(0)
 })
+
+test('401 区分缺失与被拒的令牌，允许返回填写并重新验证', async ({ page }) => {
+  await mockInference(page, { paths: [] }, false)
+  await page.route('**/api/inference/remote/ping', route => {
+    const ok = route.request().postDataJSON().token === 'current-test-token'
+    return route.fulfill({ json: { ok, status: ok ? 200 : 401, latency_ms: 10, message: '' } })
+  })
+  await page.getByLabel('定位远程推理').click()
+  await page.getByRole('combobox', { name: '远端推理地址' }).fill('http://127.0.0.1:9500/predict')
+  const confirm = page.getByLabel('定位推理确认')
+  const ping = page.getByRole('button', { name: '测试连接' })
+  const token = page.locator('input[type=password]')
+  await confirm.click()
+  await ping.click()
+  await expect(page.getByText(/401 · 主机端未填写/)).toBeVisible()
+  for (const value of ['wrong', 'current-test-token']) {
+    await expect(page.getByRole('button', { name: /开始远程推理/ })).toBeDisabled()
+    await page.getByRole('button', { name: '填写访问令牌' }).click()
+    await expect(token).toBeFocused()
+    await token.fill(value)
+    await confirm.click()
+    await ping.click()
+    if (value === 'wrong') await expect(page.getByText(/401 · 服务拒绝/)).toBeVisible()
+  }
+  await expect(page.getByText(/状态 200/)).toBeVisible()
+  await expect(page.getByRole('button', { name: /开始远程推理/ })).toBeEnabled()
+})
